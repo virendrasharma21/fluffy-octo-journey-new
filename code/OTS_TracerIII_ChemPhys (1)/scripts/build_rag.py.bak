@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""
+Extract text from financial textbook PDFs, chunk, and embed for RAG.
+
+Provider chain per page:
+  1. OpenRouter Gemini vision  (OPENROUTER_API_KEY — no daily quota)
+  2. Vertex AI Express Gemini  (VERTEX_AI_API_KEY  — higher quota)
+  3. PyMuPDF native extraction (free, no API, always available)
+
+Usage:
+    python build_rag.py --pdfs data/File/ --output rag_index.json
+
+Requires: OPENROUTER_API_KEY (and optionally VERTEX_AI_API_KEY)
+Install:  pip install pymupdf httpx
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import fitz
+import httpx
+
+# ── Endpoints ─────────────────────────────────────────────────────────────────
+
+OPENROUTER_CHAT_URL  = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_EMBED_URL = "https://openrouter.ai/api/v1/embeddings"
+OPENROUTER_VISION_MODEL = "google/gemini-2.5-flash-preview"
+
+# Vertex AI Express (AQ.* key) via the generativelanguage.googleapis.com endpoint
+VERTEX_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+
+DOC_PREFIX = "Instruct: Represent this financial textbook passage for retrieval\nDocument: "
+
+EXTRACTION_PROMPT = """Extract ALL text from this financial textbook page.
+
+CRITICAL REQUIREMENTS:
+- Preserve mathematical formulas in plain text notation
+  (e.g., "P = F / (1 + r/m)^(m*T)" not LaTeX).
+- Preserve ALL variable definitions completely. If the page says
+  "where r is the risk-free rate", keep that full definition.
+- Preserve table structure using markdown tables.
+- Preserve section headings and hierarchy.
+- Preserve numbered lists, bullet points, figure/table captions.
+- Keep assumptions and conditions with the formulas they apply to.
+  Do NOT separate "assuming continuous compounding" from its formula.
+- If there are sidebars or callout boxes, mark with [SIDEBAR] or [BOX].
+- Skip page headers, footers, and page numbers.
+- If content continues from a previous page, mark with [CONTINUED].
+- If the page is mostly a figure, briefly describe it and extract labels.
+
+Output the clean extracted text only. No commentary."""
+
+
+# ── API helpers ────────────────────────────────────────────────────────────────
+
+def _backoff(attempt: int) -> None:
+    time.sleep(min(2 ** (attempt + 1), 8))
+
+
+def _openrouter_gemini_extract(api_key: str, img_bytes: bytes) -> str:
+    """Call OpenRouter Gemini vision (no daily quota, pay-per-token)."""
+    img_b64 = base64.b64encode(img_bytes).decode()
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com/tracer-iii",
+        "X-Title": "Tracer III Financial Knowledge Graph",
+    }
+    body = {
+        "model": OPENROUTER_VISION_MODEL,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+                {"type": "text", "text": EXTRACTION_PROMPT},
+            ],
+        }],
+        "max_tokens": 4096,
+    }
+    for attempt in range(3):
+        try:
+            with httpx.Client(timeout=120.0) as h:
+                r = h.post(OPENROUTER_CHAT_URL, headers=headers, json=body)
+                r.raise_for_status()
+            data = r.json()
+            text = data["choices"][0]["message"]["content"]
+            if text and text.strip():
+                return text.strip()
+        except Exception as exc:  # noqa: BLE001
+            if attempt < 2:
+                _backoff(attempt)
+            else:
+                print(f"[WARN] OpenRouter Gemini failed: {exc}", file=sys.stderr)
+    return ""
+
+
+def _vertex_gemini_extract(api_key: str, img_bytes: bytes) -> str:
+    """Call Vertex AI Express Gemini with the AQ.* API key."""
+    img_b64 = base64.b64encode(img_bytes).decode()
+    body = {
+        "contents": [{
+            "parts": [
+                {"inlineData": {"mimeType": "image/png", "data": img_b64}},
+                {"text": EXTRACTION_PROMPT},
+            ]
+        }]
+    }
+    url = f"{VERTEX_URL}?key={api_key}"
+    for attempt in range(3):
+        try:
+            with httpx.Client(timeout=120.0) as h:
+                r = h.post(url, headers={"Content-Type": "application/json"}, json=body)
+                r.raise_for_status()
+            data = r.json()
+            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            if text and text.strip():
+                return text.strip()
+        except Exception as exc:  # noqa: BLE001
+            if attempt < 2:
+                _backoff(attempt)
+            else:
+                print(f"[WARN] Vertex AI Gemini failed: {exc}", file=sys.stderr)
+    return ""
+
+
+def _pymupdf_extract(pdf_path: str, page_idx: int) -> str:
+    """Fast free fallback: native PyMuPDF text extraction."""
+    doc = fitz.open(pdf_path)
+    try:
+        return doc.load_page(page_idx).get_text("text").strip()
+    finally:
+        doc.close()
+
+
+def _embed_batch(api_key: str, texts: list[str], max_retries: int = 3) -> list[list[float]]:
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    body = {"model": "qwen/qwen3-embedding-8b", "input": texts}
+    last_err: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            with httpx.Client(timeout=120.0) as h:
+                r = h.post(OPENROUTER_EMBED_URL, headers=headers, json=body)
+                r.raise_for_status()
+            items = r.json().get("data") or []
+            items.sort(key=lambda x: x.get("index", 0))
+            vecs = [item["embedding"] for item in items]
+            if len(vecs) != len(texts):
+                raise RuntimeError(f"embedding count mismatch: {len(vecs)} vs {len(texts)}")
+            return vecs
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+        if attempt < max_retries - 1:
+            _backoff(attempt)
+    raise RuntimeError(f"OpenRouter embed failed: {last_err}")
+
+
+# ── Chunking ──────────────────────────────────────────────────────────────────
+
+def _wc(s: str) -> int:
+    return len(s.split())
+
+
+def _chunk_pages(
+    page_texts: list[tuple[int, str]],
+    source: str,
+    max_words: int = 2000,
+    overlap_words: int = 500,
+) -> list[dict[str, Any]]:
+    paras: list[tuple[int, str]] = []
+    for page_no, text in page_texts:
+        for para in text.split("\n\n"):
+            p = para.strip()
+            if p:
+                paras.append((page_no, p))
+    if not paras:
+        return []
+    slug = "".join(c if c.isalnum() or c in "._-" else "_" for c in Path(source).stem.lower())
+    chunks: list[dict[str, Any]] = []
+    i = 0
+    n = len(paras)
+    while i < n:
+        pages_set: set[int] = set()
+        parts: list[str] = []
+        wc = 0
+        j = i
+        while j < n:
+            pg, ptext = paras[j]
+            pw = _wc(ptext)
+            if parts and wc + pw > max_words:
+                break
+            parts.append(ptext)
+            pages_set.add(pg)
+            wc += pw
+            j += 1
+        if j == i:
+            pg, ptext = paras[i]
+            parts = [ptext]
+            pages_set = {pg}
+            j = i + 1
+        idx = len(chunks) + 1
+        chunks.append({
+            "chunk_id": f"{slug}__chunk_{idx:04d}",
+            "source": source,
+            "pages": sorted(pages_set),
+            "text": "\n\n".join(parts),
+            "word_count": _wc("\n\n".join(parts)),
+        })
+        if j >= n:
+            break
+        look = overlap_words
+        k = j - 1
+        while k > i and look > 0:
+            look -= _wc(paras[k][1])
+            k -= 1
+        i = max(i + 1, k + 1)
+    return chunks
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Build RAG index from PDF textbooks.")
+    ap.add_argument("--pdfs", required=True, help="Directory of PDF files")
+    ap.add_argument("--output", required=True, help="Output rag_index.json")
+    ap.add_argument("--concurrency", type=int, default=20, help="Workers")
+    ap.add_argument("--dpi", type=int, default=200, help="PDF render DPI for vision APIs")
+    ap.add_argument("--no-vision", action="store_true",
+                    help="Skip all vision APIs; use PyMuPDF only (fastest, no API cost)")
+    args = ap.parse_args()
+
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY", "")
+    vertex_key = os.environ.get("VERTEX_AI_API_KEY", "")
+
+    if not openrouter_key:
+        print("FATAL: OPENROUTER_API_KEY required", file=sys.stderr)
+        sys.exit(1)
+
+    use_vision = not args.no_vision
+    if use_vision and not openrouter_key:
+        use_vision = False
+
+    pdf_dir = Path(args.pdfs)
+    pdfs = sorted(p for p in pdf_dir.iterdir() if p.suffix.lower() == ".pdf")
+    if not pdfs:
+        print(f"No PDFs found in {pdf_dir}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Found {len(pdfs)} PDFs (vision={'on' if use_vision else 'off (pymupdf-only)'})", file=sys.stderr)
+
+    jobs: list[tuple[Path, str, int]] = []
+    for pdf in pdfs:
+        doc = fitz.open(pdf)
+        try:
+            for p in range(doc.page_count):
+                jobs.append((pdf, str(pdf), p))
+        finally:
+            doc.close()
+    print(f"Total pages: {len(jobs)}", file=sys.stderr)
+
+    lock = threading.Lock()
+    done_count: list[int] = [0]
+
+    def work(job: tuple[Path, str, int]) -> tuple[str, int, str]:
+        pdf_path, pdf_str, page_idx = job
+        text = ""
+        if use_vision:
+            # Render to image and try OpenRouter → Vertex AI
+            doc = fitz.open(pdf_path)
+            try:
+                page = doc.load_page(page_idx)
+                mat = fitz.Matrix(args.dpi / 72, args.dpi / 72)
+                pix = page.get_pixmap(matrix=mat)
+                img_bytes = pix.tobytes("png")
+            finally:
+                doc.close()
+            text = _openrouter_gemini_extract(openrouter_key, img_bytes)
+            if not text and vertex_key:
+                text = _vertex_gemini_extract(vertex_key, img_bytes)
+        if not text:
+            text = _pymupdf_extract(pdf_str, page_idx)
+        with lock:
+            done_count[0] += 1
+            if done_count[0] % 50 == 0:
+                print(f"  pages extracted: {done_count[0]}/{len(jobs)}", file=sys.stderr)
+        return (pdf_path.name, page_idx + 1, text)
+
+    results: list[tuple[str, int, str]] = []
+    with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
+        futs = [ex.submit(work, j) for j in jobs]
+        for fut in as_completed(futs):
+            results.append(fut.result())
+
+    by_pdf: dict[str, list[tuple[int, str]]] = {}
+    for name, pnum, txt in results:
+        by_pdf.setdefault(name, []).append((pnum, txt))
+    for name in by_pdf:
+        by_pdf[name].sort(key=lambda x: x[0])
+
+    all_chunks: list[dict[str, Any]] = []
+    source_stats: list[dict[str, Any]] = []
+    for pdf_name in sorted(by_pdf):
+        ch = _chunk_pages(by_pdf[pdf_name], pdf_name)
+        all_chunks.extend(ch)
+        source_stats.append({"file": pdf_name, "chunks": len(ch)})
+
+    model = "qwen/qwen3-embedding-8b"
+    embed_dim = 0
+    batch_size = 32
+    n_batches = (len(all_chunks) + batch_size - 1) // batch_size
+    for bi in range(n_batches):
+        batch = all_chunks[bi * batch_size : (bi + 1) * batch_size]
+        texts = [DOC_PREFIX + c["text"] for c in batch]
+        print(f"  embedding batch {bi+1}/{n_batches}", file=sys.stderr)
+        vecs = _embed_batch(openrouter_key, texts)
+        if not embed_dim and vecs:
+            embed_dim = len(vecs[0])
+        for c, v in zip(batch, vecs):
+            c["embedding"] = v
+
+    total_words = sum(c["word_count"] for c in all_chunks)
+    avg_words = total_words / len(all_chunks) if all_chunks else 0
+    out: dict[str, Any] = {
+        "metadata": {
+            "built_at": datetime.now(timezone.utc).isoformat(),
+            "parser": "gemini-via-openrouter+vertex" if use_vision else "pymupdf",
+            "embedding_model": model,
+            "embedding_dim": embed_dim,
+            "sources": source_stats,
+            "total_chunks": len(all_chunks),
+        },
+        "chunks": all_chunks,
+    }
+    Path(args.output).write_text(
+        json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+    )
+    sz = Path(args.output).stat().st_size
+    print(
+        f"pdfs={len(pdfs)} pages={len(jobs)} chunks={len(all_chunks)} "
+        f"avg_words={avg_words:.1f} embed_dim={embed_dim} bytes={sz}",
+        file=sys.stderr,
+    )
+
+
+if __name__ == "__main__":
+    main()

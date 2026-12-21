@@ -1,0 +1,54 @@
+{
+ "batch_id": 21,
+ "domain": "Fluid Dynamics",
+ "functions": [
+  {
+   "name": "poiseuille_velocity_profile",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns the closed-form parabolic profile for a circular pipe. The velocity profile is the solution of the Stokes ODE (1/r) d/dr(r du/dr) = (1/mu) dp/dx with no-slip; the parabola is the trivial circular-cross-section case. General (annular, elliptical, or arbitrary) cross-sections require solving the Poisson equation and have no such simple form.",
+   "proposed_math": "(1/r) d/dr(r du/dr) = (1/mu) dp/dx, u(R)=0, u'(0)=0 -> u(r) = (|dp/dx|/4mu)(R^2 - r^2). General: mu lap u = dp/dx on the cross-section with u=0 on the wall.",
+   "proposed_signature": "def pipe_velocity_profile(dp_dx, mu, R, r=None, geometry='circle', R_inner=None): solves the radial ODE/Poisson problem; returns u(r). For annulus pass R_inner.",
+   "computation_strategy": "scipy.integrate.solve_bvp on the radial momentum ODE (or finite-difference the 2D Poisson equation for non-circular geometry); integrate u over area for the flow rate.",
+   "proposed_check": "Circular pipe -> u(r)=(|dp/dx|/4mu)(R^2-r^2), and the integrated flow rate recovers Hagen-Poiseuille Q = pi R^4 |dp/dx|/(8 mu); annulus reproduces the log-corrected profile.",
+   "old_source": "def poiseuille_velocity_profile(R_pipe, dp_dx, mu_visc, r):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Viscous Flow', 'Internal Flow']\n    function: \"Poiseuille velocity profile: u(r) = (R^2 - r^2)*|dp/dx|/(4*mu)\"\n    y_as_x: []\n    :param R_pipe: \"Pipe radius in metres\"\n    :param dp_dx: \"Pressure gradient magnitude in Pa/m\"\n    :param mu_visc: \"Dynamic viscosity in Pa s\"\n    :param r: \"Radial position in metres\"\n    :return: \"Axial velocity in m/s\"\n    '''\n    return (R_pipe**2 - r**2) * np.abs(dp_dx) / (4 * mu_visc)"
+  },
+  {
+   "name": "von_karman_momentum_integral",
+   "severity": 2,
+   "classification": "COMPUTE",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns only the definition C_f = 2 tau_w/(rho U^2), ignoring the actual von Karman momentum-integral relation it names (which is an ODE linking dtheta/dx, H, and dU/dx). It dodges the integral relation by returning a trivial algebraic definition.",
+   "proposed_math": "von Karman: tau_w/(rho U^2) = d theta/dx + (2+H)(theta/U) dU/dx. Given a velocity profile assumption, integrate this ODE for theta(x); C_f follows. For zero pressure gradient: C_f/2 = d theta/dx.",
+   "proposed_signature": "def blasius_momentum_integral(U_of_x, profile_shape, nu, x_span, theta0):  # integrates the momentum-integral ODE for theta(x); returns theta(x) and C_f(x)",
+   "computation_strategy": "scipy.integrate.solve_ivp of d theta/dx = C_f/2 - (2+H)(theta/U)dU/dx with a closure (e.g. polynomial profile giving tau_w(theta)); numpy for dU/dx; return theta(x), C_f(x).",
+   "proposed_check": "Flat plate (dU/dx=0), polynomial profile: theta(x) grows as x^{1/2}, C_f ~ 0.646/sqrt(Re_x) (vs Blasius 0.664); at Re_x=1e5, C_f ~ 0.0021.",
+   "old_source": "def von_karman_momentum_integral(tau_wall, rho, U_inf, d_theta_dx):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Boundary Layers']\n    function: \"Von Karman: tau_w/(rho*U^2) = d_theta/dx + (H+2)*(theta/U)*dU/dx. For zero pressure gradient: C_f/2 = d_theta/dx.\"\n    y_as_x: []\n    :param tau_wall: \"Wall shear stress in Pa\"\n    :param rho: \"Density in kg/m^3\"\n    :param U_inf: \"Freestream velocity in m/s\"\n    :param d_theta_dx: \"Momentum thickness growth rate\"\n    :return: \"Skin friction coefficient C_f\"\n    '''\n    return 2 * tau_wall / (rho * U_inf**2)"
+  },
+  {
+   "name": "tke_transport_equation_production",
+   "severity": 2,
+   "classification": "COMPUTE",
+   "calculus_kind": "tensor_derivative",
+   "problem": "Returns -tau_ij*S_ij for single scalar components. TKE production is the full tensor double-contraction P_k = -<u_i'u_j'> dU_i/dx_j over all i,j, requiring the Reynolds-stress tensor and the mean-velocity gradient tensor.",
+   "proposed_math": "P_k = -<u_i' u_j'> dU_i/dx_j = -tau_ij S_ij summed over i,j (with S_ij the mean strain-rate tensor = 0.5(dU_i/dx_j + dU_j/dx_i)). Eddy-viscosity closure: P_k = 2 nu_t S_ij S_ij.",
+   "proposed_signature": "def tke_production(reynolds_stress_3x3, mean_velocity_gradient_3x3):  # full tensors; returns scalar P_k in m^2/s^3",
+   "computation_strategy": "numpy.einsum('ij,ij->', -tau, gradU) for the double contraction (or contract with the symmetric strain rate). For a field, compute dU_i/dx_j with numpy.gradient first.",
+   "proposed_check": "Pure shear dU1/dx2 = S, all other gradients 0, tau_12=tau_21=-rho<u'v'>: P_k = -2 tau_12 * (S/2)... = -<u'v'> S. With <u'v'>=-0.01 m^2/s^2 and S=10 s^-1 -> P_k=0.1 m^2/s^3.",
+   "old_source": "def tke_transport_equation_production(tau_ij, S_ij):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Turbulence']\n    function: \"TKE production: P_k = -<u_i'u_j'>*dU_i/dx_j = nu_t*|S|^2 in eddy viscosity models\"\n    y_as_x: []\n    :param tau_ij: \"Reynolds stress tensor component in Pa\"\n    :param S_ij: \"Mean strain rate tensor component in s^-1\"\n    :return: \"TKE production rate in m^2/s^3\"\n    '''\n    return -tau_ij * S_ij"
+  },
+  {
+   "name": "trouton_ratio_newtonian",
+   "severity": 1,
+   "classification": "GENERALIZE",
+   "calculus_kind": "none",
+   "problem": "Returns the bare constant 3.0 -- the Newtonian (zero-shear) special case of the Trouton ratio. The interesting object is the strain-rate-dependent Trouton ratio Tr = eta_E(eps_dot)/eta(gamma_dot) for a non-Newtonian fluid, which is generally != 3. Low severity: 3 is a genuine known limit, but as written it deletes the rate dependence.",
+   "proposed_math": "Tr(eps_dot) = eta_E(eps_dot) / eta_shear(gamma_dot), with eta_E from extensional rheology; uniaxial Newtonian limit Tr=3, planar Newtonian Tr=4. For a power-law/Carreau fluid Tr depends on the rate ratio.",
+   "proposed_signature": "def trouton_ratio(eta_E_func: Callable[[float], float], eta_shear_func: Callable[[float], float], strain_rate: float, shear_rate: float) -> float",
+   "computation_strategy": "Evaluate the supplied extensional and shear viscosity functions at the given rates and return their ratio; no calculus required but keeps the rate dependence. (Use the existing carreau_model_viscosity for eta_shear.)",
+   "proposed_check": "Newtonian eta_E=3*eta0, eta_shear=eta0 -> Tr=3 (recovers the constant). Planar extension Newtonian -> 4. Strongly shear-thinning fluid at high gamma_dot -> Tr >> 3.",
+   "old_source": "def trouton_ratio_newtonian():\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Non-Newtonian Fluids', 'Extensional Flow']\n    function: \"Trouton ratio for Newtonian fluid: eta_E/eta = 3 (uniaxial extension)\"\n    y_as_x: []\n    :return: \"Trouton ratio (dimensionless)\"\n    '''\n    return 3.0"
+  }
+ ]
+}

@@ -1,0 +1,666 @@
+[
+  {
+    "function_name": "thomas_fermi_kinetic_energy",
+    "function_context": "Computes the Thomas-Fermi (LDA) non-interacting kinetic energy T_TF = C_TF * integral n(r)^(5/3) d^3r of a callable 3D electron-density field via tensor-product Gauss-Legendre quadrature over a cuboidal box.",
+    "params": {
+      "bounds": {
+        "precise_description": "Cartesian integration limits ((x0,x1),(y0,y1),(z0,z1)) in metres defining the finite cuboid over which the n^(5/3) integral is evaluated. The box must enclose essentially all the electron density so the open-domain integral is captured. This is geometric integration box specification, not a physical field quantity.",
+        "canonical_names": [
+          "integration bounds",
+          "quadrature box limits"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a reciprocal-space box (these are real-space metre limits)",
+          "not a grid spacing (these are absolute endpoints, not deltas)",
+          "not the cell volume itself (volume is derived from these limits)",
+          "not k-space cutoff radii"
+        ],
+        "valid_range": {
+          "min": -1e-7,
+          "max": 1e-7,
+          "note": "atomic/molecular-scale boxes typically a few nm; x1\u003ex0 etc. required"
+        },
+        "edge_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "mesoscopic cells valid but require dense grids"
+        },
+        "invalid_conditions": [
+          "x1 \u003c= x0 (or any axis with non-increasing limits)",
+          "zero-volume box",
+          "box too small to enclose density"
+        ]
+      },
+      "grid": {
+        "precise_description": "Integer number of Gauss-Legendre quadrature nodes per Cartesian axis (default 40), giving ng^3 total sample points. Higher ng increases accuracy of the n^(5/3) integral at cubic cost in memory and time, needed for sharply peaked densities such as nuclear cusps.",
+        "canonical_names": [
+          "quadrature node count per axis",
+          "ng"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the FFT real-space grid (this is a Gauss-Legendre node count)",
+          "not a k-point mesh",
+          "not the total number of points (that is ng^3)",
+          "not a physical resolution length"
+        ],
+        "valid_range": {
+          "min": 8,
+          "max": 200,
+          "note": "practical Gauss-Legendre node counts per axis"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 400,
+          "note": "very low ng under-resolves; very high ng dominated by memory (ng^3)"
+        },
+        "invalid_conditions": [
+          "ng \u003c 1",
+          "non-integer node count",
+          "ng so large that ng^3 array exhausts memory"
+        ]
+      },
+      "n_func": {
+        "precise_description": "Callable electron number-density field n(x,y,z) returning density in m^-3 (electrons per cubic metre), vectorized to accept numpy meshgrid arrays. It is the local DFT density whose 5/3 power is integrated; physically non-negative, with |n| taken before the power to guard against small negative numerical artifacts.",
+        "canonical_names": [
+          "electron number density n(r)",
+          "density field"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the charge density rho = -e*n (this is number density)",
+          "not a spin-resolved density (this is total/single density)",
+          "not a probability density normalized to 1 (it integrates to electron count)",
+          "not the density matrix"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+34,
+          "note": "valence/metallic ~1e28-1e30 m^-3, core regions far higher"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "extreme dense-matter / nuclear-cusp regimes"
+        },
+        "invalid_conditions": [
+          "physically negative density (numerically guarded by |n|)",
+          "callable not accepting numpy arrays",
+          "non-finite density values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Thomas-Fermi semiclassical limit: valid where the density varies slowly on the scale of the local Fermi wavelength; it is the leading gradient-expansion term, exact for the uniform electron gas and asymptotically exact as Z-\u003einfinity (Z^(7/3) scaling).",
+        "binding": "soft",
+        "variables_bound": [
+          "n_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat T_TF as the slowly-varying-density semiclassical kinetic functional (no von Weizsacker gradient correction, no shell structure)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The integration box must enclose essentially all the electron density for the truncated quadrature to approximate the open-space integral.",
+        "binding": "soft",
+        "variables_bound": [
+          "bounds",
+          "n_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the box enclose effectively all of the density (negligible tails outside)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Functional omits exchange, correlation, and gradient (von Weizsacker) corrections; it is the bare non-interacting kinetic term only.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer keep this as the pure kinetic term, not conflating it with exchange/correlation or full total energy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Zero density everywhere -\u003e integral 0 -\u003e T_TF = 0.",
+      "Constant density n0 in box of volume V -\u003e exact reduction T = C_TF*n0^(5/3)*V.",
+      "Sharply peaked (cusp) densities under-resolved at low ng -\u003e quadrature error; needs large ng.",
+      "Negative numerical density values are absorbed by |n| before the 5/3 power.",
+      "Box not enclosing density -\u003e truncation error (underestimate)."
+    ]
+  },
+  {
+    "function_name": "kohn_sham_exchange_lda",
+    "function_context": "Computes the Dirac/Slater LDA exchange energy DENSITY e_x(n) = -(3/4)(3/pi)^(1/3)(e^2/4pi eps0) n^(4/3) (energy per unit volume) of a homogeneous electron gas at a given local density.",
+    "params": {
+      "n_density_val": {
+        "precise_description": "Local electron number density n at a point in space, in m^-3 (electrons per cubic metre). It is the fundamental DFT variable; it enters the per-particle exchange via n^(1/3) (through k_F = (3 pi^2 n)^(1/3)) and the returned energy density via n^(4/3). Must be non-negative.",
+        "canonical_names": [
+          "electron number density n",
+          "local density n(r)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the charge density rho = -e*n (this is number density)",
+          "not the spin density of one channel (this is total density in non-spin-polarized LDA)",
+          "not the Fermi wavevector k_F (k_F is derived from it)",
+          "not the density matrix or pair density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+34,
+          "note": "vacuum tails near 0; valence/metallic ~1e28-1e30 m^-3"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "core/dense-matter regions"
+        },
+        "invalid_conditions": [
+          "negative density (unphysical, gives complex/incorrect n^(1/3))",
+          "non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Local density approximation: the inhomogeneous exchange energy is built by treating each point as a piece of the uniform electron gas (no gradient corrections).",
+        "binding": "hard",
+        "variables_bound": [
+          "n_density_val"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat exchange under the LDA (uniform-gas-per-point) rather than a GGA/hybrid exact-exchange form? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Density must be non-negative for the n^(1/3) factor to be real and physical.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_density_val"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "n_density_val \u003e= 0"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Returned exchange energy density is strictly negative for n\u003e0 (exchange lowers energy via the Fermi hole).",
+        "binding": "hard",
+        "variables_bound": [
+          "n_density_val"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the exchange energy density treated as negative (energy-lowering) for positive density? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "n -\u003e 0 (vacuum) -\u003e e_x -\u003e 0 (as n^(4/3)).",
+      "n -\u003e infinity -\u003e e_x -\u003e -infinity as n^(4/3).",
+      "Negative n (unphysical) -\u003e real-valued nonsense; should be excluded.",
+      "Returns exchange energy density (J/m^3, pressure-like), not the per-particle epsilon_x (J)."
+    ]
+  },
+  {
+    "function_name": "plane_wave_cutoff_to_ngrid",
+    "function_context": "Estimates the plane-wave basis size N = V_cell*G_max^3/(6 pi^2) for a cubic-cell periodic DFT calculation, counting reciprocal G-vectors with free-electron kinetic energy below the cutoff E_cut.",
+    "params": {
+      "E_cut": {
+        "precise_description": "Plane-wave kinetic-energy cutoff energy in joules, defining the basis truncation via hbar^2 G_max^2/(2 m_e) = E_cut. Larger E_cut admits higher-frequency Fourier components (finer spatial resolution) and a larger basis; the count scales as E_cut^(3/2). Must be positive.",
+        "canonical_names": [
+          "plane-wave cutoff energy E_cut",
+          "kinetic-energy cutoff"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the charge-density cutoff (typically 4*E_cut)",
+          "not a Kohn-Sham eigenvalue or band energy",
+          "not the total energy",
+          "not a temperature-equivalent energy k_B T"
+        ],
+        "valid_range": {
+          "min": 1.6e-18,
+          "max": 1.6e-16,
+          "note": "~10-1000 eV (single eV ~1.6e-19 J); typical pseudopotential ~270-2700 eV"
+        },
+        "edge_range": {
+          "min": 1.6e-19,
+          "max": 1.6e-15,
+          "note": "very low cutoffs unconverged; very high cutoffs all-electron-like"
+        },
+        "invalid_conditions": [
+          "E_cut \u003c= 0",
+          "non-finite cutoff"
+        ]
+      },
+      "a_lattice": {
+        "precise_description": "Cubic lattice constant in metres, setting the real-space primitive-cell volume V_cell = a_lattice^3, which fixes both the reciprocal-lattice point density (2 pi)^3/V_cell and the sphere-volume multiplier; N scales as a_lattice^3. Assumes an isotropic cubic cell.",
+        "canonical_names": [
+          "lattice constant a",
+          "cubic cell edge"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the cell volume (volume is a_lattice^3)",
+          "not a reciprocal-lattice spacing (that is 2 pi/a)",
+          "not an interatomic bond length",
+          "not a supercell dimension unless cubic"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 2e-9,
+          "note": "typical lattice constants ~2-10 Angstrom"
+        },
+        "edge_range": {
+          "min": 1e-11,
+          "max": 1e-7,
+          "note": "tiny unit cells to large supercells"
+        },
+        "invalid_conditions": [
+          "a_lattice \u003c= 0",
+          "non-finite",
+          "non-cubic cell assumed isotropic incorrectly"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes a single cubic cell (V_cell = a_lattice^3), a spherical energy cutoff, and the free-electron dispersion E = hbar^2 G^2/(2 m_e) as the truncation criterion.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_cut",
+          "a_lattice"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a cubic cell with spherical free-electron cutoff (order-of-magnitude estimate, not exact code count)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both E_cut and a_lattice must be positive for a real G_max and positive count.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_cut",
+          "a_lattice"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "E_cut \u003e 0 and a_lattice \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "E_cut -\u003e 0 -\u003e G_max -\u003e 0 -\u003e N truncates to 0.",
+      "Very large E_cut or a_lattice -\u003e N grows as E_cut^(3/2) * a_lattice^3.",
+      "int() truncation rounds toward zero, so small fractional counts return 0.",
+      "Non-cubic real cells give an inaccurate estimate (function assumes cubic)."
+    ]
+  },
+  {
+    "function_name": "dft_plus_u_correction",
+    "function_context": "Computes the Dudarev simplified DFT+U on-site Hubbard energy contribution (U_eff/2)*n*(1-n) for a single occupation eigenvalue of a localized correlated orbital.",
+    "params": {
+      "U_hubbard": {
+        "precise_description": "Effective Hubbard parameter U_eff = U - J in joules (screened on-site Coulomb repulsion minus on-site exchange) for the correlated d/f shell in the Dudarev scheme. Sets the curvature/strength of the occupation penalty and the size of the induced gap and potential shift; physically positive, typically a few eV.",
+        "canonical_names": [
+          "effective Hubbard U",
+          "U_eff = U - J"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the bare unscreened Coulomb U (this is screened U_eff)",
+          "not the on-site exchange J alone (this is U minus J)",
+          "not the Slater integral F^k",
+          "not a Kohn-Sham eigenvalue or band gap"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2e-18,
+          "note": "~0-10 eV (single eV ~1.6e-19 J), few eV typical"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5e-18,
+          "note": "large U_eff for very strongly localized f shells"
+        },
+        "invalid_conditions": [
+          "negative U_eff (unusual; would reverse the localization penalty)",
+          "non-finite"
+        ]
+      },
+      "n_orbital": {
+        "precise_description": "Eigenvalue (natural occupation number) of the projected on-site occupation matrix n^{I,sigma} for one localized orbital of a given atom and spin channel. Dimensionless and constrained to [0,1] (0 empty, 1 full, 0.5 half-filled); the n(1-n) factor is maximal at 0.5 and vanishes at the integer endpoints.",
+        "canonical_names": [
+          "occupation eigenvalue n_i",
+          "natural occupation number"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the total electron count on the atom (this is a single eigenvalue of the occupation matrix)",
+          "not the electron number density n(r) in m^-3",
+          "not a Fermi-Dirac occupation factor of a band state",
+          "not summed over spin or orbitals (per-eigenvalue, per-spin)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "physical occupation eigenvalue in [0,1]"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 1.05,
+          "note": "small numerical excursions outside [0,1] from diagonalization"
+        },
+        "invalid_conditions": [
+          "n_orbital \u003c 0 or \u003e 1 beyond numerical tolerance (unphysical occupation)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Dudarev rotationally-invariant simplified scheme (single U_eff = U - J), not the fully anisotropic Liechtenstein {U,J,F^k} form.",
+        "binding": "hard",
+        "variables_bound": [
+          "U_hubbard"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the Dudarev simplified (U-J) penalty (U_eff/2)n(1-n) rather than the anisotropic Liechtenstein formulation? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Occupation eigenvalue must lie in [0,1] (Pauli/idempotency-relaxed natural occupation).",
+        "binding": "hard",
+        "variables_bound": [
+          "n_orbital"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c= n_orbital \u003c= 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "n=0 (empty) or n=1 (full) -\u003e penalty energy 0.",
+      "n=0.5 (half-filled) -\u003e maximal penalty U_eff/8.",
+      "U_eff=0 -\u003e zero correction (reduces to bare LDA/GGA).",
+      "Occupation slightly outside [0,1] -\u003e small negative penalty (curvature sign reversal at endpoints)."
+    ]
+  },
+  {
+    "function_name": "dos_from_eigenvalues",
+    "function_context": "Computes the Gaussian-smeared (Methfessel-Paxton order-zero) electronic density of states g(E) at one energy by summing unit-area Gaussians of width sigma centered on a flat array of Kohn-Sham eigenvalues.",
+    "params": {
+      "E_range": {
+        "precise_description": "Energy E (in joules) at which the density of states is evaluated; broadcast against the eigenvalue array to form (E - E_nk)^2. Sweeping it over a grid traces the full DOS curve g(E); measured from the same energy zero as the eigenvalues (often relative to the Fermi level).",
+        "canonical_names": [
+          "evaluation energy E",
+          "DOS energy argument"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not an eigenvalue itself (this is the sampling energy)",
+          "not the Fermi energy (though may be referenced to it)",
+          "not a smearing width (that is sigma)",
+          "not a band index"
+        ],
+        "valid_range": {
+          "min": -1.6e-17,
+          "max": 1.6e-17,
+          "note": "spans the band-energy window, ~ -100 to +100 eV around E_F"
+        },
+        "edge_range": {
+          "min": -1.6e-15,
+          "max": 1.6e-15,
+          "note": "deep core to high conduction states"
+        },
+        "invalid_conditions": [
+          "non-finite energy"
+        ]
+      },
+      "eigenvalues_all_k": {
+        "precise_description": "Flat 1D NumPy array of every single-particle eigenvalue E_nk (in joules) over all band indices n and sampled k-points. Each entry contributes one normalized Gaussian to the DOS; uniform unit weighting is assumed (no k-point weights or spin degeneracy applied here).",
+        "canonical_names": [
+          "Kohn-Sham eigenvalues E_nk",
+          "band energy levels"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not k-point coordinates (these are energies)",
+          "not occupation numbers",
+          "not a single eigenvalue (this is the full set over n and k)",
+          "not k-point-weighted (uniform weighting assumed)"
+        ],
+        "valid_range": {
+          "min": -1.6e-17,
+          "max": 1.6e-17,
+          "note": "physical band energies, ~ -100 to +100 eV"
+        },
+        "edge_range": {
+          "min": -1.6e-15,
+          "max": 1.6e-15,
+          "note": "core-level to high virtual states"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "non-finite eigenvalues"
+        ]
+      },
+      "sigma_smearing": {
+        "precise_description": "Gaussian smearing width sigma (standard deviation, in joules) setting the artificial broadening of each delta function; the kernel bandwidth controlling DOS smoothness. Must be positive. Too small relative to level spacing gives a spiky DOS; too large washes out van Hove singularities and gaps.",
+        "canonical_names": [
+          "smearing width sigma",
+          "Gaussian broadening"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not a physical temperature broadening k_B T (it mimics it but is an artificial parameter)",
+          "not an eigenvalue spacing",
+          "not a lifetime/Lorentzian width (this is a Gaussian standard deviation)",
+          "not the energy argument E"
+        ],
+        "valid_range": {
+          "min": 1.6e-22,
+          "max": 1.6e-20,
+          "note": "a few meV to ~100 meV (single meV ~1.6e-22 J)"
+        },
+        "edge_range": {
+          "min": 1.6e-23,
+          "max": 1.6e-19,
+          "note": "very sharp or very broad smearing"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (division by zero / non-normalizable)",
+          "non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Uses order-zero Methfessel-Paxton (pure normalized Gaussian) broadening with uniform unit weighting; not Lorentzian, Fermi-Dirac, cold smearing, or the tetrahedron method, and not k-point/spin weighted.",
+        "binding": "soft",
+        "variables_bound": [
+          "eigenvalues_all_k",
+          "sigma_smearing"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the DOS as a sum of unit-area Gaussians (single-spin, unweighted) rather than tetrahedron or weighted schemes? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Smearing width must be strictly positive for normalization 1/(sigma*sqrt(2pi)).",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma_smearing"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "sigma_smearing \u003e 0"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Each Gaussian integrates to one, so the total state count (integral of g(E) over energy) is conserved regardless of sigma.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma_smearing",
+          "eigenvalues_all_k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer rely on state-count conservation (unit-area broadening) being preserved? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "sigma -\u003e 0 -\u003e Gaussians approach delta functions; numerically spiky and ill-defined (division by zero at sigma=0).",
+      "sigma -\u003e infinity -\u003e flat, featureless DOS washing out all structure.",
+      "E far from all eigenvalues -\u003e g(E) -\u003e 0 (exponential tails).",
+      "Empty eigenvalue array -\u003e sum over zero terms -\u003e 0.",
+      "Result is single-spin, unnormalized by k-point count or cell volume."
+    ]
+  },
+  {
+    "function_name": "hartree_energy_dft",
+    "function_context": "Computes the classical Hartree (mean-field electron-electron Coulomb) energy E_H = (e^2/8 pi eps0) double-integral n(r)n(r')/|r-r'| of a callable density via a brute-force O(N^2) pairwise inverse-distance Riemann sum with analytic cube self-energy regularization.",
+    "params": {
+      "bounds": {
+        "precise_description": "Integration box ((x0,x1),(y0,y1),(z0,z1)) in metres specifying the finite cuboid over which the double integral is sampled. Must enclose essentially all the density since tails outside are truncated; should be several decay lengths wider than the charge distribution for convergence.",
+        "canonical_names": [
+          "integration box limits",
+          "quadrature bounds"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not grid spacings (these are absolute endpoints)",
+          "not the cell volume (derived from them)",
+          "not reciprocal-space limits",
+          "not k-point box"
+        ],
+        "valid_range": {
+          "min": -1e-7,
+          "max": 1e-7,
+          "note": "atomic/molecular boxes a few nm; each axis must have x1\u003ex0"
+        },
+        "edge_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "larger cells valid but expensive (O(ng^6))"
+        },
+        "invalid_conditions": [
+          "x1 \u003c= x0 on any axis",
+          "zero-volume box",
+          "box not enclosing density"
+        ]
+      },
+      "n_density_func": {
+        "precise_description": "Callable n(x,y,z) returning electron number density in m^-3 (n\u003e=0), vectorized over numpy meshgrid arrays. It defines the charge distribution n(r) whose self-Coulomb repulsion is integrated; it enters quadratically (n_i n_j), so doubling the density quadruples E_H.",
+        "canonical_names": [
+          "electron number density n(r)",
+          "charge density field"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the charge density rho = -e*n (this is number density)",
+          "not a normalized probability density (integrates to electron count)",
+          "not the Hartree potential V_H it generates",
+          "not a spin-resolved density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+34,
+          "note": "valence/metallic ~1e28-1e30 m^-3, core higher"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "dense-matter regimes"
+        },
+        "invalid_conditions": [
+          "negative density (unphysical)",
+          "callable not accepting numpy arrays",
+          "non-finite values"
+        ]
+      },
+      "n_grid": {
+        "precise_description": "Number of cubic grid cells per Cartesian axis (default 24), giving n_grid^3 cell-centred midpoint samples and an O(n_grid^6) pairwise double sum. Larger n_grid refines both the midpoint quadrature and the cube self-energy regularization (cell edge s = dV^(1/3) shrinks), reducing discretization error at steep memory/runtime cost.",
+        "canonical_names": [
+          "grid cells per axis",
+          "n_grid"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not Gauss-Legendre node count (this is a uniform midpoint grid)",
+          "not a k-point mesh",
+          "not total point count (that is n_grid^3)",
+          "not a physical length"
+        ],
+        "valid_range": {
+          "min": 8,
+          "max": 40,
+          "note": "practical given O(n_grid^6) pair cost"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 64,
+          "note": "low grids inaccurate; high grids memory/time-limited"
+        },
+        "invalid_conditions": [
+          "n_grid \u003c 1",
+          "non-integer",
+          "n_grid so large that the n_grid^3 x n_grid^3 distance matrix exhausts memory"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The box must enclose essentially all density tails for the truncated double integral to converge to the true Hartree energy.",
+        "binding": "soft",
+        "variables_bound": [
+          "bounds",
+          "n_density_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the box enclose effectively all the density (negligible truncated tails)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Classical mean-field approximation: E_H contains a spurious self-interaction error (each electron repelling its own density) that exact-exchange or SIC schemes must cancel; it is purely classical electrostatic repulsion.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_density_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat E_H as the classical Hartree term (with self-interaction) and not as the full exchange-corrected electron-electron energy? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "For non-negative density the Hartree energy is always positive and scales as the square of total charge.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_density_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the Hartree energy treated as strictly positive (repulsive) for positive density? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Zero density -\u003e E_H = 0.",
+      "i=j self-term singularity regularized by analytic cube self-Coulomb integral (kappa*s^5), keeping result finite.",
+      "Coarse grid -\u003e discretization error in both off-diagonal sum and self-energy; refines as n_grid grows.",
+      "Density doubled -\u003e E_H quadruples (quadratic in n).",
+      "Box too small -\u003e truncated tails underestimate E_H."
+    ]
+  }
+]

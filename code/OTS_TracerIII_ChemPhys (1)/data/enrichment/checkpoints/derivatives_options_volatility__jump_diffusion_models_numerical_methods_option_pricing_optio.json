@@ -1,0 +1,1976 @@
+[
+  {
+    "function_name": "merton_jump_diffusion_asset_process",
+    "function_context": "Simulates asset price paths under Merton's (1976) jump-diffusion model, where the log-price follows a compensated geometric Brownian motion plus a compound Poisson process with log-normally distributed jump sizes, using Euler discretization of dS/S = (μ − λk)dt + σdW + dJ.",
+    "params": {
+      "S0": {
+        "precise_description": "The initial (time-zero) price of the underlying asset from which all simulated paths originate. This is the spot price at the start of the simulation horizon, serving as the deterministic starting value paths[:,0] = S0.",
+        "canonical_names": [
+          "initial asset price",
+          "spot price at time zero",
+          "S_0"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price of any option",
+          "not a futures price",
+          "not the mean asset price across paths",
+          "not a forward price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be strictly positive as the model uses log returns"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "S0 \u003c= 0 (logarithm undefined)",
+          "S0 is NaN or infinite"
+        ]
+      },
+      "T": {
+        "precise_description": "The total time horizon of the simulation in years. The simulation discretizes the interval [0, T] into n_steps equal increments of length dt = T/n_steps. This is the calendar time over which the jump-diffusion process evolves.",
+        "canonical_names": [
+          "time horizon",
+          "simulation horizon",
+          "maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the time to expiration of a specific option (though it could coincide)",
+          "not a time step size dt",
+          "not a calendar date"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "From intraday to long-dated horizons"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 100,
+          "note": "Very short or very long simulation horizons"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0",
+          "T is NaN"
+        ]
+      },
+      "jump_mean": {
+        "precise_description": "The mean of the normal distribution governing the logarithmic jump size in Merton's model. When a jump occurs, the log-jump size J_i ~ N(jump_mean, jump_std²). The expected relative jump size is k = exp(jump_mean + 0.5*jump_std²) - 1. This parameter controls the average direction and magnitude of jumps in log-space.",
+        "canonical_names": [
+          "mean log-jump size",
+          "μ_J",
+          "jump mean in log-space"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the expected percentage jump size k (which is exp(jump_mean + 0.5*jump_std²) - 1)",
+          "not the drift rate μ of the diffusion component",
+          "not the mean of the jump size in level space"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Typical calibrated values for equity jump-diffusion models"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Extreme jump magnitudes"
+        },
+        "invalid_conditions": [
+          "jump_mean is NaN"
+        ]
+      },
+      "jump_std": {
+        "precise_description": "The standard deviation of the normal distribution governing the logarithmic jump size. Each jump's log-size is drawn from N(jump_mean, jump_std²). Controls the dispersion of individual jump magnitudes around the mean log-jump size.",
+        "canonical_names": [
+          "jump size volatility",
+          "σ_J",
+          "standard deviation of log-jump size"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the diffusion volatility σ of the continuous component",
+          "not the volatility of variance (vol of vol)",
+          "not the standard deviation of the asset return"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Typical calibrated values; zero means deterministic jump size"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Very large jump dispersion"
+        },
+        "invalid_conditions": [
+          "jump_std \u003c 0"
+        ]
+      },
+      "lam": {
+        "precise_description": "The intensity (rate parameter) of the Poisson process governing jump arrivals, representing the expected number of jumps per year. In each time step dt, the number of jumps is Poisson-distributed with parameter λ*dt. This is Merton's λ parameter.",
+        "canonical_names": [
+          "jump intensity",
+          "Poisson intensity",
+          "λ",
+          "jump arrival rate"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the Poisson distribution parameter for a single time step (which is lam*dt)",
+          "not the expected jump size k",
+          "not a probability (it can exceed 1)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 20,
+          "note": "0 reduces to standard GBM; typical equity values 0.5-5"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Very high jump frequency"
+        },
+        "invalid_conditions": [
+          "lam \u003c 0"
+        ]
+      },
+      "mu": {
+        "precise_description": "The total expected rate of return (drift) of the asset under the physical measure before jump compensation. The compensated drift used in the simulation is (μ − λk − 0.5σ²), ensuring that the expected instantaneous return of the continuous component plus the compensated jump component equals μ. This is the real-world drift, not the risk-neutral drift.",
+        "canonical_names": [
+          "expected return",
+          "physical drift",
+          "μ"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the risk-free rate r (which would be used under risk-neutral measure)",
+          "not the compensated drift (μ − λk)",
+          "not the log-return drift (μ − λk − σ²/2)"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Annualized expected return"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Extreme drift scenarios"
+        },
+        "invalid_conditions": [
+          "mu is NaN"
+        ]
+      },
+      "n_paths": {
+        "precise_description": "The number of independent Monte Carlo simulation paths to generate. Each path represents one possible realization of the jump-diffusion process from time 0 to T. Determines the first dimension of the output array (n_paths × n_steps+1).",
+        "canonical_names": [
+          "number of simulation paths",
+          "number of Monte Carlo trials"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time steps n_steps",
+          "not the number of jumps",
+          "not the number of assets"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Practical range for Monte Carlo simulation"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "Very large simulations for convergence"
+        },
+        "invalid_conditions": [
+          "n_paths \u003c= 0",
+          "n_paths is not an integer"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "The number of discrete time steps into which the simulation horizon T is divided. Each step has length dt = T/n_steps. Determines the temporal resolution of the Euler discretization and the second dimension of the output array (columns = n_steps+1).",
+        "canonical_names": [
+          "number of time steps",
+          "number of discretization steps"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of simulation paths n_paths",
+          "not the number of jumps per path",
+          "not the number of nodes in a tree"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "Typical values 50-10000"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Very fine discretization"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c= 0",
+          "n_steps is not an integer"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility of the continuous (diffusion) component of the asset return process. This is the σ in the GBM part dS/S = ... + σdW, representing the standard deviation of the continuous log-return per unit time, excluding jump-induced volatility.",
+        "canonical_names": [
+          "diffusion volatility",
+          "σ",
+          "continuous volatility"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the total volatility including jumps",
+          "not the jump size standard deviation jump_std",
+          "not implied volatility from option prices",
+          "not the volatility of variance"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Annualized; 0 means no diffusion component"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Extreme volatility regimes"
+        },
+        "invalid_conditions": [
+          "sigma \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The compensated drift is (mu - lam*k - 0.5*sigma²) where k = exp(jump_mean + 0.5*jump_std²) - 1, ensuring the expected return under the physical measure equals mu.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu",
+          "lam",
+          "jump_mean",
+          "jump_std",
+          "sigma"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The simulation uses the physical (real-world) measure with drift mu, not the risk-neutral measure. For option pricing, mu should be replaced by the risk-free rate r with appropriate jump risk premium adjustments.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Jump sizes in log-space are normally distributed: J_i ~ N(jump_mean, jump_std²). The total jump component per step is the sum of n_jumps such draws, where n_jumps ~ Poisson(lam*dt).",
+        "binding": "hard",
+        "variables_bound": [
+          "jump_mean",
+          "jump_std",
+          "lam",
+          "T",
+          "n_steps"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "When lam = 0, the model reduces to standard geometric Brownian motion (Black-Scholes dynamics).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "lam"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "dt = T/n_steps must be small enough that Poisson(lam*dt) is well-approximated and the Euler scheme is accurate. Typically lam*dt \u003c\u003c 1 is desirable.",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "n_steps",
+          "lam"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When lam = 0, no jumps occur and the process reduces to standard GBM with drift mu.",
+      "When sigma = 0, only jumps drive the price changes (pure jump process with deterministic drift between jumps).",
+      "When jump_std = 0, all jumps have identical log-size equal to jump_mean (deterministic jump magnitude).",
+      "When T is very small, dt approaches zero and Poisson(lam*dt) ≈ 0 for most steps, yielding near-GBM behavior.",
+      "When n_paths = 1, a single sample path is generated with high variance in any Monte Carlo estimate derived from it."
+    ]
+  },
+  {
+    "function_name": "trinomial_tree_option_value",
+    "function_context": "Prices a European or American option using a trinomial lattice where the underlying asset can move up by factor u = exp(σ√(2dt)), stay flat, or move down by factor d = 1/u at each step, with risk-neutral probabilities derived from matching the first two moments of the continuous-time process, and backward induction with optional early exercise.",
+    "params": {
+      "K": {
+        "precise_description": "The strike (exercise) price of the option, defining the payoff at expiration as max(S−K, 0) for calls or max(K−S, 0) for puts. This is the contractually specified price at which the option holder can buy (call) or sell (put) the underlying asset.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "X",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current underlying price S",
+          "not the futures price",
+          "not a barrier level"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be positive for meaningful option payoff"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Deep ITM or OTM options"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot price of the underlying asset at the root node of the trinomial tree. All subsequent node prices are computed as S * u^j for various integer powers j. This is the market-observable price at valuation time.",
+        "canonical_names": [
+          "spot price",
+          "current underlying price",
+          "S_0"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not a node price at an intermediate step",
+          "not the futures price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "The time to expiration of the option in years. The trinomial tree divides this interval into n_steps equal periods of length dt = T/n_steps. As per Brooks \u0026 Chance, this is the calendar time remaining until the option expires.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "τ"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the length of a single time step dt",
+          "not a calendar date",
+          "not the total simulation horizon of a Monte Carlo"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "From very short-dated to long-dated options"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 50,
+          "note": "Intraday or very long-dated options"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "exercise": {
+        "precise_description": "Specifies the exercise style of the option: 'european' means the option can only be exercised at expiration, while 'american' means early exercise is permitted at any node during backward induction. When 'american', the option value at each node is the maximum of the continuation value and the intrinsic value.",
+        "canonical_names": [
+          "exercise style",
+          "exercise type",
+          "American/European"
+        ],
+        "source_type": "contractual",
+        "economic_type": "indicator",
+        "is_not": [
+          "not the option type (call/put)",
+          "not a Bermudan exercise specification",
+          "not an exercise price"
+        ],
+        "valid_range": {
+          "note": "Must be 'european' or 'american'"
+        },
+        "edge_range": {
+          "note": "No edge range for categorical variable"
+        },
+        "invalid_conditions": [
+          "exercise not in {'european', 'american'}"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "The number of time steps in the trinomial tree. At maturity, the tree has 2*n_steps + 1 nodes. More steps improve accuracy but increase computation quadratically. Each step has length dt = T/n_steps.",
+        "canonical_names": [
+          "number of time steps",
+          "number of tree periods",
+          "n"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of nodes at maturity (which is 2*n_steps+1)",
+          "not the number of simulation paths",
+          "not the number of binomial steps"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "Typical values 50-500 for practical accuracy"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 50000,
+          "note": "Very fine trees for convergence studies"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c= 0",
+          "n_steps is not an integer"
+        ]
+      },
+      "option_type": {
+        "precise_description": "Specifies whether the option is a 'call' (right to buy at strike K) or a 'put' (right to sell at strike K). Determines the terminal payoff function: max(S−K, 0) for calls, max(K−S, 0) for puts.",
+        "canonical_names": [
+          "option type",
+          "call or put"
+        ],
+        "source_type": "contractual",
+        "economic_type": "indicator",
+        "is_not": [
+          "not the exercise style (European/American)",
+          "not a straddle or other combination"
+        ],
+        "valid_range": {
+          "note": "Must be 'call' or 'put'"
+        },
+        "edge_range": {
+          "note": "No edge range for categorical variable"
+        },
+        "invalid_conditions": [
+          "option_type not in {'call', 'put'}"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate used for discounting and computing risk-neutral probabilities in the trinomial tree. The per-step discount factor is exp(−r*dt). This corresponds to rc in the Black-Scholes-Merton framework as described by Brooks \u0026 Chance.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r_c"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete compounding rate",
+          "not the expected return on the asset",
+          "not the dividend yield"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible in some regimes"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme interest rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility of the underlying asset's continuously compounded return, used to determine the trinomial tree's up factor u = exp(σ√(2dt)) and the risk-neutral probabilities. This is the same σ as in the Black-Scholes-Merton model.",
+        "canonical_names": [
+          "volatility",
+          "σ",
+          "annualized volatility"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not implied volatility (unless calibrated to match)",
+          "not the volatility of variance",
+          "not a local volatility"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Must be strictly positive for the tree to have distinct branches"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very low or very high volatility"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The up factor u = exp(σ√(2dt)) and down factor d = 1/u ensure the tree recombines and the middle node returns to the original price. The risk-neutral probabilities pu, pm, pd must each be in [0,1] and sum to 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "r",
+          "T",
+          "n_steps"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Risk-neutral probabilities are computed as pu = [(exp(r*dt/2) - exp(-σ√(dt/2))) / (exp(σ√(dt/2)) - exp(-σ√(dt/2)))]² and pd similarly, with pm = 1 - pu - pd. These must all be non-negative for the tree to be valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "sigma",
+          "T",
+          "n_steps"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "No dividend yield is incorporated in this implementation. The risk-neutral growth rate is r, not r−q. For dividend-paying assets, the probabilities would need adjustment.",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This prices plain vanilla European or American options only. It does not handle path-dependent options, barriers, or exotic payoffs.",
+        "binding": "hard",
+        "variables_bound": [
+          "option_type",
+          "exercise"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "For the risk-neutral probabilities to be valid (non-negative), the relationship between r, sigma, and dt must satisfy certain stability conditions. If dt is too large relative to sigma, probabilities may become negative.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "sigma",
+          "T",
+          "n_steps"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T → 0, the option value converges to the intrinsic value max(S−K, 0) for calls or max(K−S, 0) for puts.",
+      "When sigma → 0, the tree collapses (u → 1) and the option value approaches the discounted intrinsic value.",
+      "When n_steps = 1, the tree has only 3 terminal nodes, giving a very coarse approximation.",
+      "For deep in-the-money American puts, early exercise may be optimal at early nodes.",
+      "When S = K (at-the-money), the option value is most sensitive to sigma and T."
+    ]
+  },
+  {
+    "function_name": "put_call_parity_futures_options",
+    "function_context": "Computes the put-call parity difference C − P for European options on futures contracts using Black's model relationship: C − P = e^(−rT)(F₀ − K), where the futures price replaces the spot price and both call and put premiums are discounted at the risk-free rate.",
+    "params": {
+      "F_0": {
+        "precise_description": "The current futures price of the underlying contract on which the European options are written. In Black's (1976) model for futures options, the futures price F₀ replaces the spot price in the standard put-call parity. This is the market-quoted futures price at the time of valuation.",
+        "canonical_names": [
+          "futures price",
+          "F_0",
+          "current futures price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price of the underlying asset S₀ (which differs by cost-of-carry)",
+          "not the forward price of the option itself",
+          "not the strike price K"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be positive for standard commodity/equity/index futures"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Very low or very high futures prices"
+        },
+        "invalid_conditions": [
+          "F_0 \u003c= 0 for standard assets"
+        ]
+      },
+      "K": {
+        "precise_description": "The common strike price of the European call and put options on the futures contract. Both options must share this same strike for the parity relationship to hold. This is the contractually specified exercise price.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "X",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the futures price F₀",
+          "not the spot price",
+          "not a barrier level"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Deep ITM or OTM strikes"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "The time to expiration of the European options in years. Used to compute the continuous discount factor e^(−rT). Both the call and put must have the same expiration date for the parity to hold.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "τ"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the futures contract delivery date (though they may coincide for options on futures expiring at delivery)",
+          "not a time step size"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "Zero means at expiration"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "At expiration or very long-dated"
+        },
+        "invalid_conditions": [
+          "T \u003c 0"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate used to discount the futures-based put-call parity from expiration to the present. The discount factor is e^(−rT). This is the same risk-free rate rc used in Black's model for futures options.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r_c"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete compounding rate",
+          "not the convenience yield",
+          "not the expected return on the futures"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "This parity applies only to European-style options on futures. American options on futures do not satisfy this exact relationship due to the possibility of early exercise.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_0",
+          "K",
+          "T",
+          "r"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both the call and put are assumed to be on the same futures contract with the same strike K and same expiration T. The futures options are assumed to be cash-settled or the options expire at or before the futures delivery date.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_0",
+          "K",
+          "T"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "When F₀ = K, the put-call parity difference C − P = 0 (at-the-money forward). When F₀ \u003e K, calls are worth more than puts by the discounted difference.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_0",
+          "K"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Unlike equity put-call parity (C − P = S₀ − Ke^(−rT)), futures put-call parity discounts both F₀ and K because the futures position requires no initial investment. The formula is C − P = e^(−rT)(F₀ − K).",
+        "binding": "hard",
+        "variables_bound": [
+          "F_0",
+          "K",
+          "r",
+          "T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, the result is F₀ − K, which is the intrinsic value difference at expiration.",
+      "When F₀ = K, the result is 0 (at-the-money forward options have equal call and put prices).",
+      "When r = 0, the result is F₀ − K with no discounting.",
+      "When F₀ \u003e\u003e K, the result approaches e^(−rT)*F₀, reflecting a deep ITM call / deep OTM put."
+    ]
+  },
+  {
+    "function_name": "color",
+    "function_context": "Computes color (also called gamma decay or DgammaDtime), the third-order Greek measuring the rate of change of gamma with respect to the passage of time, analytically derived from the Black-Scholes-Merton model for a non-dividend-paying European option: color = −n(d₁) / (2·S·T·σ√T) · (2rT − d₂σ√T + 1).",
+    "params": {
+      "K": {
+        "precise_description": "The strike (exercise) price of the European option. Used in computing d₁ = [ln(S/K) + (r + σ²/2)T] / (σ√T) and d₂ = d₁ − σ√T. This is the contractually fixed price at which the option can be exercised.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "X"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current underlying price S",
+          "not a barrier level",
+          "not the futures price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Deep ITM or OTM"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot price of the underlying asset. Appears in the d₁ calculation as ln(S/K) and in the denominator of the color formula as 2·S·T·σ√T. This is the market-observable price of the underlying at the time of valuation.",
+        "canonical_names": [
+          "spot price",
+          "underlying price",
+          "S"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not a forward or futures price",
+          "not a node price in a tree"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be strictly positive for log to be defined"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "The time to expiration of the option in years. Appears critically in the color formula's denominator as 2·S·T·σ√T and in the d₁, d₂ calculations. As T → 0, color diverges, reflecting the rapid change in gamma near expiration.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "τ"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the time increment dT used for numerical differentiation (which is a separate parameter)",
+          "not a calendar date",
+          "not the total simulation horizon"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "Must be strictly positive; color is undefined at T=0"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 50,
+          "note": "Very near expiration or very long-dated"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "dT": {
+        "precise_description": "A time increment parameter with default value 1/365 (one day), included in the function signature but NOT used in the analytical computation. The color is computed analytically, not via numerical differentiation. This parameter is vestigial or reserved for alternative numerical approaches.",
+        "canonical_names": [
+          "time increment",
+          "Δt",
+          "time step for numerical differentiation"
+        ],
+        "source_type": "assumed",
+        "economic_type": "time",
+        "is_not": [
+          "not the time to expiration T",
+          "not the dt in a tree or simulation",
+          "not used in the actual computation"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "Typical value 1/365; unused in this implementation"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 5,
+          "note": "Unused parameter"
+        },
+        "invalid_conditions": [
+          "dT \u003c= 0 if it were used"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate, appearing in d₁ = [ln(S/K) + (r + σ²/2)T] / (σ√T) and in the color formula term 2rT. This is the same rc as in the BSM model per Brooks \u0026 Chance Chapter 14.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r_c"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete compounding rate",
+          "not the dividend yield",
+          "not the expected return on the asset"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility of the underlying asset's continuously compounded return, used in computing d₁, d₂, and the color formula denominator 2·S·T·σ√T. This is the BSM volatility parameter σ.",
+        "canonical_names": [
+          "volatility",
+          "σ",
+          "annualized volatility"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not implied volatility (unless calibrated)",
+          "not the volatility of variance",
+          "not a local volatility"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very low or very high volatility"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Color is the partial derivative of gamma with respect to time: ∂Γ/∂t. Since gamma = n(d₁)/(S·σ·√T) for non-dividend-paying options, color captures how gamma changes as time passes. The implementation assumes zero dividend yield (q=0).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "sigma"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is a third-order sensitivity (third derivative of option price: second with respect to S, first with respect to t). It is the same for calls and puts since gamma is identical for calls and puts (Γc = Γp per Brooks \u0026 Chance Eq. 8.7).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "sigma"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applies to European options on non-dividend-paying assets under the Black-Scholes-Merton model. For dividend-paying assets, the formula would need modification with e^(−qT) terms.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "sigma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "As T → 0, color diverges (blows up) because gamma itself changes extremely rapidly near expiration, especially for near-ATM options.",
+      "For deep ITM or deep OTM options (|d₁| very large), n(d₁) → 0 and color → 0.",
+      "When S = K and r = 0, d₁ = σ√T/2 and the formula simplifies.",
+      "The parameter dT is unused in the computation and has no effect on the output."
+    ]
+  },
+  {
+    "function_name": "gamma",
+    "function_context": "Computes the BSM gamma (second derivative of option price with respect to underlying price) for a European option on a dividend-paying asset: Γ = e^(−qT) · n(d₁) / (S · σ · √T), where n(d₁) is the standard normal PDF evaluated at d₁, consistent with Brooks \u0026 Chance Eq. 14.19 extended for continuous dividends.",
+    "params": {
+      "K": {
+        "precise_description": "The strike (exercise) price of the European option. Enters the gamma formula through d₁ = [ln(S/K) + (r − q + σ²/2)T] / (σ√T). Per Brooks \u0026 Chance, gamma is identical for European calls and puts with the same strike and expiration (Eq. 8.7: Γc = Γp).",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "X"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current underlying price S",
+          "not a barrier level",
+          "not the futures price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Deep ITM or OTM"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot price of the underlying asset. Appears in d₁ as ln(S/K) and in the gamma denominator as S·σ·√T. Per Brooks \u0026 Chance Eq. 14.19, gamma = n(d₁)/(S·σ·√T) for non-dividend case; this implementation extends it with the e^(−qT) factor for continuous dividends.",
+        "canonical_names": [
+          "spot price",
+          "underlying price",
+          "S",
+          "current asset price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not a forward price",
+          "not the futures price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "The time to maturity (expiration) of the option in years. Appears in d₁ and in the gamma denominator as σ√T. As T → 0, gamma spikes for ATM options and collapses for ITM/OTM options, reflecting the convergence of delta to a step function at expiration.",
+        "canonical_names": [
+          "time to maturity",
+          "time to expiration",
+          "τ"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a time step dt in a tree",
+          "not the total simulation horizon",
+          "not a calendar date"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "Must be strictly positive; gamma undefined at T=0"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 50,
+          "note": "Very near expiration or very long-dated"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "q": {
+        "precise_description": "The continuous dividend yield on the underlying asset, expressed as an annualized rate. Modifies d₁ by replacing r with (r−q) in the drift term, and scales gamma by e^(−qT). Per the dividend-adjusted BSM Greeks (Brooks \u0026 Chance Table of dividend-adjusted Greeks, p.280), this accounts for the present value reduction of the delta hedge ratio due to dividends.",
+        "canonical_names": [
+          "continuous dividend yield",
+          "δ",
+          "dividend yield",
+          "q"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete dividend amount",
+          "not the risk-free rate r",
+          "not the convenience yield on a commodity (though analogous)",
+          "not the foreign risk-free rate in FX options (though structurally identical)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields 0-8%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "High-yield assets or foreign currencies"
+        },
+        "invalid_conditions": [
+          "q \u003c 0 in most equity contexts, though technically possible for negative carry"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate, entering d₁ = [ln(S/K) + (r − q + σ²/2)T] / (σ√T). This is the same rc as in the BSM PDE (Brooks \u0026 Chance Eq. 14.2). It does not directly appear in the gamma formula's numerator/denominator but affects gamma through d₁.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r_c"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete compounding rate",
+          "not the expected return on the asset",
+          "not the dividend yield q"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility of the underlying asset's continuously compounded return. Appears in d₁ and in the gamma denominator S·σ·√T. Per Brooks \u0026 Chance Eq. 14.19, gamma is inversely proportional to sigma (higher volatility → lower gamma, all else equal).",
+        "canonical_names": [
+          "volatility",
+          "σ",
+          "annualized volatility"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not implied volatility (unless calibrated to match)",
+          "not the volatility of variance (vol of vol)",
+          "not a local volatility"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very low or very high volatility"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Gamma is the second partial derivative of the option price with respect to S: Γ = ∂²c/∂S² = ∂²p/∂S². It is always non-negative for vanilla European options. Per Brooks \u0026 Chance Eq. 8.7, call and put gammas are equal.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "q",
+          "sigma"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The formula uses d₁ = [ln(S/K) + (r − q + σ²/2)T] / (σ√T), which incorporates the continuous dividend yield q. When q = 0, this reduces to the standard BSM d₁.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "q",
+          "S",
+          "K",
+          "T",
+          "sigma"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Gamma is the same for calls and puts because put-call parity implies c − p = Se^(−qT) − Ke^(−rT), whose second derivative with respect to S is zero. This is consistent with Brooks \u0026 Chance Eq. 8.7.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "q",
+          "sigma"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This gamma formula assumes the BSM framework: geometric Brownian motion, constant volatility, constant interest rates, continuous trading. It does not account for jumps, stochastic volatility, or discrete dividends.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "r",
+          "q"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "As T → 0 with S ≈ K (ATM), gamma → ∞ because n(d₁) → n(0) ≈ 0.3989 while S·σ·√T → 0.",
+      "As T → 0 with S ≠ K (ITM or OTM), gamma → 0 because n(d₁) → 0 faster than the denominator.",
+      "As sigma → ∞, d₁ → ∞ and n(d₁) → 0, so gamma → 0.",
+      "As sigma → 0 with S \u003e Ke^(−(r−q)T) (ITM), d₁ → ∞ and gamma → 0.",
+      "When q = 0, the formula reduces to n(d₁)/(S·σ·√T), matching Brooks \u0026 Chance Eq. 14.19 exactly.",
+      "Gamma is maximized for ATM options and decreases symmetrically (in log-moneyness) for ITM and OTM options."
+    ]
+  },
+  {
+    "function_name": "risk_neutral_probability",
+    "function_context": "Computes the risk-neutral (equivalent martingale) probability of an up move in a binomial option pricing tree: p = (e^((r−q)·dt) − d) / (u − d), ensuring the expected return on the underlying under the risk-neutral measure equals the risk-free rate minus the dividend yield, as derived in Cox-Ross-Rubinstein (1979) and described in Brooks \u0026 Chance.",
+    "params": {
+      "d": {
+        "precise_description": "The down factor in the binomial tree, representing one plus the per-period return on the underlying asset if it moves down. If the current price is S, the down-state price is S·d. Typically d \u003c 1 and often d = 1/u in a recombining tree. Per Brooks \u0026 Chance, d is one of the two multiplicative factors defining the binomial lattice.",
+        "canonical_names": [
+          "down factor",
+          "d",
+          "down multiplier"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the down-state asset price S·d",
+          "not d₁ or d₂ from the BSM model",
+          "not a probability",
+          "not the discount factor e^(−rT)"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1,
+          "note": "Typically d \u003c 1 for the asset to decrease; d = 1/u in CRR trees"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1.5,
+          "note": "Extreme down moves or non-standard parameterizations"
+        },
+        "invalid_conditions": [
+          "d \u003c= 0",
+          "d \u003e= u (no spread between up and down states)"
+        ]
+      },
+      "dt": {
+        "precise_description": "The length of each time step in the binomial tree, measured in years. Equals T/n where T is the total time to expiration and n is the number of steps. Used to compute the risk-neutral growth factor e^((r−q)·dt). This is Δt in the binomial model discretization.",
+        "canonical_names": [
+          "time step",
+          "Δt",
+          "time increment per period"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "time",
+        "is_not": [
+          "not the total time to expiration T",
+          "not a calendar date",
+          "not the time increment for numerical differentiation"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 5,
+          "note": "Typically T/n where n ranges from 1 to thousands"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 10,
+          "note": "Very fine or very coarse time steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0"
+        ]
+      },
+      "q": {
+        "precise_description": "The continuous dividend yield on the underlying asset, expressed as an annualized rate. Reduces the risk-neutral growth rate from r to (r−q), reflecting that the holder of the underlying receives dividends that reduce the required capital appreciation under the risk-neutral measure.",
+        "canonical_names": [
+          "continuous dividend yield",
+          "δ",
+          "dividend yield",
+          "q"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete dividend amount",
+          "not the risk-free rate r",
+          "not the convenience yield (though analogous)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "High-yield assets"
+        },
+        "invalid_conditions": [
+          "q \u003c 0 in standard equity contexts"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum. Under the risk-neutral measure, the expected return on the underlying is (r−q) per unit time. This enters the numerator as e^((r−q)·dt). Per Brooks \u0026 Chance, this ensures no-arbitrage pricing in the binomial framework.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r_c"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete per-period rate (the function exponentiates it)",
+          "not the expected return under the physical measure",
+          "not the dividend yield q"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN"
+        ]
+      },
+      "u": {
+        "precise_description": "The up factor in the binomial tree, representing one plus the per-period return on the underlying asset if it moves up. If the current price is S, the up-state price is S·u. Typically u \u003e 1 and in the CRR parameterization u = exp(σ√dt). Per Brooks \u0026 Chance, u and d define the binomial lattice structure.",
+        "canonical_names": [
+          "up factor",
+          "u",
+          "up multiplier"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the up-state asset price S·u",
+          "not a probability",
+          "not the risk-neutral probability p"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 2,
+          "note": "Typically u \u003e 1 for the asset to increase"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 5,
+          "note": "Extreme up moves or non-standard parameterizations"
+        },
+        "invalid_conditions": [
+          "u \u003c= 0",
+          "u \u003c= d (no valid probability)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The risk-neutral probability p must satisfy 0 \u003c p \u003c 1. This requires d \u003c e^((r−q)·dt) \u003c u, which is the no-arbitrage condition in the binomial model. If violated, arbitrage opportunities exist.",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "d",
+          "r",
+          "q",
+          "dt"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The formula p = (e^((r−q)·dt) − d) / (u − d) ensures that E^Q[S_{t+dt}] = S_t · e^((r−q)·dt), i.e., the discounted dividend-adjusted asset price is a martingale under the risk-neutral measure.",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "d",
+          "r",
+          "q",
+          "dt"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In the CRR parameterization, u = exp(σ√dt) and d = 1/u = exp(−σ√dt). Other parameterizations (Jarrow-Rudd, Tian) use different u, d but the same risk-neutral probability formula.",
+        "binding": "soft",
+        "variables_bound": [
+          "u",
+          "d",
+          "dt"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "When q = 0, the formula reduces to p = (e^(r·dt) − d) / (u − d), the standard CRR risk-neutral probability for non-dividend-paying assets.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "q"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When r = q, the growth factor is 1 and p = (1 − d)/(u − d).",
+      "When dt → 0, e^((r−q)·dt) → 1 + (r−q)·dt and p → (1 + (r−q)·dt − d)/(u − d).",
+      "If e^((r−q)·dt) ≥ u, then p ≥ 1, violating the probability constraint and indicating arbitrage (risk-free rate too high relative to up move).",
+      "If e^((r−q)·dt) ≤ d, then p ≤ 0, violating the probability constraint and indicating arbitrage (risk-free rate too low relative to down move).",
+      "When u = d, the denominator is zero and the formula is undefined (degenerate tree with no uncertainty)."
+    ]
+  },
+  {
+    "function_name": "heston_asset_process",
+    "function_context": "Simulates asset price and variance paths under the Heston (1993) stochastic volatility model using Euler discretization, where the asset follows dS = (r−q)S dt + √v S dW^S and the variance follows dv = κ(θ−v)dt + ξ√v dW^v with correlated Brownian motions Corr(dW^S, dW^v) = ρ, applying full truncation (variance floored at zero) for numerical stability.",
+    "params": {
+      "S0": {
+        "precise_description": "The initial (time-zero) spot price of the underlying asset. All simulated asset paths start from this value: S[:,0] = S0. This is the market-observable price at the valuation date.",
+        "canonical_names": [
+          "initial asset price",
+          "spot price at time zero",
+          "S_0"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price of any option",
+          "not the initial variance v0",
+          "not a forward price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "S0 \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "The total time horizon of the simulation in years. Discretized into n_steps intervals of length dt = T/n_steps. This is the calendar time over which the Heston process evolves.",
+        "canonical_names": [
+          "time horizon",
+          "simulation horizon",
+          "maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a single time step dt",
+          "not a calendar date",
+          "not the mean-reversion time scale 1/κ"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "From short-dated to long-dated"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 100,
+          "note": "Very short or very long horizons"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "kappa": {
+        "precise_description": "The mean-reversion speed of the variance process in the Heston model: dv = κ(θ − v)dt + ξ√v dW^v. A higher κ means the variance reverts more quickly to its long-run level θ. The characteristic mean-reversion half-life is ln(2)/κ years.",
+        "canonical_names": [
+          "mean reversion speed",
+          "κ",
+          "kappa",
+          "variance mean-reversion rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run variance θ",
+          "not the vol of vol ξ",
+          "not the risk-free rate r"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 20,
+          "note": "Typical calibrated values 0.5-10"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 50,
+          "note": "Very slow or very fast mean reversion"
+        },
+        "invalid_conditions": [
+          "kappa \u003c= 0 (variance process would not mean-revert)"
+        ]
+      },
+      "n_paths": {
+        "precise_description": "The number of independent Monte Carlo simulation paths to generate for both the asset price and variance processes. Determines the first dimension of both output arrays.",
+        "canonical_names": [
+          "number of simulation paths",
+          "number of Monte Carlo trials"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time steps n_steps",
+          "not the number of assets"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Practical range for Monte Carlo"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "Very large simulations"
+        },
+        "invalid_conditions": [
+          "n_paths \u003c= 0",
+          "n_paths is not an integer"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "The number of discrete time steps for the Euler discretization of the Heston model. Each step has length dt = T/n_steps. More steps improve accuracy of the Euler scheme but increase computation linearly.",
+        "canonical_names": [
+          "number of time steps",
+          "number of discretization steps"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of simulation paths n_paths",
+          "not the number of nodes in a tree"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "Typical values 100-10000"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Very fine discretization"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c= 0",
+          "n_steps is not an integer"
+        ]
+      },
+      "q": {
+        "precise_description": "The continuous dividend yield on the underlying asset, expressed as an annualized rate. Enters the asset drift as (r − q − 0.5v)dt in the log-price evolution. Analogous to the dividend yield δ in the BSM framework.",
+        "canonical_names": [
+          "continuous dividend yield",
+          "δ",
+          "dividend yield",
+          "q"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete dividend amount",
+          "not the risk-free rate r",
+          "not the long-run variance θ"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "High-yield assets or FX carry"
+        },
+        "invalid_conditions": [
+          "q \u003c 0 in standard contexts"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate used as the drift under the risk-neutral measure. The asset's log-price drift is (r − q − 0.5v)dt. This is the same rc as in the BSM framework.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r_c"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the expected return under the physical measure",
+          "not the dividend yield q",
+          "not the mean-reversion speed κ"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN"
+        ]
+      },
+      "rho": {
+        "precise_description": "The instantaneous correlation between the Brownian motion driving the asset price (W^S) and the Brownian motion driving the variance process (W^v). Negative rho produces the leverage effect (falling prices → rising volatility). Implemented via Cholesky decomposition: z2 = ρ·z1 + √(1−ρ²)·z_independent.",
+        "canonical_names": [
+          "correlation",
+          "ρ",
+          "asset-variance correlation",
+          "leverage correlation"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the correlation between two asset returns",
+          "not the rho Greek (∂c/∂r)",
+          "not the autocorrelation of returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Correlation coefficient; typically negative for equities (-0.9 to -0.3)"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Boundary values ±1 mean perfect correlation/anti-correlation"
+        },
+        "invalid_conditions": [
+          "|rho| \u003e 1"
+        ]
+      },
+      "theta": {
+        "precise_description": "The long-run (unconditional) mean of the variance process in the Heston model. The variance mean-reverts toward θ at speed κ: dv = κ(θ − v)dt + ξ√v dW^v. In the long run, E[v_t] → θ. This is NOT the theta Greek (time decay of option price).",
+        "canonical_names": [
+          "long-run variance",
+          "θ",
+          "long-run mean variance",
+          "v-bar"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "other",
+        "is_not": [
+          "not the theta Greek (∂c/∂t)",
+          "not the initial variance v0",
+          "not the volatility σ (theta is variance, not volatility)",
+          "not the long-run volatility (which would be √θ)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Variance units; √θ gives long-run vol, e.g., θ=0.04 means 20% long-run vol"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 4,
+          "note": "Very low or very high long-run variance"
+        },
+        "invalid_conditions": [
+          "theta \u003c= 0"
+        ]
+      },
+      "v0": {
+        "precise_description": "The initial (time-zero) instantaneous variance of the asset return process. All variance paths start from this value: v[:,0] = v0. This is the current level of variance, which may differ from the long-run mean θ.",
+        "canonical_names": [
+          "initial variance",
+          "v_0",
+          "spot variance"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "other",
+        "is_not": [
+          "not the long-run variance θ",
+          "not the initial volatility (which would be √v0)",
+          "not the vol of vol ξ"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Variance units; √v0 gives initial vol"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 4,
+          "note": "Very low or very high initial variance"
+        },
+        "invalid_conditions": [
+          "v0 \u003c 0"
+        ]
+      },
+      "xi": {
+        "precise_description": "The volatility of the variance process (vol of vol) in the Heston model: dv = κ(θ − v)dt + ξ√v dW^v. Controls the stochasticity of the variance; higher ξ produces fatter tails and a more pronounced volatility smile. Sometimes denoted σ_v in the literature.",
+        "canonical_names": [
+          "vol of vol",
+          "ξ",
+          "volatility of variance",
+          "sigma_v"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the asset return volatility σ (which is √v in this model)",
+          "not the diffusion volatility in a GBM",
+          "not the jump size volatility"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 3,
+          "note": "Typical calibrated values 0.1-1.5"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "Very low or very high vol of vol"
+        },
+        "invalid_conditions": [
+          "xi \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Feller condition 2κθ \u003e ξ² ensures the variance process remains strictly positive in continuous time. When violated, the variance can hit zero, requiring the full truncation scheme (flooring at zero) used in this implementation.",
+        "binding": "soft",
+        "variables_bound": [
+          "kappa",
+          "theta",
+          "xi"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The Cholesky decomposition z2 = ρ·z1 + √(1−ρ²)·z_independent ensures the correlation structure Corr(dW^S, dW^v) = ρ is correctly imposed.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The simulation uses the risk-neutral measure (drift r−q for the asset). For physical measure simulation, r would be replaced by the expected return μ.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "q"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Full truncation scheme: v_pos = max(v, 0) is used in both the variance update and the asset update to prevent numerical issues from negative variance in the Euler discretization.",
+        "binding": "hard",
+        "variables_bound": [
+          "v0",
+          "kappa",
+          "theta",
+          "xi"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The Euler scheme requires dt = T/n_steps to be sufficiently small for accuracy. The discretization bias is O(dt). For the variance process, the Milstein or QE scheme may be more accurate but this implementation uses simple Euler with truncation.",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "n_steps"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When xi = 0, the variance is deterministic: v(t) = θ + (v0 − θ)e^(−κt), and the model reduces to BSM with time-varying deterministic volatility.",
+      "When rho = 0, asset and variance Brownian motions are independent (no leverage effect).",
+      "When rho = −1, the asset and variance are perfectly anti-correlated (maximum leverage effect).",
+      "When v0 = theta, the variance starts at its long-run mean and has no initial drift.",
+      "When kappa is very large, the variance quickly reverts to theta, approximating constant volatility √θ.",
+      "When the Feller condition 2κθ \u003e ξ² is violated, the variance process can hit zero and the truncation scheme activates frequently."
+    ]
+  },
+  {
+    "function_name": "put_call_parity",
+    "function_context": "Computes the put-call parity difference C − P for European options on a non-dividend-paying asset: C − P = S₀ − K·e^(−rT), the fundamental no-arbitrage relationship derived from static replication as described in Brooks \u0026 Chance (Eq. 8.1 and Chapter 14), using continuous compounding for discounting.",
+    "params": {
+      "K": {
+        "precise_description": "The common strike (exercise) price of the European call and put options. Both options must share this same strike for the parity to hold. Discounted at the risk-free rate: K·e^(−rT) is the present value of the strike. Per Brooks \u0026 Chance, PCP is c = S − PV(X) + p.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "X",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price S₀",
+          "not the futures price",
+          "not the present value of the strike Ke^(−rT)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Deep ITM or OTM strikes"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S_0": {
+        "precise_description": "The current spot price of the underlying non-dividend-paying asset. In the put-call parity relationship C − P = S₀ − K·e^(−rT), this is the market-observable price at the valuation date. Per Brooks \u0026 Chance, this is the S term in c − p = S − PV(X).",
+        "canonical_names": [
+          "spot price",
+          "current asset price",
+          "S_0",
+          "S"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not the futures price F₀ (which would be used for futures options parity)",
+          "not a forward price",
+          "not a dividend-adjusted price Se^(−qT)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Must be positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "S_0 \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "The time to expiration of the European options in years. Used to compute the present value of the strike: K·e^(−rT). Both the call and put must have the same expiration for the parity to hold.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "τ"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a time step dt",
+          "not a calendar date",
+          "not the futures delivery date"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "Zero means at expiration"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "At expiration or very long-dated"
+        },
+        "invalid_conditions": [
+          "T \u003c 0"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate used to discount the strike price: PV(K) = K·e^(−rT). This is the same rc as in the BSM model. Per Brooks \u0026 Chance, put-call parity is a model-free no-arbitrage relationship that holds regardless of the option pricing model used.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r_c"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete compounding rate",
+          "not the expected return on the asset",
+          "not the dividend yield"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "This parity applies only to European options on non-dividend-paying assets. For dividend-paying assets, the formula becomes C − P = S₀·e^(−qT) − K·e^(−rT). For American options, only inequality bounds hold (Brooks \u0026 Chance, pp. 43-46).",
+        "binding": "hard",
+        "variables_bound": [
+          "S_0",
+          "K",
+          "T",
+          "r"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Put-call parity is a static arbitrage relationship that does not depend on any option pricing model. It holds under any distributional assumption for the underlying asset, as long as European exercise and no dividends are assumed.",
+        "binding": "hard",
+        "variables_bound": [
+          "S_0",
+          "K",
+          "T",
+          "r"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The function returns C − P, not the individual call or put price. To recover individual prices, one needs either the call or put price in addition to this parity relationship.",
+        "binding": "hard",
+        "variables_bound": [
+          "S_0",
+          "K",
+          "T",
+          "r"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "When S₀ = K·e^(−rT), the call and put have equal prices (C = P). This is the at-the-money forward condition.",
+        "binding": "hard",
+        "variables_bound": [
+          "S_0",
+          "K",
+          "r",
+          "T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, the result is S₀ − K, which is the intrinsic value difference at expiration.",
+      "When S₀ = K·e^(−rT) (at-the-money forward), the result is 0 and C = P.",
+      "When r = 0, the result is S₀ − K.",
+      "When S₀ \u003e\u003e K, the result approaches S₀ (deep ITM call, deep OTM put).",
+      "When K \u003e\u003e S₀, the result is a large negative number (deep OTM call, deep ITM put)."
+    ]
+  }
+]

@@ -1,0 +1,828 @@
+[
+  {
+    "function_name": "henriksson_merton_timing",
+    "function_context": "Estimates the Henriksson-Merton (1981) market timing model via OLS regression, decomposing portfolio excess returns into selectivity (alpha), systematic exposure (beta), and a timing coefficient (gamma) on a put-option-like payoff max(R_m - R_f, 0).",
+    "params": {
+      "rm_rf": {
+        "precise_description": "Array of market excess returns, computed as the market portfolio return minus the risk-free rate (R_m - R_f) for each period. These serve as the independent variable in the Henriksson-Merton regression and also generate the timing variable max(R_m - R_f, 0).",
+        "canonical_names": [
+          "market excess return",
+          "market risk premium"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not raw market returns (must already have risk-free rate subtracted)",
+          "not portfolio excess returns (those are the dependent variable rp_rf)",
+          "not the market return in log form",
+          "not a single scalar value but a time series array"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Periodic excess returns typically within -100% to +100%"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme monthly excess returns during crises or bubbles"
+        },
+        "invalid_conditions": [
+          "Array length differs from rp_rf",
+          "Contains NaN or infinite values",
+          "Fewer than 4 observations (need at least 3 regressors + 1 df)"
+        ]
+      },
+      "rp_rf": {
+        "precise_description": "Array of portfolio excess returns, computed as the portfolio return minus the risk-free rate (R_p - R_f) for each period. This is the dependent variable in the Henriksson-Merton OLS regression.",
+        "canonical_names": [
+          "portfolio excess return",
+          "portfolio risk premium"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not raw portfolio returns (must already have risk-free rate subtracted)",
+          "not market excess returns (those are the independent variable rm_rf)",
+          "not alpha or abnormal return (alpha is estimated from this regression)",
+          "not cumulative returns but periodic returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Periodic excess returns typically within -100% to +100%"
+        },
+        "edge_range": {
+          "min": -0.8,
+          "max": 0.8,
+          "note": "Leveraged or concentrated portfolios may exhibit extreme periodic returns"
+        },
+        "invalid_conditions": [
+          "Array length differs from rm_rf",
+          "Contains NaN or infinite values",
+          "Fewer than 4 observations"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The timing variable is constructed as max(R_m - R_f, 0), which is equivalent to the payoff of a call option on the market excess return with zero strike. A positive gamma indicates successful market timing (the manager increases beta when the market outperforms).",
+        "binding": "hard",
+        "variables_bound": [
+          "rm_rf"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The model assumes a linear relationship between portfolio excess returns and market excess returns with a piecewise-linear kink at zero market excess return. This is equivalent to assuming the manager holds a put option on the market (Henriksson \u0026 Merton, 1981).",
+        "binding": "hard",
+        "variables_bound": [
+          "rm_rf",
+          "rp_rf"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both arrays must be of equal length and represent the same time periods. The regression requires at least 4 observations (3 parameters + intercept require n \u003e 3 for meaningful inference).",
+        "binding": "hard",
+        "variables_bound": [
+          "rm_rf",
+          "rp_rf"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Returns should be arithmetic periodic returns (not log returns or cumulative returns). The risk-free rate subtraction must use the same periodicity as the return observations.",
+        "binding": "hard",
+        "variables_bound": [
+          "rm_rf",
+          "rp_rf"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all market excess returns are positive, timing_var equals rm_rf, causing perfect multicollinearity; OLS will fail or produce unreliable estimates.",
+      "If all market excess returns are negative, timing_var is all zeros, and gamma captures no variation; effectively reduces to a standard CAPM regression.",
+      "If rm_rf and rp_rf have very few observations, R-squared may be artificially high and coefficients unreliable.",
+      "If returns are constant (zero variance), OLS will fail due to singular matrix."
+    ]
+  },
+  {
+    "function_name": "cumulative_return",
+    "function_context": "Computes the total cumulative return over the entire period by chain-linking (geometrically compounding) a series of periodic simple returns: product(1 + r_t) - 1.",
+    "params": {
+      "returns": {
+        "precise_description": "A Pandas Series of periodic simple (arithmetic) returns, where each element represents the return for one period (e.g., daily, monthly). Each value r_t represents the fractional price change such that wealth grows by factor (1 + r_t) in that period. The series is geometrically compounded to produce the cumulative return.",
+        "canonical_names": [
+          "periodic returns",
+          "simple returns",
+          "arithmetic returns",
+          "holding period returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not log returns (logarithmic returns would be summed, not compounded via product)",
+          "not cumulative returns (this function computes cumulative from periodic)",
+          "not excess returns (no risk-free rate has been subtracted)",
+          "not annualized returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Each periodic return must be \u003e= -1 (cannot lose more than 100% without leverage); no theoretical upper bound"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme daily returns during flash crashes or penny stocks"
+        },
+        "invalid_conditions": [
+          "Any return \u003c -1 (implies negative wealth, invalid for long-only)",
+          "Contains NaN values",
+          "Empty series"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The cumulative return is computed as the product of (1 + r_t) for all t, minus 1. This assumes geometric (multiplicative) compounding of simple returns, which is the standard wealth accumulation formula.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Returns must be simple (arithmetic) returns, not log returns. For log returns, cumulative return would be exp(sum(log_returns)) - 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "If any single-period return equals -1.0 (total loss), the cumulative return will be -1.0 regardless of subsequent returns, reflecting permanent capital destruction.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are zero, cumulative return is 0.",
+      "If any return is exactly -1.0, cumulative return is -1.0 (total loss).",
+      "An empty series returns 0.0 (empyrical convention).",
+      "A single-element series returns that element as the cumulative return.",
+      "Very long series with small positive returns can produce very large cumulative returns due to compounding."
+    ]
+  },
+  {
+    "function_name": "holding_period_return_hpr",
+    "function_context": "Computes the single-period holding period return (HPR) for an asset, incorporating both capital appreciation (P1 - P0) and income (dividends/distributions D1), expressed as a fraction of the initial price P0.",
+    "params": {
+      "D1": {
+        "precise_description": "Total dividends, coupon payments, or other cash distributions received during the holding period. Per CFA Institute curriculum, this represents income received at the end of the holding period. Defaults to 0 if no distributions are received.",
+        "canonical_names": [
+          "dividend income",
+          "cash distribution",
+          "income return component",
+          "D1"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the dividend yield (which is D1/P0, a ratio)",
+          "not reinvested dividends (HPR assumes dividends are received, not reinvested)",
+          "not the beginning-of-period dividend (this is the end-of-period distribution)",
+          "not a per-share dividend if P0 and P1 are total portfolio values"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Dividends are typically non-negative; no theoretical upper bound"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Special dividends or liquidating distributions can be very large relative to P0"
+        },
+        "invalid_conditions": [
+          "Negative dividends (unless modeling capital calls or return of capital adjustments)"
+        ]
+      },
+      "P0": {
+        "precise_description": "The beginning-of-period price or value of the asset. This is the denominator in the HPR calculation and represents the initial investment cost. Per CFA curriculum, this is the purchase price at the start of the holding period.",
+        "canonical_names": [
+          "beginning price",
+          "initial price",
+          "purchase price",
+          "P0"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the ending price (that is P1)",
+          "not the average price over the period",
+          "not the par or face value of a bond",
+          "not adjusted for dividends"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive to avoid division by zero; no upper bound"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "note": "Penny stocks or fractional share prices"
+        },
+        "invalid_conditions": [
+          "P0 = 0 (division by zero)",
+          "P0 \u003c 0 (prices cannot be negative for standard assets)"
+        ]
+      },
+      "P1": {
+        "precise_description": "The end-of-period price or value of the asset. Combined with D1 and P0, it determines the total return. Per CFA curriculum, this is the selling price or market value at the end of the holding period.",
+        "canonical_names": [
+          "ending price",
+          "terminal price",
+          "selling price",
+          "P1"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the beginning price (that is P0)",
+          "not the price change (P1 - P0)",
+          "not a price adjusted for dividends",
+          "not the par or face value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Can be zero if asset becomes worthless; no upper bound"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "P1 = 0 represents total loss of capital value (e.g., bankruptcy)"
+        },
+        "invalid_conditions": [
+          "P1 \u003c 0 (standard asset prices cannot be negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "HPR = (P1 - P0 + D1) / P0 = (P1/P0 - 1) + D1/P0, decomposing into capital gain yield and dividend yield.",
+        "binding": "hard",
+        "variables_bound": [
+          "P0",
+          "P1",
+          "D1"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is a single-period return calculation. For multi-period returns, HPRs must be chain-linked: (1+HPR_1)(1+HPR_2)...(1+HPR_n) - 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "P0",
+          "P1",
+          "D1"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "All inputs (P0, P1, D1) must be in the same currency and on a consistent per-unit basis (e.g., all per share or all total portfolio values).",
+        "binding": "hard",
+        "variables_bound": [
+          "P0",
+          "P1",
+          "D1"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to any asset with a measurable beginning price, ending price, and interim cash flows — equities, bonds, real estate, etc.",
+        "binding": "soft",
+        "variables_bound": [
+          "P0",
+          "P1",
+          "D1"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If P1 = P0 and D1 = 0, HPR = 0 (no return).",
+      "If P1 = 0 and D1 = 0, HPR = -1.0 (total loss).",
+      "If P0 approaches zero, HPR approaches infinity or negative infinity depending on numerator sign.",
+      "If D1 is very large relative to P0 (e.g., liquidating distribution), HPR can be very large even if P1 \u003c P0."
+    ]
+  },
+  {
+    "function_name": "annualized_volatility",
+    "function_context": "Computes annualized volatility by multiplying the sample standard deviation of periodic returns by the square root of the annualization factor (e.g., sqrt(252) for daily), following the standard square-root-of-time scaling rule that assumes i.i.d. returns.",
+    "params": {
+      "period": {
+        "precise_description": "A string specifying the frequency of the input returns, used to determine the annualization factor: 'daily' maps to 252 trading days, 'weekly' to 52 weeks, 'monthly' to 12 months. This follows standard industry convention for scaling periodic volatility to an annual basis.",
+        "canonical_names": [
+          "return frequency",
+          "observation frequency",
+          "periodicity"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "other",
+        "is_not": [
+          "not the number of periods directly (it is a string label that maps to a number)",
+          "not the total number of observations in the returns array",
+          "not the holding period or investment horizon",
+          "not a calendar day count (uses trading days for daily)"
+        ],
+        "valid_range": {
+          "note": "Must be one of 'daily', 'weekly', or 'monthly'"
+        },
+        "edge_range": {
+          "note": "Unrecognized strings default to 252 in the fallback implementation"
+        },
+        "invalid_conditions": [
+          "String not in {'daily', 'weekly', 'monthly'} may produce unexpected results or default behavior"
+        ]
+      },
+      "returns": {
+        "precise_description": "Array or Series of periodic simple (arithmetic) returns at the frequency specified by the 'period' parameter. The sample standard deviation (with Bessel's correction, ddof=1) of these returns is computed and then scaled by sqrt(annualization_factor) to produce annualized volatility.",
+        "canonical_names": [
+          "periodic returns",
+          "return series",
+          "simple returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not log returns (though for small returns the difference is negligible)",
+          "not annualized returns (these are raw periodic returns to be annualized)",
+          "not excess returns (no risk-free rate subtraction implied)",
+          "not cumulative returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Each return \u003e= -1 for long-only; no upper bound"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme daily returns during market stress"
+        },
+        "invalid_conditions": [
+          "Fewer than 2 observations (cannot compute standard deviation with ddof=1)",
+          "Contains NaN or infinite values",
+          "All identical values (volatility = 0, technically valid but degenerate)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Annualized volatility = std(returns, ddof=1) * sqrt(m), where m is the annualization factor. This square-root-of-time rule assumes returns are independently and identically distributed (i.i.d.), which is a simplifying assumption that may not hold in practice due to autocorrelation or volatility clustering.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "period"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The annualization factors follow market convention: 252 trading days per year for daily, 52 weeks for weekly, 12 months for monthly. These are approximate and may vary by market.",
+        "binding": "soft",
+        "variables_bound": [
+          "period"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Uses sample standard deviation (ddof=1, Bessel's correction) rather than population standard deviation, which is standard practice for estimating volatility from a sample of historical returns.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are identical, annualized volatility is 0.",
+      "If only one return is provided, standard deviation with ddof=1 is undefined (division by zero).",
+      "Very short return series (e.g., 2-3 observations) will produce highly unreliable volatility estimates.",
+      "If period is not recognized in the fallback, defaults to 252."
+    ]
+  },
+  {
+    "function_name": "ulcer_index",
+    "function_context": "Computes the Ulcer Index, a downside risk measure defined as the root mean square of percentage drawdowns from the running high-water mark, capturing both the depth and duration of drawdowns as introduced by Peter Martin (1987).",
+    "params": {
+      "returns": {
+        "precise_description": "Array-like or Pandas Series of portfolio simple (arithmetic) returns for each period. These returns are used to construct a cumulative wealth index from which the running high-water mark and percentage drawdowns are computed. The Ulcer Index is then sqrt(mean(drawdown_pct^2)).",
+        "canonical_names": [
+          "portfolio returns",
+          "periodic returns",
+          "simple returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not drawdowns themselves (drawdowns are derived internally from these returns)",
+          "not cumulative returns (periodic returns are compounded internally)",
+          "not excess returns",
+          "not prices (returns are fractional changes, not price levels)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Each return \u003e= -1; no upper bound"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme periodic returns during market stress"
+        },
+        "invalid_conditions": [
+          "Contains NaN values",
+          "Empty array",
+          "Any return \u003c -1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Ulcer Index = sqrt(mean(D_i^2)) where D_i is the percentage drawdown from the high-water mark at each point. Drawdowns are non-positive (or zero), so squaring them and taking the root mean square produces a non-negative value.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Unlike standard deviation, the Ulcer Index only penalizes downside movements (drawdowns from peak). Periods at or above the high-water mark contribute zero to the index. This makes it a pure downside risk measure.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The returns series should be ordered chronologically. The high-water mark is computed as the running cumulative maximum of the wealth index.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If returns are all non-negative and the wealth index is monotonically increasing, the Ulcer Index is 0 (no drawdowns).",
+      "A single large drawdown followed by recovery will still contribute to the Ulcer Index for all periods the wealth remains below the peak.",
+      "An empty returns series will cause an error in the quantstats computation.",
+      "If all returns are zero, the Ulcer Index is 0."
+    ]
+  },
+  {
+    "function_name": "active_risk_budget",
+    "function_context": "Computes the expected information ratio using Grinold and Kahn's Fundamental Law of Active Management: IR = IC × sqrt(BR), where IC is the information coefficient and BR is the breadth (number of independent bets per year).",
+    "params": {
+      "breadth": {
+        "precise_description": "The number of independent investment decisions (independent bets) made per year by the portfolio manager. Per Grinold and Kahn's Fundamental Law of Active Management, breadth represents the number of independent forecasts or active positions that contribute to the information ratio. Higher breadth amplifies the information ratio for a given level of skill (IC).",
+        "canonical_names": [
+          "breadth",
+          "BR",
+          "number of independent bets",
+          "investment breadth"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of securities in the portfolio (breadth requires independence of decisions)",
+          "not the number of trades executed (trades may be correlated)",
+          "not the tracking error or active risk",
+          "not the total number of time periods"
+        ],
+        "valid_range": {
+          "min": 1,
+          "note": "At least one independent decision; can be very large for quantitative strategies"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "High-frequency or broad quantitative strategies may have very high breadth"
+        },
+        "invalid_conditions": [
+          "breadth \u003c= 0 (must be positive)",
+          "breadth is not a real number"
+        ]
+      },
+      "information_coefficient": {
+        "precise_description": "The information coefficient (IC), defined as the correlation between the manager's forecasted active returns and the realized active returns. Per Grinold and Kahn, IC measures the quality or skill of the manager's forecasts. An IC of 0 implies no forecasting skill; typical values for skilled managers are 0.02 to 0.10.",
+        "canonical_names": [
+          "information coefficient",
+          "IC",
+          "forecast skill",
+          "signal correlation"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the information ratio (IR is the output, not the input)",
+          "not the correlation between portfolio and benchmark returns",
+          "not the R-squared of a regression",
+          "not the transfer coefficient (TC, which measures portfolio construction efficiency)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Correlation bounded between -1 and 1; negative IC implies contrarian skill"
+        },
+        "edge_range": {
+          "min": -0.2,
+          "max": 0.2,
+          "note": "Realistic IC values for active managers are typically small, 0.02-0.10"
+        },
+        "invalid_conditions": [
+          "IC outside [-1, 1]",
+          "IC is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "IR = IC × sqrt(BR). This is the basic form of the Fundamental Law of Active Management (Grinold, 1989; Grinold \u0026 Kahn, 2000). The full form includes a transfer coefficient: IR = TC × IC × sqrt(BR), but this implementation assumes TC = 1 (perfect implementation).",
+        "binding": "hard",
+        "variables_bound": [
+          "information_coefficient",
+          "breadth"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The law assumes that the independent bets are truly independent and that the IC is constant across all bets. In practice, correlations among bets reduce effective breadth.",
+        "binding": "soft",
+        "variables_bound": [
+          "breadth",
+          "information_coefficient"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Breadth is typically measured on an annual basis, making the resulting IR an annualized information ratio.",
+        "binding": "soft",
+        "variables_bound": [
+          "breadth"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If IC = 0, the expected IR is 0 regardless of breadth (no skill means no expected active return per unit of active risk).",
+      "If breadth = 1, IR = IC (a single bet, so skill directly equals the information ratio).",
+      "If IC is negative, the expected IR is negative, implying the manager would benefit from reversing all forecasts.",
+      "Very large breadth with small positive IC can produce seemingly attractive IR values, but the independence assumption may be violated."
+    ]
+  },
+  {
+    "function_name": "pain_index",
+    "function_context": "Computes the Pain Index, defined as the mean of the absolute values of percentage drawdowns from the high-water mark over the evaluation period, measuring the average depth of drawdowns experienced by the portfolio.",
+    "params": {
+      "returns": {
+        "precise_description": "Array or Pandas Series of portfolio simple (arithmetic) returns for each period. These are used to construct a cumulative wealth index (via cumprod of 1+r_t), from which the running high-water mark and percentage drawdowns are computed. The Pain Index is the average of the absolute drawdown percentages.",
+        "canonical_names": [
+          "portfolio returns",
+          "periodic returns",
+          "simple returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not drawdowns themselves (drawdowns are derived internally)",
+          "not cumulative returns (periodic returns are compounded internally)",
+          "not excess returns (no benchmark subtraction)",
+          "not prices or wealth levels"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Each return \u003e= -1; no upper bound"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme periodic returns during market stress"
+        },
+        "invalid_conditions": [
+          "Contains NaN values",
+          "Empty series",
+          "Any return \u003c -1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Pain Index = mean(|drawdown_t|) where drawdown_t = (wealth_t - peak_t) / peak_t \u003c= 0. The implementation computes -mean(drawdown_t) which equals mean(|drawdown_t|) since drawdowns are non-positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Pain Index is returned as a positive value. Unlike the Ulcer Index which uses root-mean-square of drawdowns, the Pain Index uses the simple arithmetic mean of absolute drawdowns, making it less sensitive to extreme drawdowns.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Returns must be in chronological order for the cumulative product and running maximum to correctly represent the wealth path and high-water mark.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If the wealth index is monotonically increasing (all drawdowns are zero), the Pain Index is 0.",
+      "If the portfolio experiences a permanent drawdown (never recovers), the Pain Index will be large.",
+      "A single-period return series with a negative return will have Pain Index equal to the absolute value of that drawdown.",
+      "An empty series will cause a division error or return NaN."
+    ]
+  },
+  {
+    "function_name": "interaction_effect",
+    "function_context": "Computes the interaction effect component of the Brinson-Hood-Beebower (BHB) or Brinson-Fachler performance attribution model, calculated as (w_p - w_b) × (r_p - r_b) for each sector, capturing the joint effect of simultaneously overweighting sectors with superior returns.",
+    "params": {
+      "returns_benchmark": {
+        "precise_description": "Array of benchmark returns for each sector or asset class over the evaluation period. In the Brinson attribution framework, r_b,j represents the return of sector j in the benchmark portfolio. These are used to compute the return differential (r_p - r_b) for the interaction effect.",
+        "canonical_names": [
+          "benchmark sector returns",
+          "benchmark segment returns",
+          "r_b"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the total benchmark return (these are per-sector returns)",
+          "not benchmark weights (those are weights_benchmark)",
+          "not portfolio sector returns (those are returns_portfolio)",
+          "not excess returns over a risk-free rate"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Sector returns \u003e= -100%; no theoretical upper bound"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "Extreme sector returns in volatile markets"
+        },
+        "invalid_conditions": [
+          "Array length differs from other input arrays",
+          "Contains NaN values"
+        ]
+      },
+      "returns_portfolio": {
+        "precise_description": "Array of portfolio returns for each sector or asset class over the evaluation period. In the Brinson attribution framework, r_p,j represents the return achieved by the portfolio manager within sector j. These are used to compute the return differential (r_p - r_b) for the interaction effect.",
+        "canonical_names": [
+          "portfolio sector returns",
+          "portfolio segment returns",
+          "r_p"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the total portfolio return (these are per-sector returns)",
+          "not portfolio weights (those are weights_portfolio)",
+          "not benchmark sector returns (those are returns_benchmark)",
+          "not the selection effect itself (which is w_b × (r_p - r_b))"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Sector returns \u003e= -100%; no theoretical upper bound"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "Extreme sector returns from concentrated positions"
+        },
+        "invalid_conditions": [
+          "Array length differs from other input arrays",
+          "Contains NaN values"
+        ]
+      },
+      "weights_benchmark": {
+        "precise_description": "Array of benchmark weights for each sector or asset class. In the Brinson attribution framework, w_b,j represents the weight of sector j in the benchmark portfolio. These are used to compute the weight differential (w_p - w_b) for the interaction effect.",
+        "canonical_names": [
+          "benchmark sector weights",
+          "benchmark allocation weights",
+          "w_b"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "weight",
+        "is_not": [
+          "not portfolio weights (those are weights_portfolio)",
+          "not benchmark returns (those are returns_benchmark)",
+          "not the allocation effect itself (which is (w_p - w_b) × r_b)",
+          "not active weights (the difference w_p - w_b is computed internally)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Typically non-negative weights summing to 1 for a fully invested benchmark"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Some sectors may have zero weight in the benchmark"
+        },
+        "invalid_conditions": [
+          "Array length differs from other input arrays",
+          "Contains NaN values",
+          "Negative weights (unusual for benchmarks)"
+        ]
+      },
+      "weights_portfolio": {
+        "precise_description": "Array of portfolio weights for each sector or asset class. In the Brinson attribution framework, w_p,j represents the weight of sector j in the actual portfolio. These are used to compute the weight differential (w_p - w_b) for the interaction effect.",
+        "canonical_names": [
+          "portfolio sector weights",
+          "portfolio allocation weights",
+          "w_p"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "weight",
+        "is_not": [
+          "not benchmark weights (those are weights_benchmark)",
+          "not portfolio returns (those are returns_portfolio)",
+          "not active weights (the difference w_p - w_b is computed internally)",
+          "not the selection effect weight component"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 1.5,
+          "note": "Can be negative for short positions or \u003e1 for leveraged positions; typically sum to 1"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Highly leveraged or short-selling portfolios"
+        },
+        "invalid_conditions": [
+          "Array length differs from other input arrays",
+          "Contains NaN values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Interaction effect for sector j = (w_p,j - w_b,j) × (r_p,j - r_b,j). This captures the cross-term: the additional return from overweighting sectors where the manager also outperformed. In the BHB decomposition: Total active return = Allocation + Selection + Interaction.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights_portfolio",
+          "weights_benchmark",
+          "returns_portfolio",
+          "returns_benchmark"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "All four input arrays must have the same length, with each index corresponding to the same sector or asset class. The sum of benchmark weights should equal 1.0 and the sum of portfolio weights should equal 1.0 for a fully invested portfolio.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights_portfolio",
+          "weights_benchmark",
+          "returns_portfolio",
+          "returns_benchmark"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This is one component of the Brinson-Hood-Beebower (1986) or Brinson-Fachler (1985) attribution model. The total active return decomposes as: sum(allocation) + sum(selection) + sum(interaction) = R_portfolio - R_benchmark.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights_portfolio",
+          "weights_benchmark",
+          "returns_portfolio",
+          "returns_benchmark"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Some practitioners fold the interaction effect into either the allocation or selection effect (Brinson-Fachler approach), but this function computes it as a separate term per the BHB three-component decomposition.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights_portfolio",
+          "weights_benchmark",
+          "returns_portfolio",
+          "returns_benchmark"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If portfolio weights equal benchmark weights for all sectors, all interaction effects are zero (no active weight bets).",
+      "If portfolio returns equal benchmark returns for all sectors, all interaction effects are zero (no selection differential).",
+      "If a sector has zero weight in both portfolio and benchmark, the interaction effect for that sector is zero.",
+      "Negative interaction effects occur when the manager overweights sectors where they underperform (or underweights sectors where they outperform)."
+    ]
+  }
+]

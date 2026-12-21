@@ -1,0 +1,42 @@
+{
+ "batch_id": 4,
+ "domain": "Statistical Mechanics",
+ "functions": [
+  {
+   "name": "fokker_planck_drift_diffusion",
+   "severity": 4,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns the analytic Gaussian solution of the drift-diffusion Fokker-Planck PDE. The honest object is the PDE dP/dt = -v dP/dx + D d2P/dx2 integrated forward in time; carrying the PDE evolution (especially with a position-dependent drift/diffusion where no closed form exists) is exactly the calculus a strong model should perform.",
+   "proposed_math": "dP/dt = -d/dx[v(x) P] + d2/dx2[D(x) P]. For constant v, D the closed form P(x,t) = (1/sqrt(4 pi D t)) exp(-(x-x0-v t)^2/(4 D t)) is retained only as the cross-check.",
+   "proposed_signature": "def fokker_planck_drift_diffusion(v_func: Callable, D: float, x_grid: np.ndarray, t_final: float, x0: float = 0.0) -> np.ndarray",
+   "computation_strategy": "Method of lines: discretize d/dx (upwind for drift, central for diffusion) into an ODE system dP/dt = A @ P, then scipy.integrate.solve_ivp from a narrow Gaussian/delta initial condition to t_final. Return P(x_grid, t_final).",
+   "proposed_check": "Constant v_func=lambda x: v, D, start from delta at x0 -> compare solve_ivp result at t_final to the closed-form Gaussian mean x0+v*t_final, variance 2*D*t_final within grid tolerance. Mass integral conserved approx 1.",
+   "old_source": "def fokker_planck_drift_diffusion(D_fp, v_drift, x, t, x0=0):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Non-equilibrium', 'Stochastic Processes']\n    function: \"Fokker-Planck solution (drift-diffusion): P(x,t) = (1/sqrt(4*pi*D*t))*exp(-(x-x0-v*t)^2/(4*D*t))\"\n    y_as_x: []\n    :param D_fp: \"Diffusion coefficient in m^2/s\"\n    :param v_drift: \"Drift velocity in m/s\"\n    :param x: \"Position in metres\"\n    :param t: \"Time in seconds\"\n    :param x0: \"Initial position\"\n    :return: \"Probability density in m^-1\"\n    '''\n    return np.exp(-(x - x0 - v_drift * t)**2 / (4 * D_fp * t)) / np.sqrt(4 * np.pi * D_fp * t)"
+  },
+  {
+   "name": "kramers_moyal_expansion_drift",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "integral",
+   "problem": "Body returns 'dx' with comment 'simplified' — it ignores p_func entirely and does no computation. The drift coefficient is by definition the first moment of the transition kernel, an integral over displacement weighted by the conditional probability.",
+   "proposed_math": "Kramers-Moyal drift coefficient: a_1(x) = lim_{dt->0} (1/dt) * integral (x'-x) * P(x'|x; dt) dx' = <Delta x>/Delta t. More generally the n-th KM coefficient D^(n)(x)=(1/(n! dt)) integral (x'-x)^n P(x'|x;dt) dx'. For an Ornstein-Uhlenbeck kernel P(x'|x;dt) ~ Gaussian with mean x - k*x*dt, a_1(x) = -k*x.",
+   "proposed_signature": "def kramers_moyal_expansion_drift(transition_kernel: callable, x: float, dt: float, x_range: tuple = (-50.0, 50.0)) -> float: # transition_kernel(x_prime, x, dt) returns P(x'|x;dt)",
+   "computation_strategy": "scipy.integrate.quad of (x_prime - x)*transition_kernel(x_prime, x, dt) over x_range, divided by dt, to evaluate the first-moment integral numerically.",
+   "proposed_check": "OU kernel P(x'|x;dt)=Normal(mean=x-k*x*dt, var=2D*dt). With k=0.5, D=1, x=2, dt=1e-3: a_1 should approx -k*x = -1.0. Cross-validate against the analytic OU drift -k*x to <1e-2.",
+   "old_source": "def kramers_moyal_expansion_drift(p_func, x, dx):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Stochastic Processes']\n    function: \"Kramers-Moyal drift: a_1(x) = <Delta_x>/Delta_t = lim first moment of transition kernel\"\n    y_as_x: ['fokker_planck_drift_diffusion']\n    :param p_func: \"Probability distribution\"\n    :param x: \"Position\"\n    :param dx: \"Displacement\"\n    :return: \"Drift coefficient\"\n    '''\n    return dx  # simplified"
+  },
+  {
+   "name": "green_kubo_viscosity",
+   "severity": 3,
+   "classification": "BOTH",
+   "calculus_kind": "integral",
+   "problem": "Green-Kubo viscosity eta = (V/k_BT) integral_0^inf <sigma_xy(0)sigma_xy(t)> dt is fundamentally a time integral of an autocorrelation. The function does call np.trapezoid, but it takes the stress autocorrelation function ALREADY COMPUTED as an input array, dodging both the autocorrelation construction and a proper-to-infinity integral. The honest oracle should build the ACF from a stress time series (or accept a callable C(t)) and integrate it to convergence; merely trapezoidal-summing a supplied ACF removes the hard part.",
+   "proposed_math": "eta = (V/(k_B*T)) * integral_0^inf C(t) dt, with C(t) = <sigma_xy(0) sigma_xy(t)> the shear-stress autocorrelation. Either C(t) computed from a stress series s(t) via C(t)=<s(t')s(t'+t)>_t', or supplied as an analytic callable e.g. C(t)=G0*exp(-t/tau) (-> eta = V*G0*tau/(k_BT) as the closed-form check).",
+   "proposed_signature": "def green_kubo_viscosity(V, T, C_func, t_max, *, args=()) -> float  # C_func is a Python callable C(t) returning Pa^2; integrate [0, t_max] (or to convergence)",
+   "computation_strategy": "scipy.integrate.quad of C_func over [0, t_max] (or [0, inf] with limit handling), multiply by V/(k_B*T). If a discrete stress series is given instead, compute the ACF via numpy.correlate then scipy.integrate.simpson.",
+   "proposed_check": "C(t)=G0*exp(-t/tau) with G0=1e6 Pa^2-equivalent, tau=1e-12 s, V=1e-26 m^3, T=300 K -> eta = V*G0*tau/(k_B*T); cross-check that np.trapezoid of a finely-sampled exp matches quad to <1%.",
+   "old_source": "def green_kubo_viscosity(V, T, stress_acf, t_array):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Non-equilibrium', 'Transport']\n    function: \"Green-Kubo viscosity: eta = (V/(k_B*T)) * integral_0^inf <sigma_xy(0)*sigma_xy(t)> dt\"\n    y_as_x: []\n    :param V: \"Volume in m^3\"\n    :param T: \"Temperature in kelvin\"\n    :param stress_acf: \"Stress autocorrelation function array in Pa^2\"\n    :param t_array: \"Time array in seconds\"\n    :return: \"Dynamic viscosity in Pa s\"\n    '''\n    return (V / (k_B * T)) * np.trapezoid(stress_acf, t_array)"
+  }
+ ]
+}

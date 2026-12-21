@@ -1,0 +1,980 @@
+[
+  {
+    "function_name": "bifurcation_saddle_node",
+    "function_context": "Numerically integrates the saddle-node bifurcation normal form dx/dt = r + x^2 from initial state x over [0,T] and returns the final state x(T) (or the full trajectory), capping the state at a blow-up sentinel for the r\u003e0 finite-time-escape case.",
+    "params": {
+      "T": {
+        "precise_description": "Integration horizon (final time, upper end of [0,T]) for the scalar ODE flow, in dimensionless normal-form time units. Sets how long the solver evolves the state; must exceed the relaxation time 1/(2 sqrt(-r)) for r\u003c0 to reach the stable equilibrium, or stay below the blow-up time (pi/2)/sqrt(r) for r\u003e0 if a finite answer is desired.",
+        "canonical_names": [
+          "integration time T",
+          "final time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the oscillation period (this is a non-oscillatory 1D flow)",
+          "not the relaxation time constant 1/(2 sqrt(-r))",
+          "not the finite blow-up time (pi/2)/sqrt(r)",
+          "not the internal RK45 step size (that is max_step=T/50)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "positive integration horizon in dimensionless time"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "very long horizons valid but may trigger blow-up event for r\u003e0"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 (backward integration not intended)",
+          "T = 0 returns only the initial point"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "Number of equally spaced output time samples on [0,T] passed as the t_eval/linspace grid length; a positive integer controlling only the resolution of the returned trajectory, not the adaptive RK45 internal step size (which is set by rtol, atol and max_step=T/50).",
+        "canonical_names": [
+          "number of output samples",
+          "n_steps"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of internal solver steps",
+          "not the integration accuracy (set by rtol/atol)",
+          "not a physical frequency or count of events"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 1000000,
+          "note": "positive integer output grid size"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "very fine grids waste memory but are valid"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c 1",
+          "non-integer values"
+        ]
+      },
+      "r_param": {
+        "precise_description": "Bifurcation (control) parameter r in dx/dt = r + x^2; dimensionless in the normal form (otherwise [x]/[time]). r\u003c0 gives a stable/unstable equilibrium pair x*=-/+sqrt(-r), r=0 is the critical fold (degenerate x*=0), r\u003e0 gives no real fixed point and finite-time blow-up; |r| sets the relaxation rate 2 sqrt(-r) and the escape time (pi/2)/sqrt(r).",
+        "canonical_names": [
+          "bifurcation parameter r",
+          "control parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the state x or order parameter",
+          "not a growth rate eigenvalue (that is 2x* at a fixed point)",
+          "not a temperature or physical rate unless dimensionalized",
+          "not the relaxation timescale"
+        ],
+        "valid_range": {
+          "min": -100,
+          "max": 100,
+          "note": "any real value; sign determines bifurcation regime"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large |r| gives very fast dynamics/very short blow-up time"
+        },
+        "invalid_conditions": [
+          "none physically; r is unrestricted real"
+        ]
+      },
+      "return_trajectory": {
+        "precise_description": "Boolean output selector: if True the function returns the full sampled solution as (t_array, x_array) over [0,T] (truncated early if the blow-up event fires); if False it returns only the final sampled state x(T) as a float.",
+        "canonical_names": [
+          "return_trajectory flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical quantity",
+          "not a tolerance or count"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean True/False"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "only two values"
+        },
+        "invalid_conditions": [
+          "non-boolean values"
+        ]
+      },
+      "x": {
+        "precise_description": "Initial condition x(0) of the scalar state variable; dimensionless in the normal form. Its placement relative to the unstable equilibrium +sqrt(-r) (for r\u003c0) decides the fate: below it the trajectory relaxes to -sqrt(-r); above it (or any x0 with r\u003e-x0^2) it diverges to +infinity in finite time.",
+        "canonical_names": [
+          "initial state x0",
+          "initial condition"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the control parameter r",
+          "not a fixed point x* (this is the starting value, not an equilibrium)",
+          "not the final state x(T)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any real initial value within the blow-up cap"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "values near the cap trigger immediate blow-up termination"
+        },
+        "invalid_conditions": [
+          "|x| \u003e 1e6 (already at blow-up sentinel)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "For r\u003e0 the exact solution diverges to +infinity in finite time t* = (pi/2 - arctan(x0/sqrt(r)))/sqrt(r); the returned value is meaningful only if T \u003c t* or interpreted as the blow-up sentinel ~1e6.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "r_param",
+          "T",
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize that for r\u003e0 (or x0 above the unstable branch when r\u003c0) the trajectory blows up in finite time rather than reaching a finite equilibrium? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "This is the universal local normal form valid near a quadratic tangency; it models only the codimension-one fold, not full global dynamics.",
+        "binding": "soft",
+        "variables_bound": [
+          "r_param",
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat dx/dt=r+x^2 as the local saddle-node normal form rather than a globally accurate model? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Time horizon must be positive and number of output samples a positive integer.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "n_steps"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0 and n_steps \u003e= 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "r=0: degenerate non-hyperbolic equilibrium x*=0 with df/dx=0; algebraic (not exponential) relaxation, x0\u003c0 relaxes slowly to 0, x0\u003e0 still blows up.",
+      "r\u003e0: no fixed point, every trajectory blows up in finite time; solver terminates at the 1e6 sentinel via the blowup event.",
+      "r-\u003e0^- : critical slowing-down, relaxation rate 2 sqrt(-r)-\u003e0 so x(T) may not yet reach the equilibrium.",
+      "x0 exactly at +sqrt(-r): unstable equilibrium, stays there in exact arithmetic but numerically drifts.",
+      "T=0: returns initial value x0."
+    ]
+  },
+  {
+    "function_name": "bifurcation_pitchfork",
+    "function_context": "Numerically integrates the supercritical pitchfork normal form dx/dt = r*x - x^3 from x(0)=x over [0,T] and returns x(T), the order-parameter value approaching sgn(x0)*sqrt(r) for r\u003e0 or 0 for r\u003c=0.",
+    "params": {
+      "T": {
+        "precise_description": "Integration horizon (final time) in dimensionless normal-form time units; upper limit of [0,T]. Because relaxation is exponential with rate set by |r| (time constant ~1/(2r) near the nontrivial fixed points), T must be large compared with this for x(T) to approximate the asymptotic equilibrium.",
+        "canonical_names": [
+          "integration time T",
+          "final time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the relaxation time constant 1/(2r)",
+          "not the eigenvalue -2r",
+          "not the output grid spacing"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "positive integration horizon in dimensionless time"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "long horizons valid; no blow-up since dynamics are bounded"
+        },
+        "invalid_conditions": [
+          "T \u003c 0"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "Number of evenly spaced output time points requested via t_eval over [0,T] (integer); controls only the density of the returned solution grid, not the adaptive RK45 internal step size or accuracy. Only the final sample x(T) is returned.",
+        "canonical_names": [
+          "number of output samples",
+          "n_steps"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the internal solver step count",
+          "not the accuracy (set by rtol/atol)"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 1000000,
+          "note": "positive integer"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "valid but inefficient at extremes"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c 1",
+          "non-integer"
+        ]
+      },
+      "r_param": {
+        "precise_description": "Bifurcation (control) parameter r in dx/dt = r*x - x^3; dimensionless. Sign determines dynamics: r\u003c=0 gives a single stable equilibrium x*=0, r\u003e0 destabilizes the origin (growth rate f'(0)=r) and creates symmetry-broken stable pair x*=+/-sqrt(r). |r| sets the relaxation rate (eigenvalue -2r at nontrivial fixed points, +r at origin).",
+        "canonical_names": [
+          "bifurcation parameter r",
+          "control parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the order parameter x",
+          "not the equilibrium value sqrt(r)",
+          "not the cubic coefficient (fixed at -1 here)",
+          "not a temperature though it plays the role of reduced temperature in Landau theory"
+        ],
+        "valid_range": {
+          "min": -100,
+          "max": 100,
+          "note": "any real; sign sets regime"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large r gives fast relaxation and large equilibrium amplitude"
+        },
+        "invalid_conditions": [
+          "none physically; r is unrestricted real"
+        ]
+      },
+      "x": {
+        "precise_description": "Initial state x(0), the order parameter at t=0; dimensionless. Its sign selects the symmetry-broken basin for r\u003e0 (flow converges to sgn(x0)*sqrt(r) for x0!=0); x0=0 is the unstable equilibrium for r\u003e0 and stays at 0 in exact arithmetic. Magnitude relative to sqrt(r) sets the transient direction.",
+        "canonical_names": [
+          "initial state x0",
+          "initial order parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the control parameter r",
+          "not an equilibrium x*",
+          "not the final state x(T)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any real initial value; dynamics bounded for any finite x0"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "very large x0 decays rapidly toward equilibrium"
+        },
+        "invalid_conditions": [
+          "none; flow is globally bounded and well-defined"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "The vector field f(x)=r*x-x^3 is odd (Z2 reflection symmetry x-\u003e-x), so the dynamics and the pitchfork structure rely on this parity; supercritical (stabilizing cubic with negative coefficient).",
+        "binding": "hard",
+        "variables_bound": [
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect the Z2 reflection symmetry x-\u003e-x of the supercritical pitchfork normal form? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Normal form valid near onset |r| small; describes the local codimension-one supercritical pitchfork, not global dynamics.",
+        "binding": "soft",
+        "variables_bound": [
+          "r_param"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as the local supercritical pitchfork normal form rather than a globally accurate model? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Critical slowing-down: as r-\u003e0 the relaxation rate vanishes so x(T) may not reach equilibrium within finite T.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "r_param",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for critical slowing-down near r=0 (slow convergence at finite T)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r\u003c=0: single stable fixed point x*=0; any x0 relaxes to 0.",
+      "r\u003e0, x0=0: unstable equilibrium, remains 0 in exact arithmetic (numerical roundoff may eventually break symmetry).",
+      "r\u003e0, x0!=0: relaxes to sgn(x0)*sqrt(r) following the closed-form x^2 = r/(1+(r/x0^2-1)e^{-2rt}).",
+      "r-\u003e0: critical slowing down, |2r|-\u003e0, transient persists much longer than fixed T.",
+      "T=0: returns x0."
+    ]
+  },
+  {
+    "function_name": "bifurcation_hopf",
+    "function_context": "Integrates the supercritical (Stuart-Landau) Hopf normal form in Cartesian coordinates and returns the asymptotic limit-cycle amplitude (mean |R| over the final period), equal to sqrt(r) for r\u003e0 and ~0 for r\u003c=0.",
+    "params": {
+      "T": {
+        "precise_description": "Total integration time (dimensionless, same units as 1/r and 1/omega) over which the coupled 2D ODE is evolved from t=0. Must be large compared with the relaxation time 1/|r| and several periods 2*pi/omega so the trajectory reaches its asymptotic state before the final-period radius average is taken.",
+        "canonical_names": [
+          "integration time T",
+          "final time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the oscillation period 2*pi/omega",
+          "not the relaxation time 1/|r|",
+          "not the averaging window length"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "positive integration horizon; should span many periods"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "long horizons valid"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (the period/averaging logic assumes T\u003e0)"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "Number of equally spaced output sample times in [0,T] at which the trajectory is recorded (default 2000); controls only the temporal resolution of the stored solution used to average R over the final period, not the adaptive RK45 internal step size or dynamics.",
+        "canonical_names": [
+          "number of output samples",
+          "n_steps"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the internal solver steps",
+          "not the integration accuracy"
+        ],
+        "valid_range": {
+          "min": 10,
+          "max": 1000000,
+          "note": "positive integer; enough to resolve a period"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 10000000,
+          "note": "valid but may undersample/oversample"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c 2",
+          "non-integer"
+        ]
+      },
+      "omega_0": {
+        "precise_description": "Linear oscillation (natural) angular frequency omega, the imaginary part of the eigenvalue pair r +/- i*omega, in radians per unit time (Hz/angular). Sets the rotation rate dphi/dt = omega on the limit cycle and the period 2*pi/omega; does not affect the cycle amplitude. Its absolute value defines the final-period averaging window.",
+        "canonical_names": [
+          "natural angular frequency omega",
+          "Hopf frequency"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the growth rate r (that is the real eigenvalue part)",
+          "not the amplitude sqrt(r)",
+          "not a linear frequency in cycles/s unless interpreted that way (it is angular)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any nonzero real; sign sets rotation direction"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "very large omega needs fine sampling to resolve the cycle"
+        },
+        "invalid_conditions": [
+          "omega_0 = 0 makes the period undefined (code falls back to T as the window, no rotation)"
+        ]
+      },
+      "r_param": {
+        "precise_description": "Bifurcation (control) parameter r, the real part of the linear eigenvalues at the origin; a net linear growth rate with units of inverse time. r\u003c0 makes the origin a stable spiral (oscillations decay), r=0 is the critical Hopf point, r\u003e0 destabilizes the origin and sets the squared limit-cycle amplitude R*^2 = r so the returned radius is sqrt(r).",
+        "canonical_names": [
+          "bifurcation parameter r",
+          "linear growth rate"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the frequency omega (that is the imaginary eigenvalue part)",
+          "not the amplitude itself (amplitude is sqrt(r))",
+          "not the cubic saturation coefficient (fixed at -1)"
+        ],
+        "valid_range": {
+          "min": -100,
+          "max": 100,
+          "note": "any real; sign sets stability of origin vs cycle"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large r gives large stable cycle radius sqrt(r)"
+        },
+        "invalid_conditions": [
+          "none physically; r is unrestricted real"
+        ]
+      },
+      "x0": {
+        "precise_description": "Initial value of the first state variable x at t=0, in state-space (amplitude) units. Together with y0 sets the starting point; the asymptotic radius is independent of (x0,y0) provided the start is not exactly the unstable origin (for r\u003e0).",
+        "canonical_names": [
+          "initial x0",
+          "initial state component x"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the limit-cycle radius sqrt(r)",
+          "not the control parameter r",
+          "not the final amplitude"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any real; transients decay to the unique attractor"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large initial radius decays inward to sqrt(r)"
+        },
+        "invalid_conditions": [
+          "x0=y0=0 exactly with r\u003e0 sits on the unstable origin (no growth in exact arithmetic)"
+        ]
+      },
+      "y0": {
+        "precise_description": "Initial value of the second state variable y at t=0, in the same state-space units as x0. Sets the initial phase and amplitude jointly with x0; radial transients decay on timescale 1/|r| before settling onto sqrt(r) (r\u003e0) or 0 (r\u003c=0).",
+        "canonical_names": [
+          "initial y0",
+          "initial state component y"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the limit-cycle radius",
+          "not the frequency omega",
+          "not the final amplitude"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any real"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large initial radius decays inward"
+        },
+        "invalid_conditions": [
+          "x0=y0=0 with r\u003e0 sits on the unstable origin"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Stuart-Landau normal form valid near onset (|r| small); the leading-order averaged reduction of a generic supercritical Hopf bifurcation.",
+        "binding": "soft",
+        "variables_bound": [
+          "r_param"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the Stuart-Landau system as the local normal form near Hopf onset rather than a global model? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Initial point must not be exactly the unstable origin for r\u003e0, otherwise no oscillation grows; T must span many periods and several relaxation times for the asymptotic average to be valid.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "x0",
+          "y0",
+          "T",
+          "omega_0",
+          "r_param"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer ensure T spans several relaxation times and oscillation periods and that the initial point is off the unstable origin for r\u003e0? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Supercritical: cubic term is stabilizing, so the bifurcating cycle is stable, emerges continuously with no hysteresis.",
+        "binding": "hard",
+        "variables_bound": [
+          "r_param"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a supercritical (stable, no-hysteresis) Hopf bifurcation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r\u003c=0: origin is the unique stable attractor; trajectory spirals into 0, returned amplitude ~0.",
+      "r\u003e0: stable limit cycle of radius sqrt(r); returned amplitude -\u003e sqrt(r) independent of initial condition.",
+      "r-\u003e0^+: critical slowing-down, cycle amplitude vanishes as sqrt(r), slow approach.",
+      "omega_0=0: period undefined; code uses T as the averaging window and there is no rotation (pure radial flow).",
+      "T too small: final-period average reflects transient, overestimates or underestimates sqrt(r).",
+      "x0=y0=0 with r\u003e0: stays at unstable origin in exact arithmetic, amplitude 0."
+    ]
+  },
+  {
+    "function_name": "fourier_transform_gaussian",
+    "function_context": "Computes the continuous Fourier transform F(k) of an unnormalized real-space Gaussian exp(-x^2/(2 sigma^2)) in the physics (exp(-ikx), no prefactor) convention via cosine-weighted quadrature, returning the real value sigma*sqrt(2*pi)*exp(-k^2 sigma^2/2).",
+    "params": {
+      "k": {
+        "precise_description": "Reciprocal-space conjugate variable (angular wavenumber or angular frequency) at which the transform is evaluated; appears in the kernel exp(-i*k*x) and as the cosine oscillation rate abs(k) in the quadrature. Units are inverse to x (rad per length, or rad per time for a temporal signal). The output is even in k, F(-k)=F(k).",
+        "canonical_names": [
+          "wavenumber k",
+          "conjugate variable k"
+        ],
+        "source_type": "defined",
+        "economic_type": "wavenumber",
+        "is_not": [
+          "not the real-space position x",
+          "not a linear (cyclic) frequency unless reinterpreted (this is angular)",
+          "not the Gaussian width sigma",
+          "not the output amplitude"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any real wavenumber; large |k| gives exponentially small transform"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "huge |k| underflows the Gaussian to ~0"
+        },
+        "invalid_conditions": [
+          "none; k is unrestricted real"
+        ]
+      },
+      "sigma": {
+        "precise_description": "Real-space Gaussian standard deviation (width) of the input profile exp(-x^2/(2 sigma^2)), in length units if x is a position. Sets the decay scale of the bell curve; larger sigma means a broader real-space pulse and reciprocally a narrower k-space transform (k-space width ~ 1/sigma). Must be strictly positive.",
+        "canonical_names": [
+          "Gaussian width sigma",
+          "standard deviation sigma"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the variance sigma^2 (this is the std dev)",
+          "not the k-space width 1/sigma (reciprocal)",
+          "not the FWHM (which is 2 sqrt(2 ln2) sigma)",
+          "not the wavenumber k"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "positive width in length units"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "extreme widths valid but quadrature may strain at tiny sigma"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (zero or negative width is unphysical and divides by zero)"
+        ]
+      },
+      "x_max": {
+        "precise_description": "Optional finite half-width of the symmetric integration window [-x_max, x_max]; when None (default) the integral is over the full infinite line via cosine-weighted oscillatory quadrature (exact case). When supplied, the integral is truncated for a sanity/convergence check; should be at least several sigma to capture the Gaussian tail. Units of x, same as sigma.",
+        "canonical_names": [
+          "integration half-width x_max"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the Gaussian width sigma",
+          "not a physical cutoff of the signal itself (only the numerical window)",
+          "not the wavenumber"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000000000,
+          "note": "positive half-width, ideally \u003e\u003e sigma"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000000000,
+          "note": "small x_max introduces truncation error"
+        },
+        "invalid_conditions": [
+          "x_max \u003c= 0 (empty or inverted window)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "The input Gaussian is even in x, so the sin(kx) (imaginary) part of exp(-ikx) cancels by parity and F(k) is purely real; the transform is even in k.",
+        "binding": "hard",
+        "variables_bound": [
+          "k",
+          "sigma"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the even symmetry of the Gaussian to conclude F(k) is real and even? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Gaussian width must be strictly positive for the profile to be normalizable and the integral to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "sigma \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "k must carry units reciprocal to x and sigma so that the kernel exp(-i k x) is dimensionless; F(k) carries units of length (sigma).",
+        "binding": "hard",
+        "variables_bound": [
+          "k",
+          "sigma"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer keep k and sigma dimensionally reciprocal (k*sigma dimensionless)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "k=0: F(0)=sigma*sqrt(2*pi), the full area under the Gaussian.",
+      "large |k|: F(k) decays as exp(-k^2 sigma^2/2), underflowing to 0 for |k| sigma \u003e\u003e 1.",
+      "sigma-\u003e0: real-space delta-like spike, F(k)-\u003e0 amplitude (area sigma*sqrt(2pi)-\u003e0) but flat/broad in k.",
+      "sigma-\u003einfinity: real-space flat, F(k) approaches a delta at k=0 (narrow, large amplitude).",
+      "x_max finite and too small: truncation error from neglected Gaussian tails."
+    ]
+  },
+  {
+    "function_name": "fourier_transform_lorentzian",
+    "function_context": "Computes the Fourier transform F(k) of a normalized Lorentzian/Cauchy profile gamma/(pi*(x^2+gamma^2)) via cosine-weighted quadrature, reproducing the closed form exp(-gamma*|k|) (the Cauchy characteristic function with a cusp at k=0).",
+    "params": {
+      "gamma_half": {
+        "precise_description": "Lorentzian half-width-at-half-maximum (HWHM), the parameter gamma in gamma/(pi*(x^2+gamma^2)); sets the profile width (FWHM=2*gamma) and equals the exponential decay rate of the transform so F(k)=exp(-gamma*|k|). Same units as x and reciprocal to k; strictly positive.",
+        "canonical_names": [
+          "Lorentzian HWHM gamma",
+          "half-width gamma"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the FWHM (which is 2*gamma)",
+          "not the peak value 1/(pi*gamma)",
+          "not the k-space decay variable k",
+          "not a Gaussian sigma"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "positive half-width in profile units"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "extreme widths valid; tiny gamma gives a near-delta profile"
+        },
+        "invalid_conditions": [
+          "gamma_half \u003c= 0 (zero or negative width is unphysical and divides by zero)"
+        ]
+      },
+      "k": {
+        "precise_description": "Conjugate Fourier variable (frequency, wavenumber, or time depending on application) at which the transform is evaluated; appears in the kernel exp(-i k x) and in the closed form exp(-gamma*|k|). Only the magnitude |k| matters (result is even and real); units reciprocal to x and gamma. k=0 returns the normalized peak F(0)=1 (the cusp).",
+        "canonical_names": [
+          "wavenumber k",
+          "conjugate variable k"
+        ],
+        "source_type": "defined",
+        "economic_type": "wavenumber",
+        "is_not": [
+          "not the position x",
+          "not the HWHM gamma",
+          "not the output amplitude F(k)",
+          "not a cyclic frequency unless reinterpreted (angular)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any real; large |k| gives exponentially small transform"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "huge |k| underflows exp(-gamma|k|) to 0"
+        },
+        "invalid_conditions": [
+          "none; k is unrestricted real"
+        ]
+      },
+      "x_max": {
+        "precise_description": "Optional finite half-width of the symmetric integration window [-x_max, x_max]; when None (default) the routine integrates over the full infinite line via adaptive cosine-weighted quadrature. Supplying finite x_max truncates the improper integral (small Gibbs-like error decaying as x_max grows). Same units as x and gamma.",
+        "canonical_names": [
+          "integration half-width x_max"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the HWHM gamma",
+          "not a physical signal cutoff (only the numerical window)",
+          "not the wavenumber"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000000000,
+          "note": "positive half-width, ideally many times gamma"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000000000,
+          "note": "small x_max gives larger truncation error due to heavy Lorentzian tails"
+        },
+        "invalid_conditions": [
+          "x_max \u003c= 0 (empty or inverted window)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "The Lorentzian is even in x, so the imaginary sin(kx) part cancels and F(k) is purely real and even in k.",
+        "binding": "hard",
+        "variables_bound": [
+          "k",
+          "gamma_half"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use even symmetry to conclude F(k) is real and even? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "HWHM gamma must be strictly positive for the normalized profile and convergent transform.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma_half"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "gamma_half \u003e 0"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "F(k)=exp(-gamma*|k|) has a non-analytic cusp (discontinuous first derivative) at k=0 reflecting the heavy Cauchy tails (undefined mean/variance).",
+        "binding": "soft",
+        "variables_bound": [
+          "k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer acknowledge the non-smooth cusp at k=0 of the two-sided exponential? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "k=0: F(0)=1 by normalization (computed via the full-line normalization integral branch).",
+      "large |k|: F(k) decays as exp(-gamma|k|), underflowing to 0 for gamma|k|\u003e\u003e1.",
+      "gamma-\u003e0: near-delta profile, transform approaches 1 for all finite k (very slow k-space decay).",
+      "gamma-\u003einfinity: broad profile, transform decays extremely fast in k.",
+      "x_max finite and too small: significant truncation error because the Lorentzian tails decay only as 1/x^2."
+    ]
+  },
+  {
+    "function_name": "parseval_theorem_power",
+    "function_context": "Computes the two discrete Riemann-sum energy integrals sum|f|^2*dx and sum|F|^2*dk on uniform grids, returning them as a tuple to verify Parseval/Plancherel norm conservation between real-space and reciprocal-space representations.",
+    "params": {
+      "F_array": {
+        "precise_description": "Sampled reciprocal-space transform values F(k_m) on a uniform k (wavenumber/angular-frequency) grid, the Fourier transform of f under a chosen normalization; real or complex. Its |F|^2 form the energy spectral density whose sum*dk approximates integral |F(k)|^2 dk. Must use the same (preferably unitary/symmetric) convention as dx and dk for the two energies to match.",
+        "canonical_names": [
+          "spectrum F(k)",
+          "Fourier-transform samples"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the real-space signal f_array",
+          "not the power spectral density itself (that is |F|^2)",
+          "not the k grid spacing dk",
+          "not a single scalar energy"
+        ],
+        "valid_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "array of finite complex/real samples"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large or small magnitudes valid as long as finite"
+        },
+        "invalid_conditions": [
+          "contains NaN or inf",
+          "length inconsistent with the intended transform",
+          "uses a different normalization convention than f_array/dk"
+        ]
+      },
+      "dk": {
+        "precise_description": "Uniform sample spacing in the reciprocal variable k (units of inverse length, e.g. rad/m or rad/s), the measure element turning sum|F|^2 into integral |F(k)|^2 dk. Must be positive; for an N-point FFT typically dk = 2*pi/(N*dx) so the grids are conjugate and Parseval closes.",
+        "canonical_names": [
+          "k-space sample spacing dk",
+          "frequency bin width"
+        ],
+        "source_type": "defined",
+        "economic_type": "wavenumber",
+        "is_not": [
+          "not the real-space spacing dx",
+          "not the total k-range",
+          "not the number of samples",
+          "not a wavenumber value k itself (this is a spacing)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "positive spacing; ideally 2*pi/(N*dx)"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000000,
+          "note": "extreme but positive spacings valid"
+        },
+        "invalid_conditions": [
+          "dk \u003c= 0",
+          "dk not matched to the transform convention (breaks Parseval equality)"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform sample spacing in the real-space variable x (e.g. seconds for time or meters for position), the measure element converting sum|f|^2 into integral |f(x)|^2 dx. Must be positive; carries units of length so the real-space energy has units amplitude^2*length.",
+        "canonical_names": [
+          "real-space sample spacing dx",
+          "sampling interval"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the k-space spacing dk",
+          "not the total length of the signal",
+          "not the number of samples",
+          "not a position x value (this is a spacing)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "positive sampling interval"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000000,
+          "note": "extreme but positive spacings valid"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0"
+        ]
+      },
+      "f_array": {
+        "precise_description": "Sampled real-space (time- or position-domain) signal values f(x_n) on a uniform grid; real or complex. Its |f|^2 represent energy/power/probability density per unit length whose sum*dx approximates integral |f(x)|^2 dx. Units arbitrary amplitude; only |f|^2 enters so overall phase is irrelevant.",
+        "canonical_names": [
+          "signal f(x)",
+          "real-space samples"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the spectrum F_array",
+          "not the energy density |f|^2 itself",
+          "not the spacing dx",
+          "not a single scalar energy"
+        ],
+        "valid_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "array of finite complex/real samples"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large or small magnitudes valid as long as finite"
+        },
+        "invalid_conditions": [
+          "contains NaN or inf",
+          "non-uniform sampling violates the Riemann-sum assumption"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Parseval/Plancherel: total squared L2 norm (energy/power/probability) is conserved between real and reciprocal space; the two returned values should be equal under a consistent unitary normalization (to discretization/aliasing error).",
+        "binding": "hard",
+        "variables_bound": [
+          "f_array",
+          "F_array",
+          "dx",
+          "dk"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the two energies as equal under a consistent (unitary) Fourier normalization, i.e. assume Parseval norm conservation? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both grid spacings must be positive and the conjugate-grid relation dk = 2*pi/(N*dx) (or convention-matched factor) must hold for the equality to close.",
+        "binding": "hard",
+        "variables_bound": [
+          "dx",
+          "dk"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "dx \u003e 0 and dk \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Discrete midpoint Riemann sums approximate the continuous integrals; accuracy is limited by discretization, finite-window truncation, and aliasing of undersampled signals.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_array",
+          "F_array",
+          "dx",
+          "dk"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for discretization/aliasing/truncation error limiting the exactness of the Parseval equality? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Empty arrays: sums are 0, returns (0,0).",
+      "Convention mismatch (asymmetric numpy FFT without 1/(2pi) factor): the two energies differ by a factor of 2*pi.",
+      "Undersampled (aliased) signal: k-space energy overcounts or undercounts, breaking the equality.",
+      "Finite-window truncation: tails outside the sampled grid are lost, lowering the computed energy.",
+      "Single-element arrays: returns |f|^2*dx and |F|^2*dk for that one sample."
+    ]
+  }
+]

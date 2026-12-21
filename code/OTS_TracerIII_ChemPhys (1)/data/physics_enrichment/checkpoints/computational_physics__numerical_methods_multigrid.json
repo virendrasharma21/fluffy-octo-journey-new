@@ -1,0 +1,345 @@
+[
+  {
+    "function_name": "multigrid_restriction",
+    "function_context": "Applies the 1D full-weighting [1 2 1]/4 restriction stencil to map a fine-grid residual/error vector of length N to a coarse grid of length N//2 (h -\u003e 2h), leaving the two endpoints at zero (homogeneous-Dirichlet convention).",
+    "params": {
+      "fine_array": {
+        "precise_description": "The fine-grid residual, error, or correction vector sampled at mesh spacing h, a 1D numpy array of even length N whose even-indexed entries fine_array[2i] are spatially coincident with coarse node i and whose odd-indexed neighbours supply the 1/4 smoothing weights. It carries whatever physical units the underlying restricted field has (e.g. residual of a discretized Poisson/diffusion operator) and is treated as dimensionless when those samples are dimensionless.",
+        "canonical_names": [
+          "fine-grid residual r_h",
+          "fine-level error e_h",
+          "restriction input vector"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the coarse-grid output (this is the input fine vector being averaged)",
+          "not the prolongation input (that lives on the coarse grid; this lives on the fine grid)",
+          "not the right-hand-side source term f (this is typically the residual r_h = f - A u_h)",
+          "not the solution iterate u_h itself (this is usually its residual/error, though dimensionally identical)",
+          "not an image/pixel array despite the analogous Gaussian-pyramid smoothing"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real grid amplitude; sign unrestricted"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "very large/small residuals near divergence or near convergence (values ~0)"
+        },
+        "invalid_conditions": [
+          "odd-length array (N//2 indexing assumes even N)",
+          "length \u003c 4 (interior restriction loop range(1, N//2-1) produces no updates)",
+          "non-1D array",
+          "NaN or Inf entries from a diverged smoother"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Input length N must be even so that N//2 coarse points align with even fine indices.",
+        "binding": "hard",
+        "variables_bound": [
+          "fine_array"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(fine_array) % 2 == 0",
+        "judge_rubric": "Is the fine_array length even? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Homogeneous-Dirichlet boundary convention: the two coarse endpoints remain zero because the interior-only loop excludes them.",
+        "binding": "soft",
+        "variables_bound": [
+          "fine_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume zero (Dirichlet) boundaries rather than propagating the fine boundary values to the coarse grid? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Stencil weights (1/4 + 1/2 + 1/4) sum to one, conserving the mean/DC component of a constant field.",
+        "binding": "soft",
+        "variables_bound": [
+          "fine_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the operator preserve a constant interior field (weights summing to unity)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Valid as the variational/Galerkin partner of linear prolongation R = (1/2) P^T, presupposing a vertex-centered geometric multigrid hierarchy with mesh doubling.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "fine_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the restriction applied within a vertex-centered geometric multigrid (h-\u003e2h) context as the transpose-of-prolongation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N \u003c 4: returns an all-zero coarse array (no interior updates).",
+      "Constant fine field: interior coarse values equal the constant (mean preserved); endpoints stay zero.",
+      "Pure Nyquist-mode (alternating +/-) fine input: heavily attenuated, demonstrating the antialiasing low-pass action.",
+      "Endpoints always zero regardless of fine boundary values.",
+      "NaN/Inf in fine_array propagates into interior coarse entries."
+    ]
+  },
+  {
+    "function_name": "multigrid_prolongation",
+    "function_context": "Applies 1D linear prolongation (vertex-centered) to map a coarse-grid field of length N to a fine grid of length 2N: even fine nodes are injected from coarse nodes and odd interior fine nodes are the arithmetic mean of adjacent coarse nodes, with the final odd fine node left at zero.",
+    "params": {
+      "coarse_array": {
+        "precise_description": "The coarse-grid nodal field at mesh spacing 2h, a 1D numpy array of length N holding the quantity to be interpolated up one level, typically the coarse-grid error/correction e_2h but possibly a solution, source, or residual sample. Values are dimensionless grid amplitudes carrying the underlying field's physical units (e.g. volts, kelvin, pascals); adjacent entries i and i+1 are treated as neighbouring coarse nodes whose midpoint defines the interpolated fine value.",
+        "canonical_names": [
+          "coarse-grid correction e_2h",
+          "coarse-level field",
+          "prolongation input vector"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the fine-grid output (this is the coarse input being interpolated)",
+          "not the restriction input (that lives on the fine grid; this lives on the coarse grid)",
+          "not the fine-grid iterate u_h to which the correction is later added",
+          "not a residual on the fine level (this is the coarse correction in the standard usage)",
+          "not the operator matrix A_2h (this is a field vector, not the discretized operator)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real grid amplitude; sign unrestricted"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "near-zero converged corrections or large corrections during early V-cycles"
+        },
+        "invalid_conditions": [
+          "length \u003c 1 (empty array)",
+          "non-1D array",
+          "NaN or Inf entries"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Trailing fine node (index 2N-1) is left at zero because the last coarse node has no right neighbour; a production code supplies a ghost/one-sided value.",
+        "binding": "soft",
+        "variables_bound": [
+          "coarse_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for the last odd fine node being left at zero (boundary artefact) rather than properly interpolated? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Linear (second-order, O(h^2)) prolongation, the variational transpose P = c R^T of full-weighting restriction, valid for second-order elliptic operators on a vertex-centered hierarchy.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "coarse_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the prolongation linear (piecewise-linear hat-function) and used as the transpose of full-weighting restriction? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Interpolation is dimensionless; the output carries identical physical units to the coarse input.",
+        "binding": "hard",
+        "variables_bound": [
+          "coarse_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the output fine-grid units identical to the input coarse-grid units? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N = 1: output length 2 with fine[0]=coarse[0], fine[1]=0 (no interpolation possible).",
+      "Constant coarse field: all interior fine nodes equal the constant; final fine node remains zero.",
+      "Output length is always exactly 2N.",
+      "Last odd fine index always 0 regardless of input.",
+      "NaN/Inf in coarse_array propagates to injected and averaged fine entries."
+    ]
+  },
+  {
+    "function_name": "multigrid_restriction_fn",
+    "function_context": "Identical-algorithm 1D full-weighting restriction (coarse[i] = (fine[2i-1]+2*fine[2i]+fine[2i+1])/4) mapping a fine vector of length N to a coarse vector of length N//2, with both coarse endpoints left at zero.",
+    "params": {
+      "fine": {
+        "precise_description": "The solution-error, residual, or correction vector on the fine grid (spacing h), a 1D numpy array of even length N. Its even-indexed entries fine[2i] survive to the coarse grid (weighted 1/2) and its odd-indexed entries fine[2i+1] are the fine-only points folded into neighbouring coarse nodes (weighted 1/4); boundary entries fine[0] and fine[N-1] are not propagated. It carries the units of whatever physical quantity is transferred (potential, temperature, residual of the discretized operator).",
+        "canonical_names": [
+          "fine-grid residual r_h",
+          "fine-level error e_h",
+          "full-weighting input"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the coarse output (this is the fine input being averaged)",
+          "not the prolongation input (which is coarse-grid)",
+          "not the source term f (typically this is the residual)",
+          "not the discretized operator A_h (this is a field vector)",
+          "not an injection copy of fine[2i] alone (this applies the full [1 2 1]/4 weighting)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real grid amplitude"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "near-converged (~0) or near-diverged large residuals"
+        },
+        "invalid_conditions": [
+          "odd-length array",
+          "length \u003c 4 (no interior coarse updates)",
+          "non-1D array",
+          "NaN/Inf entries"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Input length N assumed even so coarse length N//2 aligns with even fine indices.",
+        "binding": "hard",
+        "variables_bound": [
+          "fine"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(fine) % 2 == 0",
+        "judge_rubric": "Is the fine array length even? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Homogeneous Dirichlet endpoints: coarse[0] and coarse[N//2-1] left zero; fine[0], fine[N-1] not propagated.",
+        "binding": "soft",
+        "variables_bound": [
+          "fine"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume zero (Dirichlet) coarse boundaries rather than propagating fine boundary data? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Row weights 1/4+1/2+1/4=1 preserve constants and conserve the discrete integral up to the grid-spacing factor.",
+        "binding": "soft",
+        "variables_bound": [
+          "fine"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the stencil preserve a constant interior field (unit row sum)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Full weighting is, up to a factor 1/2, the adjoint of linear prolongation (R = (1/2)P^T), yielding a Galerkin coarse operator A_2h = R A_h P.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "fine"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the restriction used as the variational/Galerkin transpose of prolongation in a geometric multigrid hierarchy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N \u003c 4: returns all-zero coarse array.",
+      "Constant fine field: interior coarse values equal the constant; endpoints zero.",
+      "Nyquist-mode fine input: strongly attenuated (antialiasing).",
+      "Both coarse endpoints always zero.",
+      "NaN/Inf propagates into interior coarse entries."
+    ]
+  },
+  {
+    "function_name": "prolongation_fn",
+    "function_context": "Identical-algorithm 1D linear prolongation operator I_{2h}^{h} mapping a coarse field of length N to a fine field of length 2N via injection at even nodes and arithmetic-mean interpolation at odd interior nodes, leaving the trailing odd node at zero.",
+    "params": {
+      "coarse": {
+        "precise_description": "The input nodal field on the coarse grid (spacing 2h), a 1D array of length N representing whatever the multigrid level carries—typically an error/correction or residual to be interpolated up, but possibly a potential, temperature, or pressure. Index i runs over N coarse nodes; values may be any sign or magnitude and carry the field's own physical units, and the array also implicitly sets the output length 2N.",
+        "canonical_names": [
+          "coarse-grid correction e_2h",
+          "coarse-level nodal field",
+          "prolongation operand"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the fine-grid output (this is the coarse input)",
+          "not the restriction input (which is fine-grid)",
+          "not the fine iterate to which the prolonged correction is added",
+          "not the operator matrix A_{2h}",
+          "not a higher-order (cubic) interpolation operand (this is linear/second-order)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real grid amplitude; no range restriction"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "near-zero converged or large early-cycle corrections"
+        },
+        "invalid_conditions": [
+          "empty array (length 0)",
+          "non-1D array",
+          "NaN/Inf entries"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Trailing odd fine node (index 2N-1) is left at zero because the rightmost coarse node has no right neighbour; the caller must supply a ghost or one-sided boundary value.",
+        "binding": "soft",
+        "variables_bound": [
+          "coarse"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for the trailing fine half-point being left at zero as a boundary artefact? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Linear, second-order (O(h^2)) interpolation; for variational consistency it should equal the scaled transpose of restriction P = c R^T to keep the Galerkin coarse operator SPD.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "coarse"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the prolongation piecewise-linear and used as the (scaled) transpose of the restriction operator? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Interpolation is dimensionless; output fine field carries identical physical units to the coarse input.",
+        "binding": "hard",
+        "variables_bound": [
+          "coarse"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are output units identical to input units? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Output length is exactly 2N; interpolation order must be high enough not to reintroduce high-frequency error the smoother cannot remove.",
+        "binding": "soft",
+        "variables_bound": [
+          "coarse"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(coarse) \u003e= 1",
+        "judge_rubric": "Is the output length exactly twice the coarse input length? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N = 1: output length 2 with fine[0]=coarse[0], fine[1]=0.",
+      "Constant coarse field: all interior fine nodes equal the constant; trailing fine node zero.",
+      "Output length always exactly 2N.",
+      "Last odd fine entry always 0 regardless of input.",
+      "NaN/Inf in coarse propagates to injected and averaged fine entries."
+    ]
+  }
+]

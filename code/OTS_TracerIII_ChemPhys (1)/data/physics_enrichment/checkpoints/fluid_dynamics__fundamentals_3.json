@@ -1,0 +1,562 @@
+[
+  {
+    "function_name": "kinematic_viscosity_fn",
+    "function_context": "Computes the kinematic viscosity (momentum diffusivity) nu of a Newtonian fluid as the ratio of dynamic viscosity to mass density, nu = mu/rho.",
+    "params": {
+      "mu_f": {
+        "precise_description": "Dynamic (absolute, shear) viscosity mu of the fluid, the proportionality constant in Newton's law of viscosity tau = mu*du/dy relating viscous shear stress to the transverse velocity gradient. Carries SI units Pa*s = kg/(m*s) and is strictly positive for a real Newtonian fluid.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "absolute viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu=mu/rho (this is mu, the numerator, units Pa*s not m^2/s)",
+          "not the bulk/volume viscosity (this is the shear viscosity)",
+          "not the apparent (shear-rate-dependent) viscosity of a non-Newtonian fluid",
+          "not the eddy/turbulent viscosity mu_t"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "Pa*s; gases ~1e-5, water ~1e-3, glycerin ~1, heavy oils up to ~1e3"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 1000000000000,
+          "note": "rarefied gases at low end; pitch/bitumen at high end"
+        },
+        "invalid_conditions": [
+          "mu_f \u003c= 0 (negative or zero viscosity unphysical for a real fluid)"
+        ]
+      },
+      "rho_f": {
+        "precise_description": "Mass density rho of the fluid (mass per unit volume) in SI units kg/m^3, strictly positive. It is the denominator that converts dynamic viscosity mu into the momentum diffusivity nu = mu/rho; larger density lowers kinematic viscosity for fixed mu.",
+        "canonical_names": [
+          "mass density rho",
+          "fluid density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not number density (this is mass per volume)",
+          "not relative density / specific gravity (this is absolute, kg/m^3)",
+          "not the stagnation/total density (this is the local static density)",
+          "not weight density rho*g"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 20000,
+          "note": "kg/m^3; gases ~0.1-2, water ~1000, mercury ~13600, dense metals up to ~2e4"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 100000,
+          "note": "near-vacuum gases to degenerate matter"
+        },
+        "invalid_conditions": [
+          "rho_f \u003c= 0 (zero density causes division by zero / unphysical infinite nu)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Fluid is single-phase and Newtonian so that mu (and hence nu) is a well-defined local property independent of shear rate.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu_f",
+          "rho_f"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer treat the fluid as single-phase Newtonian with a shear-rate-independent viscosity? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both viscosity and density are strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu_f",
+          "rho_f"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "mu_f \u003e 0 and rho_f \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho_f -\u003e 0 produces division by zero / infinite nu",
+      "mu_f -\u003e 0 gives nu -\u003e 0 (inviscid limit)",
+      "both very large finite values yield well-behaved finite nu"
+    ]
+  },
+  {
+    "function_name": "continuity_incompressible_fn",
+    "function_context": "Numerically evaluates the divergence div(v)=du/dx+dv/dy+dw/dz of a 3D Cartesian velocity field at a point, testing the incompressible solenoidal constraint nabla.v=0.",
+    "params": {
+      "h": {
+        "precise_description": "Initial central-difference step length in metres seeded into scipy.differentiate.derivative as initial_step; the adaptive routine refines from this seed and it also fixes the step used by the fallback differencing. A numerical-accuracy parameter, not a physical quantity.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial_step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale of the flow (this is the differentiation step)",
+          "not the grid spacing of a CFD mesh",
+          "not the boundary-layer thickness",
+          "not a position coordinate"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.001,
+          "note": "m; small enough for truncation accuracy, large enough to avoid round-off"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.1,
+          "note": "very small risks round-off; large degrades truncation accuracy"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (non-positive step undefined)"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x,y,z) giving the spatial evaluation point in metres at which the divergence is computed. Each component is a Cartesian coordinate of the sampling location, not a velocity or displacement.",
+        "canonical_names": [
+          "evaluation point (x,y,z)",
+          "position vector r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity vector (this is a position)",
+          "not a displacement increment",
+          "not a step size (that is h)",
+          "not a momentum"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "m; any finite point in the flow domain"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "large domains; limited by callable definedness"
+        },
+        "invalid_conditions": [
+          "array length != 3",
+          "non-finite coordinates",
+          "point outside domain where v_func is defined"
+        ]
+      },
+      "v_func": {
+        "precise_description": "Callable v(x,y,z) returning the three Cartesian velocity components (u,v,w) in m/s; it is the vector field whose divergence is evaluated. Sampled along each axis through the point to form the on-axis partial derivatives du/dx, dv/dy, dw/dz.",
+        "canonical_names": [
+          "velocity field v(x,y,z)",
+          "flow field u,v,w"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a scalar potential phi (this returns a 3-vector velocity)",
+          "not the vorticity field nabla x v",
+          "not an acceleration field",
+          "not a stream function"
+        ],
+        "valid_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "m/s component magnitudes for typical flows"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "bounded by speed of light for any physical flow"
+        },
+        "invalid_conditions": [
+          "returns non-finite values",
+          "returns wrong number of components",
+          "non-differentiable at the point"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Incompressibility test is physically meaningful only in the low-Mach regime (M \u003c ~0.3) or for liquids; the routine merely reports div(v) which should be ~0 for solenoidal fields.",
+        "binding": "soft",
+        "variables_bound": [
+          "v_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the incompressibility/solenoidal interpretation applied in the low-Mach (M\u003c\u003c1) or liquid regime? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The velocity field callable must be smooth (differentiable) in a neighborhood of the evaluation point.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the velocity field assumed continuously differentiable near the evaluation point? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "non-finite adaptive result triggers fixed-step fallback differencing",
+      "too-small h amplifies round-off error in the divergence",
+      "exactly solenoidal field returns ~0 to numerical tolerance",
+      "discontinuous/non-smooth field gives unreliable derivative estimates"
+    ]
+  },
+  {
+    "function_name": "fluid_euler_equation_1d",
+    "function_context": "Solves the 1D inviscid Euler momentum equation for the local Eulerian acceleration du/dt = -(1/rho)dp/dx + g - u*du/dx at a streamwise position, using numerically differentiated velocity and pressure fields.",
+    "params": {
+      "g": {
+        "precise_description": "Constant body-force (gravity) acceleration component along the flow direction in m/s^2 (default 0). Enters additively as the body-force term g in du/dt and is what makes the steady balance reduce to the Bernoulli relation with a gravitational head.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "body-force acceleration"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the full gravitational vector magnitude unless aligned with x (this is the streamwise component)",
+          "not the convective acceleration u*du/dx",
+          "not the local acceleration du/dt",
+          "not standard gravity 9.81 unless specified"
+        ],
+        "valid_range": {
+          "min": -9.81,
+          "max": 9.81,
+          "note": "m/s^2; projection of gravity along flow axis"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "high-acceleration centrifuge or rocket frames"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step (m) seeded into scipy.differentiate.derivative as initial_step for adaptive central-difference evaluation of du/dx and dp/dx (default 1e-5); also the fixed step used by the safe fallback. Controls numerical accuracy, not the physics.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial_step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale (this is the differentiation step)",
+          "not the streamwise position x0",
+          "not a grid spacing",
+          "not a boundary-layer thickness"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.01,
+          "note": "m; accuracy/conditioning trade-off"
+        },
+        "edge_range": {
+          "min": 1e-11,
+          "max": 0.1,
+          "note": "extreme steps risk round-off or truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0"
+        ]
+      },
+      "p_field": {
+        "precise_description": "Callable p(x) returning the static pressure field in Pa; differentiated at x0 to give the pressure gradient dp/dx, whose negative divided by density yields the pressure-gradient acceleration -(1/rho)*dp/dx (driving force per unit mass).",
+        "canonical_names": [
+          "static pressure field p(x)"
+        ],
+        "source_type": "defined",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the stagnation/total pressure (this is local static pressure)",
+          "not the dynamic pressure 0.5*rho*v^2",
+          "not the pressure gradient itself (this is the field, differentiated internally)",
+          "not gauge pressure unless intended"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Pa; absolute pressures in typical flows"
+        },
+        "edge_range": {
+          "min": -100000,
+          "max": 100000000000,
+          "note": "cavitation/negative gauge to high-pressure systems"
+        },
+        "invalid_conditions": [
+          "returns non-finite values",
+          "non-differentiable at x0"
+        ]
+      },
+      "rho": {
+        "precise_description": "Fluid mass density in kg/m^3 appearing as the inertia/normalization in the Euler equation, converting the pressure-gradient force per unit volume into an acceleration via -(1/rho)*dp/dx. Must be strictly positive.",
+        "canonical_names": [
+          "mass density rho",
+          "fluid density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not number density",
+          "not specific gravity (this is absolute kg/m^3)",
+          "not stagnation density",
+          "not weight density rho*g"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 20000,
+          "note": "kg/m^3; gases ~0.1-2, liquids ~1000"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 100000,
+          "note": "rarefied gas to dense liquids/metals"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (division by zero / unphysical)"
+        ]
+      },
+      "u_field": {
+        "precise_description": "Callable u(x) returning the streamwise velocity field in m/s; differentiated at x0 to give the velocity gradient du/dx forming the convective acceleration u*du/dx, and evaluated at x0 to supply the advecting speed u0.",
+        "canonical_names": [
+          "streamwise velocity field u(x)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the average/bulk velocity (this is a local pointwise field)",
+          "not the speed of sound",
+          "not a velocity gradient (this is the field, differentiated internally)",
+          "not the acceleration field"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "m/s for typical incompressible/low-Mach flows"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "bounded by speed of light"
+        },
+        "invalid_conditions": [
+          "returns non-finite values",
+          "non-differentiable at x0"
+        ]
+      },
+      "x0": {
+        "precise_description": "Streamwise position in metres at which the momentum balance is evaluated; the point where both field gradients (du/dx, dp/dx) and the local velocity u0 are sampled.",
+        "canonical_names": [
+          "streamwise position x0",
+          "evaluation coordinate"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a step size (that is h)",
+          "not a velocity or pressure",
+          "not a time coordinate",
+          "not a transverse coordinate (this is along the flow)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "m; any point where fields are defined"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "large domains limited by callable definedness"
+        },
+        "invalid_conditions": [
+          "non-finite",
+          "outside the domain where u_field/p_field are defined"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Flow is inviscid (zero viscosity, no shear stress); the Euler equation neglects viscous terms.",
+        "binding": "soft",
+        "variables_bound": [
+          "u_field",
+          "p_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume inviscid (zero-viscosity) flow with no viscous/shear stress term? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "One-dimensional streamwise flow with body force treated as a constant acceleration g; steady-state form (du/dt=0) reduces to the Bernoulli streamline balance.",
+        "binding": "soft",
+        "variables_bound": [
+          "g",
+          "u_field",
+          "p_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the analysis restricted to 1D flow along a streamline with constant body-force g? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Density must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho -\u003e 0 gives division by zero / infinite pressure-gradient acceleration",
+      "steady flow yields du/dt -\u003e 0 recovering Bernoulli balance",
+      "non-finite adaptive derivatives fall back to fixed-step differencing",
+      "very small h amplifies round-off in gradients"
+    ]
+  },
+  {
+    "function_name": "pressure_coefficient_stagnation",
+    "function_context": "Returns the exact dimensionless pressure coefficient Cp = 1 at a stagnation point for steady, incompressible, inviscid (Bernoulli) flow, the theoretical maximum of Cp.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Result Cp=1 is exact only in the incompressible, inviscid, steady, irrotational (Bernoulli) limit; at finite Mach number compressibility makes stagnation Cp exceed 1.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer restrict Cp=1 to the incompressible inviscid steady (low-Mach) Bernoulli regime? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Defined at a stagnation point where the local flow velocity is brought exactly to rest (V=0 on the dividing streamline).",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the point one where local velocity equals zero (a true stagnation point)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "always returns exactly 1.0 regardless of inputs",
+      "physically Cp exceeds 1 at finite Mach (not captured here)",
+      "viscosity slightly displaces the true zero-velocity point into the boundary layer (idealized away)"
+    ]
+  },
+  {
+    "function_name": "flow_rate_from_velocity",
+    "function_context": "Computes the volumetric flow rate (discharge) Q = v_avg * A_cross of a fluid through a cross-section, the product of area-averaged normal velocity and cross-sectional area.",
+    "params": {
+      "A_cross": {
+        "precise_description": "Cross-sectional flow area perpendicular to the mean-velocity direction through which the fluid passes, in m^2 (e.g. pi*D^2/4 for a circular pipe, width*height for a duct, wetted area for an open channel). Must be the area normal to the velocity for the product to equal the true normal-velocity flux.",
+        "canonical_names": [
+          "cross-sectional area A",
+          "flow area"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the wetted perimeter (this is an area, not a length)",
+          "not the surface area of the pipe wall (this is the through-flow cross-section)",
+          "not the hydraulic diameter",
+          "not a projected/frontal drag area"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 10000,
+          "note": "m^2; microchannels to large rivers"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000,
+          "note": "nanofluidics to estuarine cross-sections"
+        },
+        "invalid_conditions": [
+          "A_cross \u003c 0 (negative area unphysical)"
+        ]
+      },
+      "v_avg": {
+        "precise_description": "Area-averaged (bulk/mean) velocity of the fluid normal to the chosen cross-section, in m/s; equals Q/A by definition and is the same bulk velocity used in Re = rho*v_avg*D/mu and in Bernoulli's velocity head. For laminar pipe flow it is half the centerline maximum (v_max/2); only the component perpendicular to A contributes.",
+        "canonical_names": [
+          "average velocity v_avg",
+          "bulk/mean velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the centerline maximum velocity v_max (this is the area-averaged value)",
+          "not the local pointwise velocity (this is the mean over the section)",
+          "not the speed of sound",
+          "not the friction/shear velocity u*"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "m/s; sign indicates flow direction"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "high-speed jets; bounded by physical attainability"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Velocity is taken normal to the cross-section and the profile-shape effect is ignored (exact only for a flat/plug profile; correction factors alpha,beta apply otherwise).",
+        "binding": "soft",
+        "variables_bound": [
+          "v_avg",
+          "A_cross"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer use the velocity component normal to the area and treat v_avg as the bulk mean? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "For steady incompressible flow Q is conserved along a streamtube (A1*v1 = A2*v2); multiplying by density gives the conserved mass flow rate.",
+        "binding": "soft",
+        "variables_bound": [
+          "v_avg",
+          "A_cross"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is mass/volume continuity (Q constant along a streamtube for incompressible flow) respected? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Single-phase fluid through a well-defined cross-section.",
+        "binding": "soft",
+        "variables_bound": [
+          "A_cross"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the fluid single-phase through a well-defined cross-section? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "A_cross -\u003e 0 gives Q -\u003e 0",
+      "negative v_avg yields negative Q indicating reversed flow direction",
+      "v_avg -\u003e 0 gives zero discharge",
+      "very large area or velocity yields proportionally large Q with no singularity"
+    ]
+  }
+]

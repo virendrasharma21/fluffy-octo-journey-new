@@ -1,0 +1,857 @@
+[
+  {
+    "function_name": "crank_nicolson_diffusion",
+    "function_context": "Advances a 1D discrete field one time level by the Crank-Nicolson (theta=1/2 trapezoidal) scheme for the linear diffusion equation du/dt = D d2u/dx2 with held Dirichlet ends, solving the implicit symmetric tridiagonal system (I - r/2 L)u^{n+1} = (I + r/2 L)u^n.",
+    "params": {
+      "D": {
+        "precise_description": "Scalar constant diffusion coefficient (thermal diffusivity, mass diffusivity, kinematic viscosity, or magnetic diffusivity) of the parabolic diffusion equation du/dt=D u_xx; SI units m^2/s. It enters the update only through the dimensionless mesh Fourier number r=D*dt/dx^2.",
+        "canonical_names": [
+          "diffusion coefficient D",
+          "thermal diffusivity alpha",
+          "mesh-Fourier diffusivity"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a diffusivity tensor or anisotropic coefficient (this is a single scalar)",
+          "not a velocity or wave speed (units are m^2/s not m/s)",
+          "not the dimensionless Fourier number r (D is dimensional, r=D*dt/dx^2)",
+          "not a concentration-dependent nonlinear diffusivity (assumed constant)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "positive diffusivity; typical thermal diffusivities ~1e-7 to 1e-4 m^2/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "D=0 gives no diffusion (identity step); very large D gives large r and possible high-wavenumber ringing on sharp data"
+        },
+        "invalid_conditions": [
+          "D \u003c 0 (anti-diffusion, ill-posed backward heat equation)",
+          "complex or NaN D"
+        ]
+      },
+      "dt": {
+        "precise_description": "Time-integration step advancing the solution from time level n to n+1; SI units seconds. Because Crank-Nicolson is unconditionally A-stable, dt is chosen for O(dt^2) accuracy rather than stability and r=D*dt/dx^2 may exceed 1/2 without divergence.",
+        "canonical_names": [
+          "time step dt",
+          "Delta t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a total simulation time or period (this is one increment)",
+          "not the diffusion time scale dx^2/D",
+          "not a frequency",
+          "not the spatial step dx"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "positive time increment; bounded by accuracy and ringing concerns, not stability"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "very large dt remains stable but introduces oscillatory ringing on discontinuous data"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0 (no forward advance or backward integration)"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform spatial grid spacing between adjacent nodes; SI units metres. It sets the O(dx^2) spatial truncation error of the three-point central Laplacian and appears quadratically in r=D*dt/dx^2.",
+        "canonical_names": [
+          "grid spacing dx",
+          "Delta x",
+          "mesh width h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the total domain length (this is one cell width)",
+          "not the diffusion length sqrt(D*t)",
+          "not the time step dt",
+          "not a position coordinate x"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "positive mesh width; small enough to resolve the field"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "very small dx greatly increases r for fixed dt"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0 (division by zero in r and degenerate grid)"
+        ]
+      },
+      "u": {
+        "precise_description": "One-dimensional array of the discrete diffused field u_j (temperature, concentration, viscous velocity, or probability density) sampled at uniform grid nodes at the current time level n. Boundary entries u[0] and u[-1] are held Dirichlet values; interior entries are the unknowns advanced one step.",
+        "canonical_names": [
+          "field array u^n",
+          "discrete state u_j",
+          "solution vector"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the time derivative du/dt (this is the field itself)",
+          "not the next-level field u^{n+1} (this is the input level n)",
+          "not the flux -D u_x",
+          "not a Fourier-transformed spectrum"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real field values; physical range depends on quantity (e.g. T\u003e0 K for temperature)"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arrays of length \u003c=2 return unchanged copy (no interior to solve)"
+        },
+        "invalid_conditions": [
+          "NaN or inf entries",
+          "non-numeric array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The PDE is linear parabolic diffusion with a constant scalar diffusivity D; no advection, reaction, or nonlinearity.",
+        "binding": "hard",
+        "variables_bound": [
+          "D"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the problem linear constant-coefficient diffusion (no advection/nonlinear/source terms)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "End nodes u[0] and u[-1] are treated as fixed Dirichlet boundary values and carried unchanged into the output.",
+        "binding": "hard",
+        "variables_bound": [
+          "u"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume Dirichlet (held) boundary values at the array ends? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Positive diffusion number r = D*dt/dx^2 (well-posed forward diffusion).",
+        "binding": "hard",
+        "variables_bound": [
+          "D",
+          "dt",
+          "dx"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "D \u003e 0 and dt \u003e 0 and dx \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Smooth initial data avoids high-wavenumber ringing; large r on discontinuous data produces non-physical oscillations.",
+        "binding": "soft",
+        "variables_bound": [
+          "D",
+          "dt",
+          "dx",
+          "u"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the initial field smooth enough (or r modest enough) to avoid Crank-Nicolson ringing? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Arrays with len(u)\u003c=2 return an unchanged copy (no interior unknowns).",
+      "D=0 or dt=0 gives r=0 and the identity (field unchanged at interior).",
+      "Very large r remains stable (A-stable) but the amplification factor goes negative for high wavenumbers, producing oscillatory ringing on sharp fronts.",
+      "dx-\u003e0 makes r diverge but the implicit solve stays stable."
+    ]
+  },
+  {
+    "function_name": "method_of_lines_time_step",
+    "function_context": "Performs one explicit forward-Euler time step of a method-of-lines semi-discretization, u^{n+1} = u^n + dt*RHS, where RHS is the precomputed semi-discrete spatial right-hand side array.",
+    "params": {
+      "dt": {
+        "precise_description": "Temporal increment between time levels n and n+1 in the explicit forward-Euler update; SI units seconds. Must respect the explicit stability limit set by the spatial operator (parabolic dt\u003c=C*dx^2/alpha for diffusion, hyperbolic Courant c*dt/dx\u003c=1 for advection).",
+        "canonical_names": [
+          "time step dt",
+          "Delta t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total integration time",
+          "not a CFL number (dt is dimensional)",
+          "not the spatial step",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "positive time step bounded by explicit stability limit"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "dt=0 returns the unchanged state; dt above the CFL limit causes divergence"
+        },
+        "invalid_conditions": [
+          "dt \u003c 0 (unintended backward step in an unstable explicit scheme)"
+        ]
+      },
+      "rhs_func": {
+        "precise_description": "The already-evaluated semi-discrete right-hand side array RHS(u^n) = du/dt, obtained by applying discretized spatial operators (e.g. alpha*Laplacian(u) for diffusion or -flux-divergence for advection) to the current state. Despite its name it is a precomputed numeric array, not a callable. Units are field-units per second.",
+        "canonical_names": [
+          "semi-discrete RHS du/dt",
+          "time-derivative array",
+          "f(u,t)"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not a Python callable (it is the already-evaluated array)",
+          "not the field u itself (this is its time derivative)",
+          "not the spatial operator matrix (this is its action on u)",
+          "not dimensionless"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real array of field-units/second matching u_spatial shape"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "zero RHS gives a steady (unchanged) state"
+        },
+        "invalid_conditions": [
+          "shape mismatch with u_spatial",
+          "NaN or inf entries"
+        ]
+      },
+      "u_spatial": {
+        "precise_description": "Current spatial solution array u^n, the discretized physical field at every grid node at time level n (the state vector of the semi-discrete ODE system). Carries the units of the evolved field (temperature, concentration, velocity, wavefunction amplitude).",
+        "canonical_names": [
+          "state vector u^n",
+          "discrete field",
+          "solution array"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the time derivative (that is rhs_func)",
+          "not the next-level field u^{n+1}",
+          "not a single scalar (it is a grid array)",
+          "not a spectrum"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real field array; physical range depends on the modeled quantity"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "complex arrays allowed for Schrodinger-type fields"
+        },
+        "invalid_conditions": [
+          "NaN or inf entries",
+          "shape mismatch with rhs_func"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Forward Euler is conditionally stable; dt must lie within the explicit stability region set by the eigenvalues of the spatial operator (parabolic or hyperbolic CFL).",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "rhs_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does dt satisfy the explicit forward-Euler stability (CFL) limit for the given spatial operator? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "rhs_func has the units of u_spatial divided by time so that dt*rhs_func restores field units; shapes must match.",
+        "binding": "hard",
+        "variables_bound": [
+          "u_spatial",
+          "rhs_func",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is rhs_func in units of (u_spatial units)/time and the same shape as u_spatial? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dt=0 returns u_spatial unchanged.",
+      "Zero RHS leaves the state stationary.",
+      "dt beyond the CFL limit causes exponential growth (numerical blow-up).",
+      "Negative dt integrates backward (typically unstable for diffusion)."
+    ]
+  },
+  {
+    "function_name": "lax_wendroff_step",
+    "function_context": "Performs one explicit second-order Lax-Wendroff time step for the 1D linear advection equation du/dt + a du/dx = 0, updating interior nodes with centered advection plus C^2/2 numerical diffusion while holding boundary nodes fixed.",
+    "params": {
+      "a_velocity": {
+        "precise_description": "Constant advection (signal) speed a in the linear transport equation u_t + a u_x = 0; SI units m/s. Its sign sets the propagation direction (positive moves features toward increasing x) and it forms the Courant number C = a*dt/dx.",
+        "canonical_names": [
+          "advection speed a",
+          "signal velocity",
+          "transport speed"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a wave phase speed of a second-order wave equation (this is a first-order advection speed)",
+          "not a diffusion coefficient (units m/s not m^2/s)",
+          "not the Courant number (a is dimensional)",
+          "not a group velocity"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "any real signed speed; magnitude bounded so that |C|\u003c=1"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "a=0 gives a static field; sign reversal reverses transport direction"
+        },
+        "invalid_conditions": [
+          "NaN or inf speed"
+        ]
+      },
+      "dt": {
+        "precise_description": "Time step advancing the solution from level n to n+1; SI units seconds. Enters only through the Courant number C = a_velocity*dt/dx and must satisfy the CFL stability bound |C|\u003c=1.",
+        "canonical_names": [
+          "time step dt",
+          "Delta t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a period or total time",
+          "not the Courant number",
+          "not the grid spacing",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "positive step constrained by |a*dt/dx|\u003c=1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "C=1 gives exact transport (no dispersion); C\u003e1 is unstable"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt giving |C|\u003e1 (von Neumann unstable)"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform spatial grid spacing between adjacent samples u[j] and u[j+1]; SI units metres. Sets spatial resolution and appears in the denominator of the Courant number C = a_velocity*dt/dx.",
+        "canonical_names": [
+          "grid spacing dx",
+          "Delta x",
+          "cell width"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain length",
+          "not a wavelength",
+          "not the time step",
+          "not a position"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "positive mesh width resolving the shortest feature"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "refining dx tightens the allowed dt for stability"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0 (division by zero in C)"
+        ]
+      },
+      "u": {
+        "precise_description": "One-dimensional array holding the advected field u_j sampled at uniform grid nodes at time level n (concentration, density, temperature, or field amplitude). The two boundary entries are left fixed (frozen Dirichlet) while interior nodes 1..len(u)-2 are advanced.",
+        "canonical_names": [
+          "field array u^n",
+          "advected profile",
+          "solution vector"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the flux a*u",
+          "not the next-level field u^{n+1}",
+          "not the spatial derivative u_x",
+          "not a spectrum"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real field values"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arrays of length \u003c3 update no interior nodes"
+        },
+        "invalid_conditions": [
+          "NaN or inf entries",
+          "length \u003c 2"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear constant-speed advection u_t + a u_x = 0; the scheme assumes a single constant signal speed a.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_velocity"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the problem linear advection with a single constant speed (not a nonlinear conservation law)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "CFL stability requires |C| = |a_velocity*dt/dx| \u003c= 1; C=1 gives exact transport.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_velocity",
+          "dt",
+          "dx"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(a_velocity * dt / dx) \u003c= 1"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Boundary nodes are frozen (Dirichlet); the update applies only to interior nodes.",
+        "binding": "hard",
+        "variables_bound": [
+          "u"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the array endpoints as fixed boundary values? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "C=0 (a=0 or dt=0) leaves the field unchanged.",
+      "|C|=1 transports a feature exactly one cell with zero dispersion error.",
+      "|C|\u003e1 violates CFL and the solution grows without bound.",
+      "Steep fronts produce trailing dispersive oscillations (Gibbs-like wiggles) characteristic of Lax-Wendroff.",
+      "Arrays shorter than 3 produce no interior update."
+    ]
+  },
+  {
+    "function_name": "split_step_fourier_nlse",
+    "function_context": "Advances a complex field envelope by one propagation step dz under the cubic NLSE using symmetric Strang split-step Fourier: half Kerr nonlinear phase kick, full FFT-based dispersion step, then half nonlinear kick.",
+    "params": {
+      "beta2": {
+        "precise_description": "Group-velocity-dispersion (GVD) coefficient beta2 = d2 beta/d omega^2; SI units s^2/m. Sets the strength and sign of chromatic dispersion (anomalous beta2\u003c0 supports bright solitons, normal beta2\u003e0) and multiplies omega^2 in the frequency-domain propagator exp(i*beta2/2*omega^2*dz).",
+        "canonical_names": [
+          "GVD coefficient beta2",
+          "group-velocity dispersion",
+          "d2beta/domega2"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not third-order dispersion beta3 (units s^3/m)",
+          "not the propagation constant beta itself",
+          "not the dispersion length L_D",
+          "not the nonlinear parameter gamma"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "typical fiber GVD ~ -100 to +100 ps^2/km = ~-1e-25 to +1e-25 s^2/m; sign distinguishes anomalous/normal"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "beta2=0 disables dispersion (pure nonlinear propagation)"
+        },
+        "invalid_conditions": [
+          "NaN or inf"
+        ]
+      },
+      "dx": {
+        "precise_description": "Temporal grid spacing dt between adjacent samples of u along the time axis; SI units seconds. Passed to np.fft.fftfreq to build the angular-frequency grid omega = 2*pi*fftfreq(len(u), dx), fixing spectral resolution and the +/-pi/dx Nyquist bandwidth.",
+        "canonical_names": [
+          "temporal sample spacing dt",
+          "time grid step",
+          "sampling interval"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a spatial grid spacing despite the name dx (this is the time-axis step)",
+          "not the propagation step dz",
+          "not the pulse width T0",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1e-18,
+          "max": 1,
+          "note": "positive time sampling resolving the pulse spectrum without aliasing"
+        },
+        "edge_range": {
+          "min": 1e-21,
+          "max": 1,
+          "note": "too coarse dx aliases the spectrum; window len(u)*dx must contain the pulse"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "dx too large to resolve the pulse bandwidth (aliasing)"
+        ]
+      },
+      "dz": {
+        "precise_description": "Propagation step size along the longitudinal coordinate z; SI units metres. Both half nonlinear kicks use dz/2 and the dispersion step uses dz; global accuracy is O(dz^2). Must be small versus the nonlinear length L_NL=1/(gamma*P_peak) and dispersion length L_D=T0^2/|beta2|.",
+        "canonical_names": [
+          "propagation step dz",
+          "longitudinal step",
+          "Delta z"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the temporal step dx (this is the propagation direction)",
+          "not the total fiber length",
+          "not the soliton period z0",
+          "not a time"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100,
+          "note": "positive for forward propagation; chosen so per-step nonlinear phase \u003c\u003c ~0.05 rad"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 10000,
+          "note": "negative dz back-propagates; large dz incurs splitting error"
+        },
+        "invalid_conditions": [
+          "dz=0 (no advance)",
+          "NaN or inf"
+        ]
+      },
+      "gamma_nl": {
+        "precise_description": "Fiber nonlinear (Kerr) parameter gamma = n2*omega0/(c*A_eff); SI units (W*m)^-1. Quantifies self-phase-modulation phase per unit power per unit length, entering both half-step nonlinear rotations exp(i*gamma_nl*|u|^2*dz/2) and setting L_NL=1/(gamma*P_peak).",
+        "canonical_names": [
+          "nonlinear parameter gamma",
+          "Kerr coefficient",
+          "fiber nonlinearity gamma"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the Lorentz factor gamma",
+          "not the Kerr index n2 (units m^2/W)",
+          "not the GVD beta2",
+          "not the nonlinear length L_NL (its reciprocal scale)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "positive for self-focusing Kerr media; typical fibers ~1e-3 to ~1e2 (W*m)^-1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "gamma_nl=0 recovers pure linear dispersive propagation"
+        },
+        "invalid_conditions": [
+          "NaN or inf"
+        ]
+      },
+      "u": {
+        "precise_description": "Complex-valued array of the slowly-varying field envelope on a uniform time grid at the current propagation distance z; in optics normalization |u|^2 is power (W) so u is in sqrt(W). Its squared modulus drives the Kerr phase and its FFT feeds the dispersion step.",
+        "canonical_names": [
+          "field envelope u(z,t)",
+          "complex amplitude",
+          "slowly-varying envelope"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the real field (this is a complex envelope under SVEA)",
+          "not the intensity |u|^2 (this is the amplitude)",
+          "not the spectrum FFT(u)",
+          "not the next-step state (this is the input z level)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any complex array; |u|^2 must be non-negative power"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "must be periodic-compatible (window contains pulse) to avoid FFT wrap-around"
+        },
+        "invalid_conditions": [
+          "NaN or inf entries",
+          "real-only array misused as envelope"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Slowly-varying-envelope approximation, single mode/polarization, instantaneous Kerr nonlinearity, no loss, no higher-order dispersion (beta3), self-steepening, or Raman.",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "beta2",
+          "gamma_nl"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the problem satisfy the SVEA cubic-NLSE assumptions (single mode, instantaneous Kerr, no loss/Raman/higher-order dispersion)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "FFT-based dispersion imposes periodic temporal boundaries; the temporal window len(u)*dx must contain the pulse and sampling must satisfy Nyquist (no aliasing/wrap-around).",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the temporal window large enough and sampling fine enough to avoid spectral aliasing and FFT wrap-around? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Step dz small enough that per-step nonlinear phase stays below ~0.05 rad to control O(dz^2) splitting error.",
+        "binding": "soft",
+        "variables_bound": [
+          "dz",
+          "gamma_nl"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is dz small compared with the nonlinear and dispersion lengths so the per-step nonlinear phase is small? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "gamma_nl=0 reduces to a unitary linear dispersion step.",
+      "beta2=0 reduces to a pure pointwise nonlinear phase rotation.",
+      "dz=0 returns u unchanged.",
+      "Insufficient temporal window causes periodic wrap-around contamination; undersampling aliases the spectrum.",
+      "Both sub-steps are pure phase rotations, conserving |u|^2 (norm/energy) to splitting order."
+    ]
+  },
+  {
+    "function_name": "absorbing_boundary_mur",
+    "function_context": "Applies the first-order Mur absorbing (radiation) boundary condition for the 1D scalar wave equation, returning the updated boundary node value u_interior + r*(u_interior - u_boundary) with r=(c*dt-dx)/(c*dt+dx).",
+    "params": {
+      "c_wave": {
+        "precise_description": "Phase speed of the wave in the medium at the boundary; SI units m/s (e.g. 1/sqrt(mu*eps) for EM, sound speed for acoustics, sqrt(T/rho) for a string). Sets the outgoing characteristic slope and, with dt and dx, the Courant number C=c_wave*dt/dx and reflection factor r.",
+        "canonical_names": [
+          "wave phase speed c",
+          "characteristic speed",
+          "propagation velocity"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not an advection transport speed of a tracer (this is a second-order wave speed)",
+          "not the group velocity (this is the local phase speed)",
+          "not a diffusion coefficient",
+          "not the Courant number (c is dimensional)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 300000000,
+          "note": "positive real local wave speed up to the speed of light"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 300000000,
+          "note": "c=dx/dt (magic step C=1) gives exact absorption"
+        },
+        "invalid_conditions": [
+          "c_wave \u003c= 0 (non-physical or non-propagating)",
+          "c_wave \u003e c (for EM)"
+        ]
+      },
+      "dt": {
+        "precise_description": "Time-integration step of the explicit wave scheme; SI units seconds. With c_wave and dx it fixes the Courant number and reflection factor r; reaching c_wave*dt=dx (C=1) makes the Mur condition exactly absorbing, and the interior scheme requires C\u003c=1.",
+        "canonical_names": [
+          "time step dt",
+          "Delta t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a period or total time",
+          "not the Courant number",
+          "not the grid spacing",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "positive step satisfying CFL C=c*dt/dx\u003c=1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "c*dt=dx gives r=0 (perfect absorption); c*dt\u003cdx gives negative r and residual reflection"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0"
+        ]
+      },
+      "dx": {
+        "precise_description": "Spatial grid spacing between adjacent nodes matching the interior solver mesh; SI units metres. Enters r=(c_wave*dt-dx)/(c_wave*dt+dx) and the Courant number; must resolve the shortest wavelength (several points per wavelength).",
+        "canonical_names": [
+          "grid spacing dx",
+          "cell size",
+          "Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain length",
+          "not a wavelength",
+          "not the time step",
+          "not a position"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "positive mesh width resolving the wavefield"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "dx=c*dt gives the magic step with r=0"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0 (division by zero in r when c*dt=0 too)"
+        ]
+      },
+      "u_boundary": {
+        "precise_description": "Field value at the boundary grid node (node 0) at the current time level, u_0^n, in the units of the propagating field (electric field V/m, acoustic pressure Pa, displacement). It is the old boundary sample being updated and whose reflection is suppressed.",
+        "canonical_names": [
+          "boundary field u_0^n",
+          "edge node value"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the interior node u_1 (this is the edge node)",
+          "not the updated value u_0^{n+1} (this is the old level n)",
+          "not a flux or derivative",
+          "not dimensionless"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real field amplitude"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "complex amplitudes allowed for phasor fields"
+        },
+        "invalid_conditions": [
+          "NaN or inf"
+        ]
+      },
+      "u_interior": {
+        "precise_description": "Field value at the first interior node (node 1, one cell inward) carrying the outgoing characteristic into the boundary update; same units as u_boundary, playing the role of u_1 in the Mur stencil. The boundary relaxes toward this value at the magic step.",
+        "canonical_names": [
+          "interior field u_1",
+          "upstream characteristic sample"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the boundary node u_0 (this is one cell inward)",
+          "not the next-level boundary value (this is the upstream sample)",
+          "not a spatial derivative",
+          "not dimensionless"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real field amplitude"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "complex amplitudes allowed"
+        },
+        "invalid_conditions": [
+          "NaN or inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "First-order Mur is exact only for waves at normal incidence; oblique incidence and dispersive/multi-frequency fields leave residual reflection.",
+        "binding": "soft",
+        "variables_bound": [
+          "c_wave",
+          "dt",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the outgoing waves at (near-)normal incidence and non-dispersive so first-order Mur is accurate? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The interior explicit wave scheme requires CFL stability C = c_wave*dt/dx \u003c= 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "c_wave",
+          "dt",
+          "dx"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "c_wave * dt / dx \u003c= 1"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Perfect absorption (r=0) holds only at the magic time step c_wave*dt = dx (Courant number C=1).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "c_wave",
+          "dt",
+          "dx"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(c_wave * dt - dx) \u003c 1e-12"
+      }
+    ],
+    "edge_case_behavior": [
+      "At c_wave*dt = dx (C=1) r=0 and output equals u_interior (exact absorption).",
+      "For C\u003c1, r is negative producing residual reflection growing as C departs from 1.",
+      "c_wave*dt + dx -\u003e 0 (both zero) causes division by zero in r.",
+      "Oblique-incidence or dispersive waves leave reflection regardless of r."
+    ]
+  }
+]

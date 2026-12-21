@@ -1,0 +1,1365 @@
+[
+  {
+    "function_name": "vasicek_short_rate_process",
+    "function_context": "Simulates discrete-time paths of the instantaneous short rate under the Vasicek (1977) model, dr(t) = a(b - r(t))dt + σdW(t), using an Euler-Maruyama discretization of the Ornstein-Uhlenbeck process, as described in the Encyclopedia of Financial Models equation (6).",
+    "params": {
+      "T": {
+        "precise_description": "The total simulation horizon measured in years over which the short rate paths are generated. This defines the endpoint of the time grid [0, T] and determines the size of each discrete time step dt = T / n_steps used in the Euler-Maruyama scheme.",
+        "canonical_names": [
+          "time horizon",
+          "simulation horizon",
+          "terminal time"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the maturity of a zero-coupon bond",
+          "not the expiry of an option",
+          "not a day count fraction for a single accrual period",
+          "not the time to next payment date"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Typical simulation horizons from days to decades"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 200,
+          "note": "Very short or very long horizons for stress testing"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0",
+          "T is not a finite number"
+        ]
+      },
+      "a": {
+        "precise_description": "The speed of mean reversion in the Vasicek model, corresponding to β in the Encyclopedia of Financial Models equation (6): dr(t) = (α − βr(t))dt + σdW(t). A higher value causes the short rate to revert more quickly toward the long-run mean b. In the implementation, the drift is a*(b - r_t)*dt, so a plays the role of β in the textbook formulation.",
+        "canonical_names": [
+          "mean reversion speed",
+          "mean reversion rate",
+          "kappa",
+          "β (Vasicek)"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean level of the short rate (that is b)",
+          "not the drift coefficient α in the Vasicek SDE (which equals a*b here)",
+          "not the volatility parameter σ",
+          "not a discount rate"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "Typical calibrated values for mean reversion speed"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "a=0 reduces to Merton/Ho-Lee model with constant drift; very large a implies near-instantaneous reversion"
+        },
+        "invalid_conditions": [
+          "a \u003c 0 (negative mean reversion is economically nonsensical in standard Vasicek)"
+        ]
+      },
+      "b": {
+        "precise_description": "The long-run mean level (equilibrium level) of the short rate in the Vasicek model. Corresponds to α/β in the Encyclopedia of Financial Models equation (7), where E_t[r(s)] → α/β as s → ∞. The short rate mean-reverts toward this level over time.",
+        "canonical_names": [
+          "long-run mean",
+          "equilibrium rate",
+          "θ (theta)",
+          "α/β"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the initial short rate r0",
+          "not the speed of mean reversion a",
+          "not a forward rate",
+          "not a yield to maturity"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Typical equilibrium short rate levels in developed markets"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Negative values possible in low/negative rate environments; high values in emerging markets"
+        },
+        "invalid_conditions": [
+          "b is not a finite number"
+        ]
+      },
+      "n_paths": {
+        "precise_description": "The number of independent Monte Carlo simulation paths to generate. Each path represents one possible realization of the short rate process over the time horizon [0, T]. Determines the first dimension of the output array (n_paths × n_steps+1).",
+        "canonical_names": [
+          "number of simulation paths",
+          "number of scenarios",
+          "Monte Carlo paths"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time steps n_steps",
+          "not the number of payment dates",
+          "not the number of bonds"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Typical Monte Carlo simulation counts"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Single path for debugging; very large for convergence"
+        },
+        "invalid_conditions": [
+          "n_paths \u003c= 0",
+          "n_paths is not an integer"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "The number of discrete time steps in the Euler-Maruyama discretization of the Vasicek SDE over the horizon [0, T]. The time increment is dt = T / n_steps. Default of 252 corresponds to daily steps for a one-year horizon assuming trading days.",
+        "canonical_names": [
+          "number of time steps",
+          "discretization steps",
+          "time grid points"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of simulation paths n_paths",
+          "not the number of payment periods in a swap",
+          "not the number of bonds in a portfolio"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "From coarse to very fine time discretization"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Single step gives one-period model; very fine for accuracy"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c= 0",
+          "n_steps is not an integer"
+        ]
+      },
+      "r0": {
+        "precise_description": "The initial value of the instantaneous short rate at time t=0, used to initialize all simulation paths (rates[:, 0] = r0). This is the current prevailing risk-free instantaneous rate from which the Vasicek process evolves. Corresponds to r(0) in the textbook formulation.",
+        "canonical_names": [
+          "initial short rate",
+          "current short rate",
+          "r(0)",
+          "spot short rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean b (the equilibrium level)",
+          "not a yield to maturity on a specific bond",
+          "not a forward rate",
+          "not a par swap rate"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Typical short rates in developed economies"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Negative rates observed in EUR/JPY; high rates in emerging markets or historical periods"
+        },
+        "invalid_conditions": [
+          "r0 is not a finite number"
+        ]
+      },
+      "seed": {
+        "precise_description": "Optional integer seed for NumPy's random number generator to ensure reproducibility of the simulated Brownian motion increments dW. When set to None, the simulation is non-deterministic.",
+        "canonical_names": [
+          "random seed",
+          "RNG seed"
+        ],
+        "source_type": "assumed",
+        "economic_type": "other",
+        "is_not": [
+          "not a model parameter",
+          "not a financial quantity",
+          "not related to the short rate dynamics"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2147483647,
+          "note": "Standard integer range for NumPy seeds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2147483647,
+          "note": "Any non-negative integer or None"
+        },
+        "invalid_conditions": [
+          "seed is not None and not a non-negative integer"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The instantaneous volatility (diffusion coefficient) of the short rate in the Vasicek model, corresponding to σ in dr(t) = a(b - r(t))dt + σdW(t). Since the Vasicek model has additive (not multiplicative) noise, σ represents the absolute volatility of short rate changes, not a proportional volatility. As noted in the Encyclopedia of Financial Models, the short rate is normally distributed under this model.",
+        "canonical_names": [
+          "short rate volatility",
+          "σ (Vasicek)",
+          "absolute volatility",
+          "diffusion coefficient"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not a lognormal/Black volatility of a forward rate",
+          "not the volatility of a bond price",
+          "not a percentage volatility (it is absolute)",
+          "not the CIR square-root volatility parameter"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.1,
+          "note": "Typical calibrated absolute short rate volatilities"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "sigma=0 gives deterministic mean-reverting path; very high values increase probability of negative rates"
+        },
+        "invalid_conditions": [
+          "sigma \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Euler-Maruyama discretization r(t+dt) = r(t) + a*(b - r(t))*dt + sigma*sqrt(dt)*Z, where Z ~ N(0,1), is a first-order approximation that converges to the true Vasicek SDE solution as dt → 0.",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "n_steps",
+          "a",
+          "b",
+          "sigma"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The Vasicek model allows negative interest rates with positive probability Q(r(t)\u003c0) \u003e 0 for all t \u003e 0 when sigma \u003e 0, as discussed in the Encyclopedia of Financial Models. Rabinovitch (1989) showed that for reasonable parameters, the expected first-passage time through zero exceeds nine months.",
+        "binding": "soft",
+        "variables_bound": [
+          "r0",
+          "a",
+          "b",
+          "sigma"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The conditional distribution of r(s) given r(t) is Gaussian with mean E_t[r(s)] = b + (r(t) - b)*exp(-a*(s-t)) and variance σ²/(2a)*(1 - exp(-2a*(s-t))), per the Encyclopedia of Financial Models equation (7).",
+        "binding": "hard",
+        "variables_bound": [
+          "a",
+          "b",
+          "sigma",
+          "r0"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The Feller condition is not applicable to the Vasicek model (it applies to CIR). However, for the discretization to be stable, dt = T/n_steps should be small relative to 1/a to avoid numerical instability in the mean-reversion term.",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "n_steps",
+          "a"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When a = 0, the model reduces to the Merton (1973) model dr = sigma*dW with linear drift b*dt omitted (actually drift becomes a*b*dt = 0), producing a pure random walk with drift 0.",
+      "When sigma = 0, all paths are deterministic and follow the ODE dr/dt = a*(b - r), converging exponentially to b.",
+      "When r0 = b, the expected path remains at b for all t, but individual paths still fluctuate around b.",
+      "When n_steps = 1, the entire horizon is covered in a single Euler step, which may be highly inaccurate for large T or large a.",
+      "Very large a with moderate sigma can cause oscillatory behavior in the Euler scheme if dt is not sufficiently small."
+    ]
+  },
+  {
+    "function_name": "swap_annuity",
+    "function_context": "Computes the present value of a unit annuity stream on the fixed leg of an interest rate swap, defined as A = Σ αᵢ × DF(tᵢ), where αᵢ are accrual period year fractions and DF(tᵢ) are discount factors at each fixed-leg payment date, as referenced in the Encyclopedia of Financial Models in the context of swaption pricing where the annuity A_T(t) appears in the payoff formula.",
+    "params": {
+      "discount_factors": {
+        "precise_description": "An array of discount factors DF(tᵢ) evaluated at each fixed-leg payment date tᵢ, where DF(tᵢ) = P(0, tᵢ) represents the present value today of receiving one unit of currency at time tᵢ. These are typically derived from the swap/OIS curve and satisfy 0 \u003c DF(tᵢ) ≤ 1 for positive rates, with DF(t₁) \u003e DF(t₂) \u003e ... \u003e DF(tₙ) for a normal (upward-sloping) yield curve.",
+        "canonical_names": [
+          "discount factors",
+          "zero-coupon bond prices",
+          "P(0,T)",
+          "DF(T)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not zero-coupon yields (which are rates, not prices)",
+          "not forward rates",
+          "not year fractions (those are alpha_i)",
+          "not coupon rates"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "Discount factors for positive rates are in (0, 1]"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1.5,
+          "note": "Values \u003e 1 possible with deeply negative rates"
+        },
+        "invalid_conditions": [
+          "Any discount factor is zero or negative (would imply infinite or undefined rates)",
+          "Array length does not match year_fractions array length"
+        ]
+      },
+      "year_fractions": {
+        "precise_description": "An array of accrual period lengths αᵢ (day count fractions) for each fixed-leg payment period of the swap. Each αᵢ represents the fraction of a year for the i-th accrual period, computed according to the applicable day count convention (e.g., 30/360, ACT/360, ACT/365). For a standard semi-annual swap, each αᵢ ≈ 0.5.",
+        "canonical_names": [
+          "year fractions",
+          "accrual periods",
+          "day count fractions",
+          "αᵢ",
+          "delta_i"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "array",
+        "is_not": [
+          "not discount factors (those are DF values)",
+          "not coupon rates",
+          "not payment dates themselves (those are calendar dates)",
+          "not the tenor of the swap"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Typical accrual periods from ~1 week to ~2 years"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very short stubs or very long accrual periods"
+        },
+        "invalid_conditions": [
+          "Any year fraction is zero or negative",
+          "Array length does not match discount_factors array length"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The swap annuity A = Σ αᵢ × DF(tᵢ) is always positive when all discount factors and year fractions are positive, which is guaranteed under positive interest rate environments.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "year_fractions"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The year fractions must be computed using the same day count convention as the fixed leg of the swap (e.g., 30/360 for USD swaps, ACT/365 for GBP swaps). Mismatch in day count convention will produce incorrect annuity values.",
+        "binding": "hard",
+        "variables_bound": [
+          "year_fractions"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The discount_factors and year_fractions arrays must have the same length, with each element i corresponding to the same fixed-leg payment date tᵢ.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "year_fractions"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This annuity factor is used in swaption pricing where the swaption payoff is A_T(t) × max(c_T(t) - K, 0) for a payer swaption, as described in the Encyclopedia of Financial Models. It also determines the par swap rate as ρ = (1 - P(τ,Tₘ)) / A.",
+        "binding": "soft",
+        "variables_bound": [
+          "discount_factors",
+          "year_fractions"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all discount factors equal 1.0 (zero interest rates), the annuity equals the sum of year fractions, i.e., the total accrual time.",
+      "If a single payment period exists (one element), the annuity reduces to α₁ × DF(t₁).",
+      "As discount factors approach zero (very high rates or very long maturities), the annuity approaches zero.",
+      "Empty arrays would produce an annuity of 0, which is degenerate."
+    ]
+  },
+  {
+    "function_name": "simple_forward_rate",
+    "function_context": "Computes the simply-compounded forward rate F for a single accrual period from a discount factor DF(T), inverting the money-market compounding relationship 1 + F×τ = 1/DF(T), consistent with the LIBOR market model convention where F̂(t,T,T+τ) = (B(t,T) - B(t,T+τ)) / (τ × B(t,T+τ)) as described in the Encyclopedia of Financial Models.",
+    "params": {
+      "discount_factor_T": {
+        "precise_description": "The discount factor DF(T) for the accrual period, representing the present value of one unit of currency to be received at the end of the period. In the context of a forward rate agreement, this would be the ratio P(t,T+τ)/P(t,T) or simply the discount factor from the start to the end of the forward period. The formula F = (1/DF - 1)/τ inverts the simple compounding relationship.",
+        "canonical_names": [
+          "discount factor",
+          "zero-coupon bond price",
+          "P(t,T)",
+          "DF(T)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not a continuously compounded discount factor (which would use exp(-rT))",
+          "not a forward rate itself",
+          "not a yield to maturity",
+          "not a coupon rate"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Standard range for positive interest rate environments"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1.5,
+          "note": "Values \u003e 1 imply negative forward rates; very small values imply very high rates"
+        },
+        "invalid_conditions": [
+          "discount_factor_T \u003c= 0 (division by zero or negative price)",
+          "discount_factor_T is not finite"
+        ]
+      },
+      "tau": {
+        "precise_description": "The year fraction (day count fraction) for the accrual period over which the simple forward rate applies. This is the tenor τ in the simple compounding formula 1 + F×τ = 1/DF(T). For standard LIBOR rates, τ is typically 0.25 (3-month) or 0.5 (6-month), computed under the applicable day count convention (usually ACT/360 for USD LIBOR).",
+        "canonical_names": [
+          "year fraction",
+          "accrual period",
+          "tenor",
+          "τ",
+          "day count fraction"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "time",
+        "is_not": [
+          "not the time to maturity of a bond",
+          "not the time to expiry of an option",
+          "not the total swap tenor",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Typical money market tenors from 1 week to 2 years"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very short overnight periods or longer accrual periods"
+        },
+        "invalid_conditions": [
+          "tau \u003c= 0 (division by zero or negative time)",
+          "tau is not finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Simple (linear) compounding is the standard convention for money market instruments with maturities under one year, as opposed to continuous or discrete compounding used for longer-term instruments.",
+        "binding": "soft",
+        "variables_bound": [
+          "tau"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The forward rate F = (1/DF - 1)/τ can be negative if DF \u003e 1, which occurs when the applicable interest rate is negative. This is mathematically valid but economically unusual.",
+        "binding": "soft",
+        "variables_bound": [
+          "discount_factor_T",
+          "tau"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "If discount_factor_T represents a forward discount factor P(t,T+τ)/P(t,T), then the resulting F is the forward LIBOR rate F̂(t,T,T+τ) as defined in the LIBOR market model.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "discount_factor_T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When discount_factor_T = 1.0, the forward rate is exactly 0 (zero interest rate).",
+      "As discount_factor_T → 0⁺, the forward rate → +∞ (extremely high rates).",
+      "When discount_factor_T \u003e 1.0, the forward rate is negative.",
+      "As tau → 0⁺, the forward rate diverges unless discount_factor_T → 1 simultaneously, reflecting the transition to instantaneous rates."
+    ]
+  },
+  {
+    "function_name": "simple_compounding",
+    "function_context": "Computes the future value of a present value under simple (linear) interest compounding, FV = PV × (1 + r × t), which is the standard money market convention for instruments with maturities typically less than one year where interest accrues linearly without reinvestment.",
+    "params": {
+      "pv": {
+        "precise_description": "The present value or initial principal amount to which simple interest is applied. This is the amount invested or lent at time 0, from which the future value is computed by adding accrued simple interest. In money market contexts, this is the face value or notional of the instrument.",
+        "canonical_names": [
+          "present value",
+          "principal",
+          "initial investment",
+          "PV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the future value (which is the output)",
+          "not a discount factor",
+          "not an interest rate",
+          "not a coupon payment"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Any non-negative monetary amount"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Negative PV could represent a liability or short position"
+        },
+        "invalid_conditions": [
+          "pv is not a finite number"
+        ]
+      },
+      "r": {
+        "precise_description": "The annualized simple interest rate applied to the present value. Under simple compounding, interest accrues as PV × r × t with no compounding of intermediate interest. This is the quoted rate for money market instruments such as Treasury bills, commercial paper, and LIBOR deposits, typically expressed on an ACT/360 or ACT/365 basis.",
+        "canonical_names": [
+          "simple interest rate",
+          "money market rate",
+          "annualized rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a continuously compounded rate (which would use exp(r×t))",
+          "not a discretely compounded rate (which would use (1+r)^t)",
+          "not a discount rate applied to future value",
+          "not a yield to maturity on a coupon bond"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.5,
+          "note": "Typical money market rates"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Negative rates in low-rate environments; very high rates in distressed markets"
+        },
+        "invalid_conditions": [
+          "r is not a finite number",
+          "1 + r*t = 0 would make the future value zero, though this is not invalid per se"
+        ]
+      },
+      "t": {
+        "precise_description": "The time period in years (or fraction thereof) over which simple interest accrues. For money market instruments, this is typically less than 1 year and is computed using the applicable day count convention (e.g., actual days / 360 for ACT/360). The interest earned is PV × r × t.",
+        "canonical_names": [
+          "time period",
+          "investment horizon",
+          "accrual period",
+          "term"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a calendar date",
+          "not the number of compounding periods",
+          "not a year fraction for a swap leg (though similar in concept)",
+          "not the maturity of a bond in the general sense"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Simple interest typically used for periods up to 1-2 years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "Simple interest can technically be applied to any period, though convention favors short terms"
+        },
+        "invalid_conditions": [
+          "t \u003c 0 (negative time is not meaningful for accrual)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Simple compounding is the standard convention for money market instruments (T-bills, commercial paper, LIBOR deposits) with maturities under one year. For longer maturities, discrete or continuous compounding is typically used.",
+        "binding": "soft",
+        "variables_bound": [
+          "t"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The formula FV = PV × (1 + r × t) is linear in both r and t, unlike compound interest formulas. This means interest does not earn interest on itself.",
+        "binding": "hard",
+        "variables_bound": [
+          "pv",
+          "r",
+          "t"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "For the future value to be positive when PV \u003e 0, we need 1 + r × t \u003e 0, i.e., r \u003e -1/t. Violation would imply the investment loses more than 100% of its value.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "t"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When t = 0, FV = PV (no interest accrues).",
+      "When r = 0, FV = PV (zero interest rate).",
+      "When pv = 0, FV = 0 regardless of r and t.",
+      "When r × t = -1, FV = 0 (total loss of principal).",
+      "When r \u003c 0 and t \u003e 0, FV \u003c PV (negative interest reduces value)."
+    ]
+  },
+  {
+    "function_name": "black_caplet_price",
+    "function_context": "Prices a single LIBOR caplet using Black's (1976) model for interest rate options, computing Caplet = DF × τ × [F×N(d₁) - K×N(d₂)], consistent with the LIBOR market model caplet pricing formula in the Encyclopedia of Financial Models where C(0,T) = B(0,T)L[F̂N(d₁) - KN(d₂)] with L=1 and the τ factor accounting for payment-in-arrears.",
+    "params": {
+      "discount_factor": {
+        "precise_description": "The discount factor from the caplet's payment date (which is at the end of the accrual period, i.e., T + τ) back to the valuation date. In the Encyclopedia of Financial Models notation, this corresponds to B(0, T+τ) when the caplet pays at T+τ, or B(0, T) if the payment is at the option expiry. The implementation uses this as the single discount factor multiplying the entire payoff.",
+        "canonical_names": [
+          "discount factor",
+          "zero-coupon bond price",
+          "B(0,T)",
+          "DF"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward rate",
+          "not the strike rate",
+          "not the year fraction τ",
+          "not a volatility parameter"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Standard discount factors for positive rates"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1.5,
+          "note": "Very small for long-dated or high-rate environments; \u003e1 for negative rates"
+        },
+        "invalid_conditions": [
+          "discount_factor \u003c= 0"
+        ]
+      },
+      "forward_rate": {
+        "precise_description": "The current simply-compounded forward LIBOR rate F̂(0, T, T+τ) for the accrual period [T, T+τ], which is the underlying rate of the caplet. In the LIBOR market model, this forward rate is a martingale under the T+τ-forward measure. It corresponds to F̂(0,T,T+τ) = (B(0,T) - B(0,T+τ)) / (τ × B(0,T+τ)).",
+        "canonical_names": [
+          "forward LIBOR rate",
+          "forward rate",
+          "F̂(0,T,T+τ)",
+          "simply-compounded forward rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the strike rate K",
+          "not a continuously compounded forward rate",
+          "not the short rate r(t)",
+          "not the swap rate"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.3,
+          "note": "Typical LIBOR forward rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 1,
+          "note": "Negative forwards in low-rate environments; very high in emerging markets"
+        },
+        "invalid_conditions": [
+          "forward_rate \u003c= 0 when using lognormal Black model (log of non-positive number is undefined)"
+        ]
+      },
+      "strike_rate": {
+        "precise_description": "The cap strike rate K, which is the threshold rate above which the caplet pays off. The caplet payoff at expiry is τ × max(F̂(T,T,T+τ) - K, 0), representing insurance against the forward rate exceeding K. This is the contractually specified rate in the cap agreement.",
+        "canonical_names": [
+          "strike rate",
+          "cap rate",
+          "K",
+          "exercise rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the forward rate F (which is the current market rate)",
+          "not the swap rate",
+          "not a discount rate",
+          "not the floor strike rate (though mathematically similar)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.3,
+          "note": "Typical cap strike rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 1,
+          "note": "Negative strikes possible in negative rate environments"
+        },
+        "invalid_conditions": [
+          "strike_rate \u003c= 0 in standard lognormal Black model (log of non-positive is undefined)"
+        ]
+      },
+      "tenor": {
+        "precise_description": "The accrual period length τ in years for the caplet, representing the time between the rate reset date and the payment date. For standard LIBOR caps, this is typically 0.25 (quarterly, 3-month LIBOR) or 0.5 (semi-annual, 6-month LIBOR). This factor scales the payoff: τ × max(F - K, 0).",
+        "canonical_names": [
+          "tenor",
+          "accrual period",
+          "τ",
+          "day count fraction",
+          "caplet tenor"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the time to expiry of the caplet (that is time_to_expiry)",
+          "not the total life of the cap",
+          "not the discount factor",
+          "not the year fraction used for discounting"
+        ],
+        "valid_range": {
+          "min": 0.08,
+          "max": 1,
+          "note": "Typical LIBOR tenors: 0.25 (3M), 0.5 (6M), 1.0 (12M)"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Very short or long accrual periods"
+        },
+        "invalid_conditions": [
+          "tenor \u003c= 0"
+        ]
+      },
+      "time_to_expiry": {
+        "precise_description": "The time in years from the valuation date to the caplet's expiry (rate fixing) date T. This is the time over which the forward rate volatility accumulates in Black's formula, appearing as the integration limit in the variance term ∫₀ᵀ γ²(u,T,T+τ)du, which under flat volatility simplifies to σ²T.",
+        "canonical_names": [
+          "time to expiry",
+          "option maturity",
+          "T",
+          "time to fixing"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the tenor/accrual period τ (which is the length of the underlying rate period)",
+          "not the time to payment (which is T + τ)",
+          "not the total cap maturity",
+          "not the time to maturity of the underlying bond"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "Caplet expiries from weeks to decades"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 50,
+          "note": "Very near-term or very long-dated caplets"
+        },
+        "invalid_conditions": [
+          "time_to_expiry \u003c= 0 (option has already expired)"
+        ]
+      },
+      "volatility": {
+        "precise_description": "The Black (lognormal) implied volatility of the forward LIBOR rate, expressed as an annualized standard deviation of the log-forward rate. Under the LIBOR market model with deterministic volatilities, this corresponds to the flat volatility γ such that ∫₀ᵀ γ²du = σ²T. This is the market-quoted cap volatility (either flat or spot) used in Black's formula.",
+        "canonical_names": [
+          "Black volatility",
+          "lognormal volatility",
+          "implied volatility",
+          "cap volatility",
+          "σ_Black"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "volatility",
+        "is_not": [
+          "not a normal (Bachelier) volatility",
+          "not the short rate volatility in Vasicek/CIR models",
+          "not a basis point volatility",
+          "not the volatility of bond prices"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Typical Black cap volatilities from 1% to 200%"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very low vol near expiry; very high vol in stressed markets"
+        },
+        "invalid_conditions": [
+          "volatility \u003c= 0 (Black model requires positive volatility)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Black's formula assumes the forward rate is lognormally distributed under the appropriate forward measure, which requires forward_rate \u003e 0 and strike_rate \u003e 0 for the logarithm to be defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rate",
+          "strike_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The caplet price formula Caplet = DF × τ × [F×N(d₁) - K×N(d₂)] assumes the notional principal L = 1. For a different notional, multiply the result by L.",
+        "binding": "soft",
+        "variables_bound": [
+          "discount_factor",
+          "forward_rate",
+          "strike_rate",
+          "tenor"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "A cap is a portfolio of caplets. The total cap price is the sum of individual caplet prices across all reset dates, as stated in the Encyclopedia of Financial Models.",
+        "binding": "soft",
+        "variables_bound": [
+          "time_to_expiry",
+          "tenor"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The lognormal Black model cannot handle negative forward rates. In negative rate environments, the Bachelier (normal) model should be used instead.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "forward_rate",
+          "strike_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Put-call parity for caplets/floorlets: Caplet - Floorlet = DF × τ × (F - K), which follows from N(d₁) - N(-d₁) = 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factor",
+          "forward_rate",
+          "strike_rate",
+          "tenor"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When forward_rate = strike_rate (at-the-money), d₁ = 0.5×σ×√T and d₂ = -0.5×σ×√T.",
+      "As volatility → 0, the caplet price converges to DF × τ × max(F - K, 0), the intrinsic value.",
+      "As time_to_expiry → 0, the caplet price converges to DF × τ × max(F - K, 0).",
+      "When forward_rate \u003e\u003e strike_rate (deep in-the-money), N(d₁) → 1 and N(d₂) → 1, so price → DF × τ × (F - K).",
+      "When forward_rate \u003c\u003c strike_rate (deep out-of-the-money), both N(d₁) and N(d₂) → 0, so price → 0.",
+      "If forward_rate or strike_rate is zero or negative, np.log produces -inf or NaN, causing the formula to fail."
+    ]
+  },
+  {
+    "function_name": "affine_term_structure_bond_price",
+    "function_context": "Computes the zero-coupon bond price under a general affine term structure model (ATSM) using the exponential-affine form P(t,T) = exp(A(t,T) + B(t,T)ᵀXₜ), where A and B are deterministic functions solving Riccati ODEs and Xₜ is the vector of state variables, as described in the CIR and Hull-White model frameworks in the Encyclopedia of Financial Models equations (16)-(18).",
+    "params": {
+      "a_coeff": {
+        "precise_description": "The scalar coefficient A(t,T) from the affine term structure model solution, which captures the deterministic component of the log bond price that does not depend on the current state variables. In the Hull-White model, this corresponds to ln A(T₀,T) from equation (18) of the Encyclopedia of Financial Models. In the CIR model, A is derived from the Riccati ODE solution. This coefficient encodes information about the yield curve shape, volatility, and mean reversion.",
+        "canonical_names": [
+          "A coefficient",
+          "A(t,T)",
+          "affine intercept",
+          "log-affine constant"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "other",
+        "is_not": [
+          "not the B coefficient (factor loading)",
+          "not a discount factor itself",
+          "not a yield or rate",
+          "not the state variable"
+        ],
+        "valid_range": {
+          "min": -10,
+          "max": 1,
+          "note": "Typically negative for positive rates since ln P(t,T) \u003c 0"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 5,
+          "note": "Very negative for long maturities or high rates"
+        },
+        "invalid_conditions": [
+          "a_coeff is not a finite number"
+        ]
+      },
+      "b_coeff": {
+        "precise_description": "The vector B(t,T) of factor loadings from the affine term structure model, representing the sensitivity of the log bond price to each state variable. In a single-factor model like Vasicek or CIR, this is a scalar B(t,T) = (1 - e^{-a(T-t)})/a (Hull-White) or the solution to the Riccati equation (10)-(11) in the Encyclopedia of Financial Models. The dot product B'X gives the state-dependent component of the log bond price.",
+        "canonical_names": [
+          "B coefficient",
+          "B(t,T)",
+          "factor loadings",
+          "affine slope vector"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the A coefficient (intercept)",
+          "not the state variables themselves",
+          "not the mean reversion speed",
+          "not bond duration (though related in single-factor models)"
+        ],
+        "valid_range": {
+          "min": -20,
+          "max": 0,
+          "note": "Typically negative in standard models so that higher rates reduce bond prices"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 10,
+          "note": "Very large magnitudes for long maturities or low mean reversion"
+        },
+        "invalid_conditions": [
+          "b_coeff contains non-finite values",
+          "b_coeff dimension does not match state_vector dimension"
+        ]
+      },
+      "state_vector": {
+        "precise_description": "The vector Xₜ of current state variables (risk factors) driving the term structure. In a single-factor Vasicek or CIR model, this is simply the current short rate r(t), corresponding to r(T₀) in equation (16) of the Encyclopedia of Financial Models. In multi-factor affine models, Xₜ may include the short rate level, stochastic mean, stochastic volatility, or other latent factors.",
+        "canonical_names": [
+          "state vector",
+          "Xₜ",
+          "risk factors",
+          "factor values",
+          "short rate (single-factor)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the B coefficient vector (those are loadings)",
+          "not the A coefficient",
+          "not bond prices",
+          "not yield curve points directly"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "For short rate factors, typical interest rate ranges"
+        },
+        "edge_range": {
+          "min": -0.2,
+          "max": 1,
+          "note": "Extreme rate environments or latent factors with different scales"
+        },
+        "invalid_conditions": [
+          "state_vector contains non-finite values",
+          "state_vector dimension does not match b_coeff dimension"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The bond price P(t,T) = exp(A + B'X) must satisfy 0 \u003c P(t,T) ≤ 1 for default-free zero-coupon bonds under positive rates. The exponential form guarantees P \u003e 0 always, but P ≤ 1 requires A + B'X ≤ 0.",
+        "binding": "soft",
+        "variables_bound": [
+          "a_coeff",
+          "b_coeff",
+          "state_vector"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "In affine term structure models, A(t,T) and B(t,T) satisfy a system of Riccati ordinary differential equations derived from the no-arbitrage condition. The specific form depends on the model (Vasicek, CIR, multi-factor).",
+        "binding": "hard",
+        "variables_bound": [
+          "a_coeff",
+          "b_coeff"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The dimensions of b_coeff and state_vector must match. For a K-factor model, both must be K-dimensional vectors.",
+        "binding": "hard",
+        "variables_bound": [
+          "b_coeff",
+          "state_vector"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The A and B coefficients must be pre-computed from the model parameters (mean reversion, volatility, etc.) and the time-to-maturity T-t before calling this function. This function only evaluates the exponential-affine formula.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_coeff",
+          "b_coeff"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = t (zero time to maturity), A(t,t) = 0 and B(t,t) = 0, so P(t,t) = exp(0) = 1, consistent with p(t,t) = 1.",
+      "When state_vector = 0 (all factors at zero), P = exp(A), determined solely by the A coefficient.",
+      "If A + B'X is a large positive number, P \u003e 1, which implies negative yields — possible but unusual.",
+      "If A + B'X is very negative, P approaches 0, corresponding to very high yields or very long maturities.",
+      "For a single-factor model with b_coeff as a scalar and state_vector as a scalar, np.dot reduces to simple multiplication."
+    ]
+  },
+  {
+    "function_name": "cir_zero_coupon_bond_price",
+    "function_context": "Computes the zero-coupon bond price under the Cox-Ingersoll-Ross (1985) model using the closed-form solution P(t,T) = A(t,T)×exp(-B(t,T)×r), where A and B are derived from the Riccati ODE solution with γ = √(κ² + 2σ²), consistent with the CIR model in the Encyclopedia of Financial Models equations (9)-(11).",
+    "params": {
+      "T": {
+        "precise_description": "The time to maturity of the zero-coupon bond in years, representing the period from the current time t to the bond's maturity date. This is T-t in the general notation, but here t is implicitly 0. It determines the duration over which the short rate dynamics affect the bond price through the B(t,T) and A(t,T) functions.",
+        "canonical_names": [
+          "time to maturity",
+          "bond maturity",
+          "T-t",
+          "τ"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the simulation horizon for Monte Carlo",
+          "not the option expiry time",
+          "not the accrual period of a caplet",
+          "not the total life of a swap"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Typical bond maturities from short-term to long-term"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short-term or perpetual-like maturities"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (maturity must be in the future)",
+          "T is not finite"
+        ]
+      },
+      "kappa": {
+        "precise_description": "The speed of mean reversion κ in the CIR model dr(t) = κ(θ - r(t))dt + σ√r(t)dW(t), corresponding to β in the Encyclopedia of Financial Models equation (9). A higher κ causes the short rate to revert more quickly toward the long-run mean θ. This parameter also appears in the auxiliary quantity γ = √(κ² + 2σ²) used in the bond pricing formula.",
+        "canonical_names": [
+          "mean reversion speed",
+          "κ (kappa)",
+          "β (CIR)",
+          "a (CIR)"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean θ (theta)",
+          "not the volatility σ",
+          "not the current short rate r",
+          "not the Vasicek mean reversion (which has different volatility structure)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 5,
+          "note": "Typical calibrated CIR mean reversion speeds"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 20,
+          "note": "Very slow or very fast mean reversion"
+        },
+        "invalid_conditions": [
+          "kappa \u003c= 0 (non-positive mean reversion is non-standard for CIR)"
+        ]
+      },
+      "r": {
+        "precise_description": "The current instantaneous short rate r(t) at the valuation time, which is the single state variable in the CIR model. The bond price is exponential-affine in r: P = A×exp(-B×r). Under the CIR model, r must be non-negative due to the square-root diffusion term, provided the Feller condition 2κθ ≥ σ² is satisfied.",
+        "canonical_names": [
+          "short rate",
+          "instantaneous rate",
+          "r(t)",
+          "spot rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean θ",
+          "not a yield to maturity",
+          "not a forward rate",
+          "not a par swap rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "CIR short rate is non-negative by construction"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "r=0 is a boundary; very high rates in stressed markets"
+        },
+        "invalid_conditions": [
+          "r \u003c 0 (CIR model ensures non-negativity under Feller condition)"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The volatility parameter σ in the CIR model dr(t) = κ(θ - r(t))dt + σ√r(t)dW(t). Unlike the Vasicek model where σ is absolute volatility, in CIR the effective instantaneous volatility is σ√r(t), making it proportional to the square root of the rate level. This parameter enters the bond pricing formula through γ = √(κ² + 2σ²).",
+        "canonical_names": [
+          "CIR volatility",
+          "σ (CIR)",
+          "volatility of volatility parameter",
+          "diffusion coefficient"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the Vasicek absolute volatility (which is constant)",
+          "not a Black implied volatility",
+          "not the effective instantaneous volatility σ√r",
+          "not a percentage volatility"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "Typical calibrated CIR volatility parameters"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 2,
+          "note": "Very low or very high volatility parameters"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (volatility must be positive)",
+          "sigma is not finite"
+        ]
+      },
+      "theta": {
+        "precise_description": "The long-run mean level θ of the short rate in the CIR model, corresponding to α/β in the original CIR (1985) formulation. The short rate mean-reverts toward θ over time. This parameter also appears in the exponent of the A(t,T) coefficient as (2κθ/σ²), which must be positive for the formula to be well-defined.",
+        "canonical_names": [
+          "long-run mean",
+          "θ (theta)",
+          "equilibrium rate",
+          "α/β (CIR)"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the current short rate r",
+          "not the mean reversion speed κ",
+          "not a forward rate",
+          "not the Vasicek long-run mean (which has different volatility dynamics)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.2,
+          "note": "Typical long-run equilibrium short rate levels"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 0.5,
+          "note": "Very low or high equilibrium rates"
+        },
+        "invalid_conditions": [
+          "theta \u003c= 0 (long-run mean must be positive in CIR for the rate to remain positive)",
+          "theta is not finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Feller condition 2κθ ≥ σ² ensures that the short rate r(t) remains strictly positive almost surely. If violated, the rate can reach zero but is reflected back. The bond pricing formula remains valid regardless, but the economic interpretation changes.",
+        "binding": "soft",
+        "variables_bound": [
+          "kappa",
+          "theta",
+          "sigma"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The auxiliary quantity γ = √(κ² + 2σ²) must be real and positive, which is always satisfied since κ² + 2σ² \u003e 0 for positive σ.",
+        "binding": "hard",
+        "variables_bound": [
+          "kappa",
+          "sigma"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The denominator (γ + κ)(e^{γT} - 1) + 2γ must be positive for all T \u003e 0, which is guaranteed since γ \u003e 0 and e^{γT} \u003e 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "kappa",
+          "sigma",
+          "T"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The exponent 2κθ/σ² in the A coefficient must be positive for A to be well-defined as a real power. This requires κ \u003e 0 and θ \u003e 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "kappa",
+          "theta",
+          "sigma"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This formula prices default-free zero-coupon bonds only. Coupon bond prices are obtained by summing weighted zero-coupon bond prices. Options on CIR bonds can be priced using the non-central chi-squared distribution.",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "r"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, B = 0 and A = 1, so P = 1 (bond at maturity pays par).",
+      "When r = 0, P = A (bond price depends only on the A coefficient, reflecting the expected path from zero).",
+      "As T → ∞, B(T) converges to 2/(γ + κ) and A(T) → 0 (for typical parameters), so P → 0.",
+      "When sigma → 0, γ → κ, and the model becomes deterministic: P = exp(-θT + (θ - r)(1 - e^{-κT})/κ).",
+      "If 2κθ/σ² is very large, the A coefficient computation may overflow due to the large exponent.",
+      "When kappa is very small relative to sigma, γ ≈ σ√2, and the model behaves more like a pure diffusion."
+    ]
+  },
+  {
+    "function_name": "money_market_account",
+    "function_context": "Computes the money market (bank) account value B(t) = exp(∫₀ᵗ r(s)ds) by numerical integration (cumulative trapezoidal-like sum) of a discrete short rate path, representing the value of continuously reinvesting at the instantaneous short rate, as defined in the Encyclopedia of Financial Models where M(t) = exp(∫₀ᵗ F(u,u)du) and the discount factor D(t) = M⁻¹(t).",
+    "params": {
+      "dt": {
+        "precise_description": "The constant time step (in years) between consecutive observations in the short rate series. Used in the numerical integration via the rectangle rule: ∫₀ᵗ r(s)ds ≈ Σ r(sᵢ) × dt. This should match the discretization used to generate the rate_series (e.g., dt = T/n_steps from a simulation).",
+        "canonical_names": [
+          "time step",
+          "dt",
+          "time increment",
+          "discretization step"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the total time horizon T",
+          "not a year fraction for a swap period",
+          "not the tenor of a LIBOR rate",
+          "not the time to maturity of a bond"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "From sub-daily to annual steps"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 5,
+          "note": "Very fine or very coarse discretization"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt is not finite"
+        ]
+      },
+      "rate_series": {
+        "precise_description": "An array of instantaneous short rates r(sᵢ) observed or simulated at equally-spaced time points s₀, s₁, ..., sₙ with spacing dt. These are the values of the short rate process (e.g., from a Vasicek or CIR simulation) used to compute the cumulative integral ∫₀ᵗ r(s)ds via numerical summation. The i-th element corresponds to the short rate at time i×dt.",
+        "canonical_names": [
+          "short rate path",
+          "instantaneous rate series",
+          "r(s)",
+          "rate path"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not discount factors (those are derived from this)",
+          "not yield curve points",
+          "not forward rates at different maturities",
+          "not coupon rates"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical short rate values; can be negative in Vasicek model"
+        },
+        "edge_range": {
+          "min": -0.2,
+          "max": 2,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "rate_series contains NaN or Inf values",
+          "rate_series is empty"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The numerical integration uses a left-endpoint rectangle rule: cumulative_integral[i] = Σⱼ₌₀ⁱ r(sⱼ)×dt. This is a first-order approximation to the true integral ∫₀ᵗ r(s)ds. The trapezoidal rule would be more accurate but is not used here.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "rate_series"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The money market account B(t) = exp(∫₀ᵗ r(s)ds) is always strictly positive since the exponential function is always positive, regardless of the sign of the integral.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate_series",
+          "dt"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The money market account serves as the risk-free numeraire in the traditional risk-neutral pricing framework. The discount factor is D(t) = 1/B(t) = exp(-∫₀ᵗ r(s)ds), as described in the Encyclopedia of Financial Models.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate_series",
+          "dt"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The rate_series should be sampled at uniform intervals of dt. Non-uniform spacing would require a different integration method.",
+        "binding": "hard",
+        "variables_bound": [
+          "dt",
+          "rate_series"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When all rates in rate_series are zero, B(t) = 1 for all t (no growth in the money market account).",
+      "When all rates are constant at r, B(t) ≈ exp(r × t), which is exact in the continuous limit.",
+      "If rate_series contains very large positive values, B(t) can overflow to infinity due to the exponential.",
+      "If rate_series contains very large negative values, B(t) approaches zero (money market account loses value).",
+      "The output array has the same length as rate_series, with B(0) = exp(r(0)×dt) ≠ 1 because the cumsum starts from the first element. To get B(0) = 1, one would need to prepend a zero to the cumulative integral.",
+      "A single-element rate_series produces B = exp(r₀ × dt)."
+    ]
+  }
+]

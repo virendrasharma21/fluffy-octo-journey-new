@@ -1,0 +1,42 @@
+{
+ "batch_id": 14,
+ "domain": "Continuum Mechanics",
+ "functions": [
+  {
+   "name": "plate_bending_deflection",
+   "severity": 4,
+   "classification": "BOTH",
+   "calculus_kind": "ode_pde",
+   "problem": "Hardcodes the tabulated coefficient 0.00406 for center deflection of a uniformly loaded simply-supported square plate and ignores x,y inputs. That number is the truncated evaluation of the Navier double-Fourier-series solution of the biharmonic plate PDE; it deletes the field w(x,y) and the actual PDE solve.",
+   "proposed_math": "Biharmonic plate equation D*nabla^4 w = q(x,y). Navier solution for simply-supported a x b plate: w(x,y)=(16q/(pi^6 D)) sum_{m,n odd} sin(m pi x/a) sin(n pi y/b)/(mn[(m/a)^2+(n/b)^2]^2). Center w(a/2,b/2) -> series whose sum is 0.00406 q a^4/D for a=b.",
+   "proposed_signature": "def plate_deflection_navier(q_load, a_plate, b_plate, D_rigidity, x, y, n_terms=49): # sum the Navier series at (x,y); returns deflection in metres",
+   "computation_strategy": "Sum the double Fourier (Navier) series with numpy over odd m,n up to n_terms (vectorized), evaluating sin terms at (x,y); converges to the closed coefficient.",
+   "proposed_check": "a=b=1 m, q=1 Pa, D=1 N m, evaluate at center (0.5,0.5) with n_terms>=21 -> w approx 0.00406 (cross-check against the hardcoded coefficient); deflection -> 0 at the simply-supported edges x=0,a.",
+   "old_source": "def plate_bending_deflection(P_load, a_plate, D_rigidity, x, y):\n    '''\n    domain: ['Other Physics']\n    subdomain: ['Continuum Mechanics', 'Plate Theory']\n    function: \"Simply supported square plate under uniform load (center deflection): w_max = 0.00406*q*a^4/D\"\n    y_as_x: []\n    :param P_load: \"Uniform pressure load in Pa\"\n    :param a_plate: \"Plate side length in metres\"\n    :param D_rigidity: \"Plate flexural rigidity E*h^3/(12*(1-nu^2)) in N m\"\n    :param x: \"x-position (context)\"\n    :param y: \"y-position (context)\"\n    :return: \"Maximum center deflection in metres\"\n    '''\n    return 0.00406 * P_load * a_plate**4 / D_rigidity"
+  },
+  {
+   "name": "kelvin_voigt_creep",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns the analytic creep solution epsilon(t)=sigma0/G (1-exp(-t/tau)). This is the solution of the linear ODE sigma0 = G*eps + eta*deps/dt; the honest computation integrates that ODE (and the general case has time-varying load sigma(t) with no elementary closed form).",
+   "proposed_math": "Constitutive ODE: eta*deps/dt + G*eps = sigma(t). General strain eps(t) = (1/eta) integral_0^t exp(-(t-s)/tau) sigma(s) ds, tau=eta/G. For step load -> sigma0/G (1-e^{-t/tau}).",
+   "proposed_signature": "def kelvin_voigt_strain(sigma_func, G_elastic, eta_visc, t_eval): # sigma_func(t) callable load; integrate the ODE to t_eval, returns strain array/float",
+   "computation_strategy": "scipy.integrate.solve_ivp on deps/dt = (sigma_func(t)-G*eps)/eta from 0 to t_eval; or convolution integral via scipy.integrate.quad of the relaxation kernel.",
+   "proposed_check": "Step load sigma_func=lambda t: sigma0 -> eps(t) approx sigma0/G*(1-exp(-t/tau)) (closed-form cross-check); sinusoidal load sigma0*sin(wt) gives the lossy steady-state amplitude sigma0/(G*sqrt(1+(w tau)^2)) with phase lag arctan(w tau).",
+   "old_source": "def kelvin_voigt_creep(sigma_0, G_elastic, eta_visc, t):\n    '''\n    domain: ['Other Physics']\n    subdomain: ['Continuum Mechanics', 'Viscoelasticity']\n    function: \"Kelvin-Voigt creep: epsilon(t) = sigma_0/G*(1-exp(-G*t/eta))\"\n    y_as_x: []\n    :param sigma_0: \"Applied stress in Pa\"\n    :param G_elastic: \"Elastic modulus in Pa\"\n    :param eta_visc: \"Viscosity in Pa s\"\n    :param t: \"Time in seconds\"\n    :return: \"Creep strain (dimensionless)\"\n    '''\n    tau = eta_visc / G_elastic\n    return sigma_0 / G_elastic * (1 - np.exp(-t / tau))"
+  },
+  {
+   "name": "standard_linear_solid_relaxation",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns the pre-evaluated relaxation modulus G(t)=G_inf+G1 exp(-t/tau1). This is the step-strain response of the SLS constitutive ODE; an honest general version integrates the constitutive ODE for arbitrary strain history (Boltzmann superposition integral).",
+   "proposed_math": "sigma(t) = integral_0^t G(t-s) deps/ds ds with G(t)=G_inf+G1 e^{-t/tau1}. Or solve the SLS ODE: sigma + tau_sigma dsigma/dt = G_inf(eps + tau_eps deps/dt).",
+   "proposed_signature": "def sls_stress(eps_func, G_inf, G_1, tau_1, t_eval): # eps_func(t) callable strain history; returns stress via hereditary integral",
+   "computation_strategy": "scipy.integrate.quad of the Boltzmann superposition integral sigma=G_inf*eps(t)+integral_0^t G1 e^{-(t-s)/tau1} eps'(s) ds (eps' by numerical diff), or solve_ivp on the SLS ODE.",
+   "proposed_check": "Step strain eps=eps0 -> sigma(t)=eps0*(G_inf+G1 e^{-t/tau1}) i.e. modulus = supplied closed form (cross-check); ramp strain eps=rate*t gives sigma -> G_inf*rate*t + G1*rate*tau1(1-e^{-t/tau1}).",
+   "old_source": "def standard_linear_solid_relaxation(G_inf, G_1, tau_1, t):\n    '''\n    domain: ['Other Physics']\n    subdomain: ['Continuum Mechanics', 'Viscoelasticity']\n    function: \"SLS relaxation modulus: G(t) = G_inf + G_1*exp(-t/tau_1)\"\n    y_as_x: []\n    :param G_inf: \"Equilibrium modulus in Pa\"\n    :param G_1: \"Relaxation strength in Pa\"\n    :param tau_1: \"Relaxation time in seconds\"\n    :param t: \"Time in seconds\"\n    :return: \"Relaxation modulus in Pa\"\n    '''\n    return G_inf + G_1 * np.exp(-t / tau_1)"
+  }
+ ]
+}

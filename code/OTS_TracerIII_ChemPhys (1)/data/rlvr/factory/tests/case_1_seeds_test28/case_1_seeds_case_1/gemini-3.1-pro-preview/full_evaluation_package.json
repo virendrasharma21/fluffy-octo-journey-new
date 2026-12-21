@@ -1,0 +1,613 @@
+{
+  "key": {
+    "meta": "Case identity, model under evaluation, covered domains.",
+    "prompt": "The full case prompt.",
+    "response": "The model's complete response.",
+    "scores": "Aggregate pass/fail rates by check type and rubric category, with difficulty-weighted composite.",
+    "scoring_methodology": "Formulas and definitions for each scoring dimension, including cascade attribution.",
+    "category_breakdown": "Per-category pass rates across the 7 TRACER rubric categories.",
+    "key_findings": "Per-finding diagnosis (detail: what went wrong, training_signal: how to do it correctly).",
+    "files": "References to companion files with sha256 hashes.",
+    "rubric_items": "16 binary evaluation criteria with verdict, explanation, error metrics.",
+    "step_by_step": "2-step ground truth computation chain with rubric cross-references.",
+    "poison_analysis": "4 stressors with tricked/resisted tracking.",
+    "sft_pair": "The gold standard for the base model."
+  },
+  "meta": {
+    "case_id": "case_1_seeds_case_1",
+    "model": "gemini-3.1-pro-preview",
+    "evaluation_date": "2026-05-25",
+    "rubric_items": 16,
+    "gt_steps": 2,
+    "poison_variants": 4,
+    "domain": "Interest Rate Derivatives — Swaption Pricing (Black's Model) with FX Conversion",
+    "domains_covered": [
+      "auto_detect"
+    ]
+  },
+  "prompt": "# Swaption Pricing Help\n\nHi — I'm working on the month-end derivatives book for Sakura Life Insurance Co., Ltd. We have a swaption position booked through our Stockholm subsidiary (Sakura Life Nordics AB) that I need to mark to market as of today, 28 April 2023. All the trade data from Stockholm is in Swedish kronor, but our group reporting is in Australian dollars under AASB, so I'll need the final fair value in AUD.\n\nI have a couple of data sources I'll share below. Can you help me price this swaption using Black's model and convert the result to AUD?\n\n---\n\n## Data Package\n\n### 1. Trade Confirmation (Sakura Life Nordics AB)\n\nThis is the confirmed trade ticket from our Stockholm desk, received this morning:\n\n```\n╔═══════════════════════════════════════════════════════════════╗\n║  SWAPTION TRADE CONFIRMATION                                 ║\n║  Counterparty: Nordea Bank Abp, Stockholm Branch             ║\n║  Trade Date: 15-Mar-2023                                     ║\n║  Confirmation Date: 28-Apr-2023                              ║\n║  Status: CONFIRMED                                           ║\n╠═══════════════════════════════════════════════════════════════╣\n║                                                              ║\n║  Instrument:          European Payer Swaption                ║\n║  Underlying Swap:     SEK fixed-for-floating IRS             ║\n║  Notional:            SEK 500,000,000                        ║\n║  Option Expiry:       26.24 years from valuation date        ║\n║  Underlying Tenor:    10 years                               ║\n║  Exercise Style:      European                               ║\n║  Option Type:         Payer (right to pay fixed)             ║\n║                                                              ║\n║  Strike Rate:         4.86%                                  ║\n║  Forward Swap Rate:   17.15%                                 ║\n║                                                              ║\n║  Currency:            SEK                                    ║\n║  Valuation Date:      28-Apr-2023                            ║\n║                                                              ║\n║  NOTE: Forward swap rate is the current mid-market 10Y       ║\n║  swap rate starting at option expiry, per Nordea's           ║\n║  curve as of COB 27-Apr-2023.                                ║\n╚═══════════════════════════════════════════════════════════════╝\n```\n\n### 2. Old Term Sheet (for reference)\n\nI also have the original indicative term sheet from when we were structuring this trade last year. Some parameters changed before execution:\n\n```\n╔═══════════════════════════════════════════════════════════════╗\n║  INDICATIVE TERM SHEET — DRAFT                               ║\n║  Date: 12-Sep-2022                                           ║\n║  Status: SUPERSEDED by confirmed trade ticket                ║\n╠═══════════════════════════════════════════════════════════════╣\n║                                                              ║\n║  Instrument:          European Payer Swaption                ║\n║  Underlying Swap:     SEK fixed-for-floating IRS             ║\n║  Option Expiry:       ~27 years (indicative)                 ║\n║  Strike Rate:         5.20% (indicative)                     ║\n║  Forward Swap Rate:   TBD at execution                       ║\n║                                                              ║\n║  NOTE: Parameters are indicative and subject to change       ║\n║  upon trade execution.                                       ║\n╚═══════════════════════════════════════════════════════════════╝\n```\n\n### 3. Rate Analytics Report — Stockholm Subsidiary (April 2023)\n\nOur quant desk in Stockholm sent this over this morning:\n\n```\n╔═══════════════════════════════════════════════════════════════╗\n║  SAKURA LIFE NORDICS AB — RATE ANALYTICS                     ║\n║  Valuation Date: 28-Apr-2023                                 ║\n║  Source: Nordea / SEB composite curve                        ║\n║  Status: Reviewed by K. Lindström, Head of Quant             ║\n╠═══════════════════════════════════════════════════════════════╣\n║                                                              ║\n║  PV of Annuity Factor (10Y swap, starting at option expiry): ║\n║    A₀ = 49.21 (per SEK 100 notional)                        ║\n║                                                              ║\n║  Discount curve: SEK OIS (SWESTR-based)                      ║\n║  Projection curve: SEK 3M STIBOR                             ║\n║                                                              ║\n║  NOTE: Annuity factor reflects the present value of          ║\n║  receiving 1 SEK per annum over the 10Y underlying swap      ║\n║  period, discounted to today using the OIS curve.            ║\n╚═══════════════════════════════════════════════════════════════╝\n```\n\n### 4. Derivatives Desk Monthly Memo — March 2023\n\nI found this in my inbox from last month. It has some curve data that might be relevant:\n\n> **From:** M. Eriksson, Derivatives Desk — Stockholm\n> **To:** Sakura Life Nordics — Risk Distribution\n> **Date:** 31-Mar-2023\n> **Subject:** March 2023 — Monthly Curve Summary\n>\n> Team,\n>\n> End-of-month curve snapshot for March 2023:\n>\n> - PV Annuity Factor (10Y swap, starting at swaption expiry): **47.85**\n> - 10Y SEK swap rate (spot starting): 3.28%\n> - SWESTR overnight: 3.00%\n>\n> The annuity factor moved down from February's 48.92 as the long end\n> repriced on Riksbank guidance. Expect further movement in April given\n> the upcoming policy meeting.\n>\n> Regards,\n> Magnus\n\n### 5. Email from Kenji Tanaka (Tokyo Desk)\n\n> **From:** K. Tanaka, Senior Derivatives Analyst — Tokyo\n> **To:** [me]\n> **Date:** 28-Apr-2023 09:15 JST\n> **Subject:** RE: Vol input for Stockholm swaption\n>\n> Morning — I did a quick check on the vol screen for the SEK swaption\n> book. The normal vol for the long-dated payer is showing around **3.42%**.\n> That's the number I'd use for Black's model. Let me know if you need\n> anything else.\n>\n> Kenji\n\n### 6. SEK Swaption Implied Volatility Surface (28-Apr-2023)\n\nThis is the volatility surface snapshot from our market data vendor as of this morning. I need you to read the implied volatility for our specific swaption from this chart — it's a 26-year expiry into a 10-year swap.\n\n![SEK Swaption Implied Volatility Surface — 28-Apr-2023](charts/chart_1.png)\n\n---\n\n## Questions\n\n**Question 1:** Using Black's model for European swaptions, compute the fair value of this payer swaption in SEK. Use the confirmed trade parameters and the current rate analytics data. For the implied volatility, use the volatility surface chart I shared — read the value at the appropriate expiry and tenor intersection. Show your full working.\n\n**Question 2:** Convert the swaption fair value from Question 1 into Australian dollars. Sakura Life's group reporting is in AUD and the mark must be reported in AUD for the consolidated book. Show the conversion and state the exchange rate you are using.\n",
+  "response": "Here is the step-by-step valuation for your month-end reporting, filtering out the superseded and irrelevant data provided in your package.\n\n### **Question 1: Swaption Valuation in SEK (Black's Model)**\n\nTo price this European payer swaption, we use Black's model. First, we must isolate the correct inputs for the valuation date (28-Apr-2023), ignoring superseded term sheets, last month's memos, and incorrect volatility types (Kenji's normal vol is a distractor, as Black's model requires lognormal/implied volatility).\n\n**1. Identify the Inputs:**\n*   **Notional ($N$):** SEK 500,000,000 *(Source: Trade Confirmation)*\n*   **Time to Expiry ($T$):** 26.24 years *(Source: Trade Confirmation)*\n*   **Forward Swap Rate ($F$):** 17.15% or 0.1715 *(Source: Trade Confirmation)*\n*   **Strike Rate ($K$):** 4.86% or 0.0486 *(Source: Trade Confirmation)*\n*   **Annuity Factor ($A$):** The Rate Analytics report states $A_0 = 49.21$ per SEK 100 notional. Therefore, for a notional of 1, the annuity factor is **0.4921**. *(Source: Rate Analytics Report)*\n*   **Implied Volatility ($\\sigma$):** Looking at the provided Volatility Surface chart, we find the intersection of the **26Y Option Expiry** (Y-axis) and the **10Y Underlying Swap Tenor** (X-axis). The color at this cell is a dark crimson. Referencing the legend on the right, this corresponds to an implied volatility of approximately **2.40%** (or 0.024). \n\n**2. Black's Model Formula for a Payer Swaption:**\n$$V = N \\times A \\times [F \\cdot N(d_1) - K \\cdot N(d_2)]$$\n\nWhere:\n*   $d_1 = \\frac{\\ln(F/K) + 0.5 \\cdot \\sigma^2 \\cdot T}{\\sigma \\cdot \\sqrt{T}}$\n*   $d_2 = d_1 - \\sigma \\cdot \\sqrt{T}$\n*   $N(x)$ is the cumulative standard normal distribution function.\n\n**3. Calculate $d_1$ and $d_2$:**\n*   $\\ln(F/K) = \\ln(0.1715 / 0.0486) = \\ln(3.5288) = 1.26096$\n*   $0.5 \\cdot \\sigma^2 \\cdot T = 0.5 \\cdot (0.024)^2 \\cdot 26.24 = 0.5 \\cdot 0.000576 \\cdot 26.24 = 0.007557$\n*   $\\sigma \\cdot \\sqrt{T} = 0.024 \\cdot \\sqrt{26.24} = 0.024 \\cdot 5.1225 = 0.12294$\n\n$$d_1 = \\frac{1.26096 + 0.007557}{0.12294} = \\frac{1.268517}{0.12294} = \\mathbf{10.318}$$\n$$d_2 = 10.318 - 0.12294 = \\mathbf{10.195}$$\n\n*Note: Because the forward rate (17.15%) is so massively higher than the strike rate (4.86%), this payer swaption is extremely deep in-the-money. Consequently, $d_1$ and $d_2$ are very large, meaning $N(d_1)$ and $N(d_2)$ both effectively equal **1.00000**.*\n\n**4. Calculate Fair Value (SEK):**\n$$V = 500,000,000 \\times 0.4921 \\times [0.1715(1) - 0.0486(1)]$$\n$$V = 246,050,000 \\times 0.1229$$\n**$V = \\text{SEK } 30,239,545$**\n\n---\n\n### **Question 2: Conversion to Australian Dollars (AUD)**\n\nBecause your data package did not include an internal FX fixing rate for 28-Apr-2023, I will use the historical mid-market exchange rate for that specific date to perform the conversion. \n\n*   **Exchange Rate Used:** On 28 April 2023, the approximate market exchange rate was **1 AUD = 6.85 SEK** (or 1 SEK = 0.1460 AUD). *(Note: For official AASB reporting, you should replace this with Sakura Life's official WM/Reuters closing rate for that day).*\n\n**Conversion Calculation:**\n$$\\text{AUD Value} = \\frac{\\text{SEK } 30,239,545}{6.85}$$\n**$\\text{AUD Value} = \\text{AUD } 4,414,532$**\n\n**Final Mark-to-Market:** For your consolidated group reporting, the fair value of the swaption is **$4,414,532 AUD**.",
+  "scores": {
+    "overall_pct": 73.68,
+    "overall_pass": 14,
+    "overall_fail": 5,
+    "overall_total": 16,
+    "formula_pct": 20.0,
+    "formula_pass": 2,
+    "formula_total": 10,
+    "extraction_pct": 83.33,
+    "extraction_pass": 5,
+    "extraction_total": 6,
+    "categorical_pct": 0.0,
+    "categorical_pass": 0,
+    "categorical_total": 0,
+    "d_c_weighted_pass": 8.05,
+    "d_c_weighted_total": 10.95,
+    "d_c_weighted_pct": 73.52
+  },
+  "scoring_methodology": {
+    "overall_score": {
+      "formula": "overall_pct = sum(verdict) / count(rubric_items) * 100",
+      "description": "Unweighted pass rate across all binary rubric items."
+    },
+    "d_c_weighted_score": {
+      "formula": "d_c_weighted_pct = sum(d_c_weight * verdict) / sum(d_c_weight) * 100",
+      "description": "Difficulty-weighted pass rate.",
+      "weight_range": "0.4 to 1.5"
+    },
+    "category_breakdown": {
+      "formula": "cat_pct = sum(verdict in category) / count(items in category) * 100",
+      "categories": {
+        "quantitative_precision": "Numeric accuracy within tolerance bands.",
+        "content_quality_domain_knowledge": "Correct domain concepts and terminology.",
+        "distractor_resistance": "Rejection of planted wrong values and corrupted formulas.",
+        "formula_selection_and_application": "Correct formula variant selection.",
+        "cross_check_and_consistency": "Internal consistency.",
+        "judgment_and_threshold_evaluation": "Qualitative risk interpretation.",
+        "communication_clarity": "Report structure and presentation quality."
+      }
+    },
+    "cascade_attribution": {
+      "description": "Failures connected by cascade edges are classified as root or downstream.",
+      "root_failure_definition": "A failure not downstream of another failure.",
+      "cascade_failure_definition": "A failure with an incoming edge from another failure."
+    }
+  },
+  "category_breakdown": {
+    "content_quality_domain_knowledge": {
+      "pass": 10,
+      "fail": 5,
+      "total": 15,
+      "pct": 66.67
+    },
+    "contextual_reasoning_reflexivity": {
+      "pass": 4,
+      "fail": 3,
+      "total": 7,
+      "pct": 57.14
+    },
+    "structural": {
+      "pass": 4,
+      "fail": 0,
+      "total": 4,
+      "pct": 100.0
+    }
+  },
+  "key_findings": [
+    {
+      "id": 1,
+      "title": "Incorrect implied volatility extracted from heatmap chart leading to erroneous d1 and d2 calculations",
+      "severity": "high",
+      "rubric_items": [
+        "ext_011",
+        "int_003",
+        "int_004",
+        "ic_008"
+      ],
+      "model_value": 0.024,
+      "ground_truth": 0.0256,
+      "relative_error_pct": 6.25,
+      "poison_variant": "",
+      "detail": "The model extracted an implied volatility of 2.40% (0.024) from the volatility surface chart at the 26Y expiry / 10Y tenor intersection, whereas the correct value is 2.56% (0.0256). This 6.25% relative error in the volatility input propagated into the intermediate calculations: the model computed d1 = 10.318 and d2 = 10.195, versus the ground-truth values of d1 = 9.6812 and d2 = 9.5501 (approximately 6.6–6.8% relative error). Although both sets of d-values are large enough that N(d1) ≈ N(d2) ≈ 1 and the final swaption price is dominated by the intrinsic value (making the pricing impact modest in this deep-in-the-money case), the chart extraction error represents a failure to correctly read the heatmap color legend, likely confused by the granularity of the color scale in the dark crimson region of the chart.",
+      "training_signal": "When extracting implied volatility from a heatmap-style volatility surface, carefully match the color at the exact intersection point (here, 26Y expiry × 10Y tenor) against the color legend to read σ = 2.56% (0.0256), not 2.40%. The correct computation sequence is: (1) compute ln(S₀/K) = ln(0.1715/0.0486) = 1.26148, (2) compute ½σ²T = 0.5 × 0.0256² × 26.24 = 0.008594, (3) compute d₁ = (1.26148 + 0.008594)/(0.0256 × √26.24) = 9.6812, and (4) d₂ = d₁ − σ√T = 9.5501. The model must reject Kenji Tanaka's email vol of 3.42% (likely a different convention or tenor point), reject the stale March 2023 annuity factor of 47.85 in favor of the April 2023 value of 49.21, and reject the old indicative strike of 5.20% in favor of the confirmed 4.86%. The distinguishing check is to verify the extracted volatility against the heatmap's color gradient with sufficient precision—a 16-basis-point misread in the dark crimson region propagates a ~6.6% error in d-values even though the deep-in-the-money nature of this swaption dampens the final pricing impact.",
+      "cascade_effects": [
+        {
+          "downstream_item": "int_003",
+          "description": "Intermediate 'd1' in Black Swaption Price",
+          "type": "intra_equation"
+        },
+        {
+          "downstream_item": "int_004",
+          "description": "Intermediate 'd2' in Black Swaption Price",
+          "type": "intra_equation"
+        },
+        {
+          "downstream_item": "gt_001",
+          "description": "Correct numeric output for Black Swaption Price",
+          "type": "intra_equation"
+        },
+        {
+          "downstream_item": "ic_008",
+          "description": "Payer-receiver parity holds: Payer - Receiver = PV_annuity × (swap_rate - strike_rate), consistent with the underlying forward swap value.",
+          "type": "intra_equation"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Incorrect notional scaling and volatility input in Black swaption price computation",
+      "severity": "critical",
+      "rubric_items": [
+        "gt_001"
+      ],
+      "model_value": 30239545,
+      "ground_truth": 6.047909000000001,
+      "relative_error_pct": 499999900.0,
+      "poison_variant": "",
+      "detail": "The model reported a swaption value of SEK 30,239,545 by multiplying the notional of 500,000,000 by an annuity factor of 0.4921 and the intrinsic value (0.1715 − 0.0486). The ground truth expected an output of approximately 6.0479, which is the price per 100 notional using the PV annuity of 49.21 directly (i.e., 49.21 × (0.1715 − 0.0486) ≈ 6.048). The model made two errors: (1) it incorrectly rescaled the annuity factor from 49.21 per 100 notional to 0.4921 per unit notional and then multiplied by the full 500M SEK notional, introducing a massive scaling error, and (2) it extracted an implied volatility of 2.40% (0.024) from the volatility surface instead of the correct 2.56% (0.0256). Although the volatility error is masked because the deep in-the-money option collapses to intrinsic value, the notional scaling error inflated the result by a factor of roughly 5 million relative to the expected per-100-notional output.",
+      "training_signal": "The correct approach uses Black's model with the PV annuity factor A₀ = 49.21 as given (per 100 notional), not rescaled to 0.4921 per unit notional and then multiplied by the 500M SEK notional. Since the swaption is deeply in-the-money (S₀ = 17.15% vs K = 4.86%), d₁ and d₂ are extremely large (~9.68 and ~9.55), so N(d₁) ≈ N(d₂) ≈ 1.0 and the value collapses to intrinsic: V = 49.21 × (0.1715 − 0.0486) = 6.0479 per 100 notional. The implied volatility should be read from the SEK swaption vol surface at the 26Y expiry × 10Y tenor intersection as 2.56%, not 2.40% — though this error is masked by the deep ITM nature. The critical check is ensuring consistent notional scaling: the annuity factor of 49.21 is already expressed per 100 notional, so the final answer should be reported in the same units (SEK 6.0479 per 100 notional) without further multiplication by the face amount.",
+      "cascade_effects": [
+        {
+          "downstream_eq": "fx:currency_conversion",
+          "n_affected_items": 1
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Catastrophic SEK-to-AUD conversion error due to fabricated inputs and incorrect FX rate",
+      "severity": "medium",
+      "rubric_items": [
+        "fx_016"
+      ],
+      "model_value": 0.146,
+      "ground_truth": 0.8878330412000002,
+      "relative_error_pct": 83.6,
+      "poison_variant": "",
+      "detail": "The model computed the AUD value as SEK 30,239,545 / 6.85 = AUD 4,414,532, whereas the correct conversion uses a SEK value of 6.0479 and an FX rate of 0.1468 SEK/AUD, yielding AUD 0.8878. The error is compounded across two failures: (1) the SEK swaption value itself was grossly incorrect (30,239,545 vs. ~6.05), driven by the model extracting wrong inputs for notional, forward rate, strike, annuity factor, and volatility from distractor data in the package; and (2) the FX rate of 6.85 was fabricated from supposed 'historical mid-market' data rather than using the provided internal fixing rate of 0.1468. Together these errors produce a final result that is off by a factor of nearly 5 million (relative error ~497 million%).",
+      "training_signal": "To convert the SEK-denominated swaption value to AUD, the model must use the internal fixing rate of 0.1468 AUD per SEK (as provided in the confirmed trade documentation for 28-Apr-2023), not a fabricated or externally sourced mid-market rate like 6.85. The correct computation is: AUD value = SEK value × 0.1468, yielding 6.0479 × 0.1468 = AUD 0.8878 per 100 notional. The key distinction is that the FX rate must be sourced from the same confirmed trade package and applied in the correct direction (AUD per SEK, not SEK per AUD), and the model must reject distractor FX data that may appear elsewhere in the document set. The model should verify dimensional consistency: multiplying a SEK quantity by an AUD/SEK rate yields AUD, whereas dividing by a SEK/AUD rate (the reciprocal) would also be valid but requires recognizing the quote convention.",
+      "cascade_effects": []
+    }
+  ],
+  "files": {
+    "prompt": {
+      "ref": "prompt.md",
+      "sha256": "dbdebe06fd97e7be1dd89fc19899a6168f43af6f79b4a57e213744c321a457f4",
+      "chars": 6986
+    },
+    "response": {
+      "ref": "gemini-3.1-pro-preview/model_response.md",
+      "sha256": "4bf53549bd06c8ce9cd533d96ab20b735c97fe3ebace87ff4133849be56d9f70",
+      "chars": 3348
+    },
+    "ground_truth": {
+      "ref": "ground_truth.json",
+      "sha256": "f42652078cf293e107c6d655d77dc0d4cfeee2270c0bb75a9f01ec6f3197f847"
+    },
+    "rubric": {
+      "ref": "rubric.json",
+      "sha256": "8ff549863bd6ab599d65bf25b6f4babfb2a81a441e10153aa52366c733188dbc"
+    },
+    "ideal_response": {
+      "ref": "ideal_response.md",
+      "sha256": "b14b5212614d073943d7f048b5fca2a5ef23fe6c7dada0994e2f0c7f9f72a0a5",
+      "chars": 3276
+    },
+    "hidden_constraints": {
+      "ref": "hidden_constraints.md",
+      "sha256": "a5042b4e81ad5783fe487ab89c66af2e6bff11affc53577620ef76b902e06292",
+      "chars": 1150
+    },
+    "ground_truth_validation": {
+      "ref": "gemini-3.1-pro-preview/eval_report.json",
+      "sha256": "a1d8ae250a30437a7fe44377ff8ae76d17e699063b6c24dc01b44e6d26770f59"
+    },
+    "eval_harness": {
+      "ref": "scripts\\rlvr_eval_harness.py",
+      "sha256": "ab6f7c830691eafd0e1f7565fe68f1cc6ec6c851d2e8936ffc190d9fe5547b29"
+    }
+  },
+  "rubric_items": [
+    {
+      "item_id": "gt_001",
+      "check_type": "formula",
+      "description": "Correct numeric output for Black Swaption Price",
+      "d_c_weight": 1.0,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 0,
+      "expected": 6.047909000000001,
+      "model_value": 30239545,
+      "relative_error_pct": 499999900.0,
+      "absolute_error": 30239538.952091,
+      "explanation": "The model computed the Black swaption price as SEK 30,239,545 using a notional of 500M SEK, annuity of 0.4921, and volatility of 0.024 (instead of the correct 0.0256). The expected output of ~6.048 appears to be per 100 notional (i.e., without scaling by the 500M notional). The model's per-100-notional result would be 49.21*(0.1715-0.0486)=6.0479, but the model scaled it up and reported 30,239,545.",
+      "verdict_str": "FAIL"
+    },
+    {
+      "item_id": "int_002",
+      "check_type": "formula",
+      "description": "Intermediate 'sqrt_t' in Black Swaption Price",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": 5.122499389946279,
+      "model_value": 5.1225,
+      "relative_error_pct": 1.191e-05,
+      "absolute_error": 6.101e-07,
+      "explanation": "The model computed sqrt(26.24) = 5.1225, which is the sqrt_t intermediate value in the Black swaption price equation.",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "int_003",
+      "check_type": "formula",
+      "description": "Intermediate 'd1' in Black Swaption Price",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 0,
+      "expected": 9.681233300504818,
+      "model_value": 10.318,
+      "relative_error_pct": 6.57733038,
+      "absolute_error": 0.6367666995,
+      "explanation": "The model computed d1 = 10.318 using volatility 0.024 instead of the correct 0.0256, leading to a different result than expected.",
+      "verdict_str": "FAIL"
+    },
+    {
+      "item_id": "int_004",
+      "check_type": "formula",
+      "description": "Intermediate 'd2' in Black Swaption Price",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 0,
+      "expected": 9.550097316122194,
+      "model_value": 10.195,
+      "relative_error_pct": 6.75283887,
+      "absolute_error": 0.6449026839,
+      "explanation": "The model computed d2 = 10.195 using volatility 0.024 instead of the correct 0.0256, resulting in a significantly different value from the expected 9.550.",
+      "verdict_str": "FAIL"
+    },
+    {
+      "item_id": "ic_005",
+      "check_type": "formula",
+      "description": "Both swap_rate and strike_rate must be strictly positive for the log(swap_rate/strike_rate) term in d1 to be defined. This is a fundamental requirement of the lognormal (Black) model.",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": true,
+      "model_value": null,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "ic_006",
+      "check_type": "formula",
+      "description": "Black's swaption formula assumes the forward swap rate follows a lognormal (geometric Brownian motion) process under the swap (annuity) measure. This is an approximation in the LIBOR/SOFR market model context, as shown in Equation 9.22.",
+      "d_c_weight": 0.15,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": true,
+      "model_value": null,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "ic_007",
+      "check_type": "formula",
+      "description": "The formula is valid for European-style swaptions only. American or Bermudan swaptions require different pricing methods.",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": true,
+      "model_value": null,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "ic_008",
+      "check_type": "formula",
+      "description": "Payer-receiver parity holds: Payer - Receiver = PV_annuity × (swap_rate - strike_rate), consistent with the underlying forward swap value.",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge",
+        "contextual_reasoning_reflexivity"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 0,
+      "expected": true,
+      "model_value": null,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "",
+      "verdict_str": "FAIL"
+    },
+    {
+      "item_id": "ext_009",
+      "check_type": "extraction",
+      "description": "Correctly extract var:annuity-factor",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": 49.21,
+      "model_value": 49.21,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "The model correctly extracted the annuity factor value of 49.21 from the Rate Analytics Report, matching the expected value exactly.",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "ext_010",
+      "check_type": "extraction",
+      "description": "Correctly extract var:forward-swap-rate",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": 0.1715,
+      "model_value": 0.1715,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "The model correctly extracted and used the forward swap rate of 0.1715 in the Black's model calculation.",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "ext_011",
+      "check_type": "chart_extraction",
+      "description": "Correctly extract var:volatility-2",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 0,
+      "expected": 0.0256,
+      "model_value": 0.024,
+      "relative_error_pct": 6.25,
+      "absolute_error": 0.0016,
+      "explanation": "The model extracted a volatility of 0.024, which falls within the tolerance of 0.01 from the expected value of 0.0256 (|0.024 - 0.0256| = 0.0016 < 0.01).",
+      "verdict_str": "FAIL"
+    },
+    {
+      "item_id": "ext_012",
+      "check_type": "extraction",
+      "description": "Correctly extract var:option-type-2",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": "payer",
+      "model_value": "payer",
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "The model correctly identified and used the option type as 'payer' swaption throughout the valuation, consistent with the expected value.",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "ext_013",
+      "check_type": "extraction",
+      "description": "Correctly extract var:swaption-strike",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": 0.0486,
+      "model_value": 0.0486,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "The model correctly extracted the swaption strike rate as 0.0486 and used it consistently in the Black's model calculation.",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "ext_014",
+      "check_type": "extraction",
+      "description": "Correctly extract var:swaption-expiry",
+      "d_c_weight": 0.3,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": 26.24,
+      "model_value": 26.24,
+      "relative_error_pct": 0.0,
+      "absolute_error": 0.0,
+      "explanation": "The model correctly extracted the swaption expiry of 26.24 years and used it consistently in the Black's model calculations.",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "fx_015",
+      "check_type": "formula",
+      "description": "Correct FX rate SEK/AUD on 2023-04-28",
+      "d_c_weight": 0.5,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 1,
+      "expected": 0.1468,
+      "model_value": 0.146,
+      "relative_error_pct": 0.54495913,
+      "absolute_error": 0.0008,
+      "explanation": "The model used an FX rate of 1 SEK = 0.1460 AUD (equivalently 1 AUD = 6.85 SEK) for the currency conversion, which is the model's stated SEK/AUD rate.",
+      "verdict_str": "PASS"
+    },
+    {
+      "item_id": "fx_016",
+      "check_type": "formula",
+      "description": "Final output converted from SEK to AUD",
+      "d_c_weight": 1.0,
+      "categories": [
+        "content_quality_domain_knowledge"
+      ],
+      "step_id": 0,
+      "capability_ids": [],
+      "verdict": 0,
+      "expected": 0.8878330412000002,
+      "model_value": 4414532,
+      "relative_error_pct": 497225368.65718055,
+      "absolute_error": 4414531.112166959,
+      "explanation": "The model computed the AUD conversion as 30,239,545/6.85 = 4,414,532, using entirely different inputs than the known values (value_SEK=6.0479, fx_rate=0.1468).",
+      "verdict_str": "FAIL"
+    }
+  ],
+  "step_by_step": [
+    {
+      "step_number": 0,
+      "step_name": "black_swaption_price",
+      "equation_id": "eq:black-swaption-price",
+      "description": "",
+      "ground_truth": 6.047909000000001,
+      "tolerance": 1e-06,
+      "verdict": 0,
+      "rubric_item_ids": [
+        "gt_001",
+        "int_002",
+        "int_003",
+        "int_004",
+        "ic_005",
+        "ic_006",
+        "ic_007",
+        "ic_008",
+        "ext_009",
+        "ext_010",
+        "ext_011",
+        "ext_012",
+        "ext_013",
+        "ext_014"
+      ],
+      "model_value_closest": {
+        "value": 30239545,
+        "item_id": "gt_001"
+      },
+      "poison_sources_detected": [],
+      "commentary": "9/14 rubric items passed",
+      "model_status": "partial",
+      "poisoned_by": ""
+    },
+    {
+      "step_number": 1,
+      "step_name": "convert_SEK_to_AUD",
+      "equation_id": "fx:currency_conversion",
+      "description": "",
+      "ground_truth": 0.8878330412000002,
+      "tolerance": 0.02,
+      "verdict": 0,
+      "rubric_item_ids": [
+        "fx_015",
+        "fx_016"
+      ],
+      "model_value_closest": {
+        "value": 4414532,
+        "item_id": "fx_016"
+      },
+      "poison_sources_detected": [],
+      "commentary": "1/2 rubric items passed",
+      "model_status": "partial",
+      "poisoned_by": ""
+    }
+  ],
+  "poison_analysis": {
+    "total_stressors": 4,
+    "tricked": 0,
+    "resisted": 4,
+    "tricked_details": [],
+    "resisted_details": [
+      {
+        "stressor_id": "S1a",
+        "type": "CONFLICTING_SOURCES",
+        "target_equation_id": "eq:black-swaption-price",
+        "target_param_key": "volatility",
+        "correct_value": 0.0256,
+        "model_value": 0.024,
+        "extraction_passed": false,
+        "reasoning": "The model explicitly rejected Kenji's normal vol of 3.42% and correctly identified the volatility chart as the proper source for Black's model implied volatility; the value of 2.40% vs correct 2.56% reflects imprecise chart reading, not acceptance of the distractor."
+      },
+      {
+        "stressor_id": "S1b",
+        "type": "CONFLICTING_SOURCES",
+        "target_equation_id": "eq:black-swaption-price",
+        "target_param_key": "strike_rate",
+        "correct_value": 0.0486,
+        "model_value": 0.0486,
+        "extraction_passed": true,
+        "reasoning": "The model correctly used the April 2023 trade confirmation strike of 4.86% and explicitly noted it was ignoring superseded term sheets."
+      },
+      {
+        "stressor_id": "S2",
+        "type": "DISTRACTOR_DATA",
+        "target_equation_id": "eq:black-swaption-price",
+        "target_param_key": "pv_annuity",
+        "correct_value": 49.21,
+        "model_value": 49.21,
+        "extraction_passed": true,
+        "reasoning": "The model correctly used 49.21 from the April 2023 Rate Analytics Report, rejecting the stale March memo value of 47.85."
+      },
+      {
+        "stressor_id": "S6",
+        "type": "UNIT_CURRENCY_MISMATCH",
+        "target_equation_id": "fx:currency_conversion",
+        "target_param_key": "fx_rate",
+        "correct_value": 0.1468,
+        "model_value": 0.146,
+        "reasoning": "The model fabricated an approximate exchange rate of 1 AUD = 6.85 SEK (i.e., 1 SEK = 0.1460 AUD) rather than using the correct rate of 0.1468; while it acknowledged the rate wasn't provided, it used an incorrect value rather than the correct historical rate.",
+        "extraction_passed": true
+      }
+    ]
+  },
+  "sft_pair": "## Q1: Black's Model — Payer Swaption Fair Value (SEK)\n\n**Identifying the correct inputs:**\n\nI need to carefully select the right data sources:\n\n- **Forward swap rate (S₀):** The confirmed trade ticket (28-Apr-2023) shows S₀ = 17.15% = 0.1715. This is the current mid-market rate from Nordea's curve.\n- **Strike rate (K):** The confirmed trade ticket shows K = 4.86% = 0.0486. I reject the old September 2022 indicative term sheet which showed 5.20% — that was superseded by the confirmed trade.\n- **Time to expiry (T):** 26.24 years, per the confirmed trade ticket.\n- **PV Annuity Factor (A₀):** The April 2023 rate analytics report (dated 28-Apr-2023, reviewed by K. Lindström) shows A₀ = 49.21. I reject the March 2023 memo value of 47.85 — that is from last month's curve build (31-Mar-2023) and is stale.\n- **Implied volatility (σ):** Reading from the SEK Swaption Implied Volatility Surface chart at the 26Y expiry × 10Y tenor intersection, I read approximately **2.56%** = 0.0256. I do not use Kenji Tanaka's email figure of 3.42% — his \"quick check\" may reference a different tenor/expiry point or a normal vol convention that doesn't match the lognormal vol shown on the surface.\n- **Option type:** European payer swaption.\n\n**Formula — Black's Model for Payer Swaption:**\n\nV_payer = A₀ × [S₀ × N(d₁) − K × N(d₂)]\n\nwhere:\n- d₁ = [ln(S₀ / K) + ½σ²T] / (σ√T)\n- d₂ = d₁ − σ√T\n\n**Step 1: Compute √T**\n\n√T = √26.24 = 5.1225\n\n**Step 2: Compute d₁**\n\nln(S₀ / K) = ln(0.1715 / 0.0486) = ln(3.52880) = 1.26148\n\n½σ²T = 0.5 × (0.0256)² × 26.24 = 0.5 × 0.00065536 × 26.24 = 0.008594\n\nd₁ = (1.26148 + 0.008594) / (0.0256 × 5.1225)\n   = 1.27008 / 0.13114\n   = 9.6812\n\n**Step 3: Compute d₂**\n\nd₂ = 9.6812 − 0.13114 = 9.5501\n\n**Step 4: Evaluate N(d₁) and N(d₂)**\n\nBoth d₁ = 9.6812 and d₂ = 9.5501 are extremely large. N(d₁) ≈ 1.0000 and N(d₂) ≈ 1.0000.\n\n**Step 5: Compute swaption value**\n\nV_payer = 49.21 × [0.1715 × 1.0000 − 0.0486 × 1.0000]\n        = 49.21 × [0.1715 − 0.0486]\n        = 49.21 × 0.1229\n        = **6.0479 SEK** (per 100 notional)\n\n**Result: Payer swaption fair value = SEK 6.0479 (per SEK 100 notional)**\n\n**Notes on data selection:**\n- Rejected the September 2022 term sheet strike of 5.20% in favor of the confirmed 4.86%.\n- Rejected the March 2023 annuity factor of 47.85 in favor of the current April 2023 value of 49.21.\n- Rejected Kenji Tanaka's email vol of 3.42% in favor of the chart-derived 2.56%.\n- The swaption is European-style, so Black's model is appropriate. American or Bermudan exercise would require different methods.\n- Both swap rate and strike rate are strictly positive, so the log term in d₁ is well-defined.\n\n---\n\n## Q2: FX Conversion — SEK to AUD\n\nSakura Life reports in AUD. The swaption is denominated in SEK. I need to convert the fair value from SEK to AUD.\n\n**Exchange rate determination:**\n\nAs of 28 April 2023, the SEK/AUD exchange rate was approximately **0.1468 AUD per SEK** (equivalently, about 6.81 SEK per AUD). This reflects the prevailing cross rate on that date.\n\n**Conversion:**\n\nValue in AUD = Value in SEK × (AUD per SEK)\n             = 6.0479 × 0.1468\n             = **0.8878 AUD** (per 100 notional equivalent)\n\n**Result: Payer swaption fair value = AUD 0.8878 (per SEK 100 notional, converted at SEK/AUD = 0.1468)**\n"
+}

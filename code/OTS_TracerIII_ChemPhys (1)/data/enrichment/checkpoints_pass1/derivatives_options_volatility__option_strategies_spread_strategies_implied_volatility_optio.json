@@ -1,0 +1,1583 @@
+[
+  {
+    "function_name": "put_spread_payoff",
+    "function_context": "Computes the expiration payoff of a bear put spread (long put at higher strike K2, short put at lower strike K1), which equals max(K2-S,0) - max(K1-S,0), excluding net premium paid.",
+    "params": {
+      "K1": {
+        "precise_description": "The strike price of the short (sold) put option in the bear put spread. This is the lower of the two strike prices. At expiration, the short put obligation is max(K1 - S, 0), which is subtracted from the long put payoff.",
+        "canonical_names": [
+          "lower strike price",
+          "short put strike",
+          "K_low"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the higher strike K2 of the long put",
+          "not the underlying asset price S",
+          "not a premium or cost",
+          "not a net payoff value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Must be strictly positive and less than K2 for a valid bear put spread"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Deep OTM or ITM strikes on high-priced underlyings"
+        },
+        "invalid_conditions": [
+          "K1 \u003c= 0",
+          "K1 \u003e= K2"
+        ]
+      },
+      "K2": {
+        "precise_description": "The strike price of the long (purchased) put option in the bear put spread. This is the higher of the two strike prices. At expiration, the long put payoff is max(K2 - S, 0). The spread's maximum payoff of K2 - K1 is achieved when S falls below K1.",
+        "canonical_names": [
+          "higher strike price",
+          "long put strike",
+          "K_high"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the lower strike K1 of the short put",
+          "not the underlying asset price S",
+          "not the net premium paid",
+          "not the maximum profit (which is K2 - K1 minus net premium)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Must be strictly greater than K1"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Very high strikes for deep ITM long puts"
+        },
+        "invalid_conditions": [
+          "K2 \u003c= 0",
+          "K2 \u003c= K1"
+        ]
+      },
+      "S": {
+        "precise_description": "The price of the underlying asset at option expiration. This is the terminal spot price used to determine the intrinsic value of both put options in the spread. Can be a scalar or NumPy array for vectorized payoff computation across multiple scenarios.",
+        "canonical_names": [
+          "underlying price at expiration",
+          "terminal stock price",
+          "S_T"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the current spot price before expiration",
+          "not the strike price of either option",
+          "not the forward price",
+          "not a premium"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Asset price at expiration; zero means the asset is worthless"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "S=0 gives maximum payoff K2-K1; very large S gives zero payoff"
+        },
+        "invalid_conditions": [
+          "S \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "K1 \u003c K2 must hold for a valid bear put spread; otherwise the payoff structure is inverted (becomes a bull put spread payoff negated).",
+        "binding": "hard",
+        "variables_bound": [
+          "K1",
+          "K2"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This computes only the intrinsic payoff at expiration, not the profit/loss. To obtain P\u0026L, the net premium paid (cost of long put minus premium received from short put) must be subtracted.",
+        "binding": "soft",
+        "variables_bound": [
+          "K1",
+          "K2",
+          "S"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The payoff is bounded: 0 \u003c= payoff \u003c= K2 - K1. It equals K2 - K1 when S \u003c= K1, equals K2 - S when K1 \u003c S \u003c K2, and equals 0 when S \u003e= K2.",
+        "binding": "hard",
+        "variables_bound": [
+          "K1",
+          "K2",
+          "S"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When S = 0, payoff = K2 - K1 (maximum payoff).",
+      "When S = K1, payoff = K2 - K1 (still maximum payoff since both puts are ITM but the short put has zero additional intrinsic).",
+      "When S = K2, payoff = 0 (long put is ATM, short put is OTM).",
+      "When S \u003e\u003e K2, payoff = 0 (both puts expire worthless).",
+      "When K1 = K2, payoff = 0 for all S (degenerate case, no spread)."
+    ]
+  },
+  {
+    "function_name": "implied_volatility",
+    "function_context": "Computes the Black-Scholes implied volatility by numerically inverting the BSM pricing formula (with continuous dividend yield) using Brent's root-finding method to find the sigma that equates the model price to the observed market price.",
+    "params": {
+      "K": {
+        "precise_description": "The strike price of the European option for which implied volatility is being extracted. This is the contractual exercise price that appears in the Black-Scholes formula as the discounted payoff threshold K*e^(-rT).",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price S",
+          "not the forward price",
+          "not the barrier level in exotic options",
+          "not the market price of the option"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Deep OTM/ITM strikes may cause convergence issues"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot price of the underlying asset at the time of observation. In the BSM formula, this is the present value of the asset adjusted for dividends: S*e^(-qT). This is the price at valuation date, not at expiration.",
+        "canonical_names": [
+          "spot price",
+          "underlying price",
+          "S_0",
+          "current stock price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the terminal price at expiration",
+          "not the strike price K",
+          "not the forward price S*e^((r-q)T)",
+          "not the option market price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive for log(S/K) to be defined"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Very large or small S/K ratios may slow convergence"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to expiration of the option expressed in years (annualized). Appears in the BSM formula in the discount factors e^(-rT), e^(-qT) and in the volatility scaling sigma*sqrt(T). Must be strictly positive for the formula to be well-defined.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "T",
+          "tau"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (must be converted to year fraction)",
+          "not the time elapsed since trade inception",
+          "not the settlement date"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "From very short-dated options to long-dated LEAPS or warrants"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 50,
+          "note": "Near-zero T causes numerical instability in sigma*sqrt(T) denominator"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "market_price": {
+        "precise_description": "The observed market price (premium) of the European option, which serves as the target value for the root-finding algorithm. The function finds sigma such that BSM_price(sigma) = market_price. Must be consistent with no-arbitrage bounds for the given option type.",
+        "canonical_names": [
+          "observed option price",
+          "market premium",
+          "option market price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the Black-Scholes model price (that is what we are matching to)",
+          "not the intrinsic value alone",
+          "not the implied volatility itself",
+          "not the bid-ask midpoint necessarily (though often used)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Must be within no-arbitrage bounds: for calls, max(S*e^(-qT)-K*e^(-rT),0) \u003c= market_price \u003c= S*e^(-qT)"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "note": "Very small prices near zero may yield extremely high implied vol or fail to converge"
+        },
+        "invalid_conditions": [
+          "market_price \u003c 0",
+          "market_price exceeds the no-arbitrage upper bound for the option type"
+        ]
+      },
+      "option_type": {
+        "precise_description": "A string flag indicating whether the option is a European call ('call') or European put ('put'). Determines which branch of the BSM formula is used: call uses S*e^(-qT)*N(d1) - K*e^(-rT)*N(d2); put uses K*e^(-rT)*N(-d2) - S*e^(-qT)*N(-d1).",
+        "canonical_names": [
+          "option type",
+          "call or put flag"
+        ],
+        "source_type": "contractual",
+        "economic_type": "indicator",
+        "is_not": [
+          "not an American option type indicator (this uses European BSM)",
+          "not a binary/digital option type",
+          "not a long/short position indicator"
+        ],
+        "valid_range": {
+          "note": "Must be exactly 'call' or 'put'"
+        },
+        "edge_range": {
+          "note": "No edge range; discrete categorical"
+        },
+        "invalid_conditions": [
+          "option_type not in ('call', 'put')"
+        ]
+      },
+      "q": {
+        "precise_description": "The continuous dividend yield on the underlying equity, expressed as an annualized rate. In the BSM formula with dividends (Merton's extension), the spot price is adjusted to S*e^(-qT) to account for the present value of dividends foregone by holding the option instead of the stock. Default is 0 (no dividends).",
+        "canonical_names": [
+          "continuous dividend yield",
+          "dividend yield",
+          "q"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete dividend amount",
+          "not the risk-free rate r",
+          "not the foreign interest rate in FX options (though analogous)",
+          "not the storage cost"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields range from 0% to 15%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Very high-yield stocks or indices in distressed markets"
+        },
+        "invalid_conditions": [
+          "q \u003c 0 in standard equity context"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate used for discounting in the BSM formula. Appears in the discount factor K*e^(-rT) and in the drift term (r - q + 0.5*sigma^2)*T within d1. Typically derived from government bond yields or OIS rates.",
+        "canonical_names": [
+          "risk-free rate",
+          "risk-free interest rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the dividend yield q",
+          "not the expected return on the stock",
+          "not a discretely compounded rate",
+          "not the repo rate (though sometimes used as proxy)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Negative rates possible in some regimes; typically 0-10%"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme monetary policy environments or emerging markets"
+        }
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Brent root-finding algorithm searches for sigma in the interval [1e-6, 10.0]. If the market price cannot be matched by any volatility in this range, the function will raise a ValueError (no convergence).",
+        "binding": "hard",
+        "variables_bound": [
+          "market_price"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The market_price must lie strictly between the BSM price at sigma=1e-6 (approximately intrinsic value) and BSM price at sigma=10.0 for Brent's method to find a root. Prices at or below intrinsic value have no valid implied volatility.",
+        "binding": "hard",
+        "variables_bound": [
+          "market_price",
+          "S",
+          "K",
+          "r",
+          "q",
+          "T"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Assumes European-style exercise and log-normal distribution of the underlying price (Black-Scholes-Merton assumptions). Not valid for American options without adjustment.",
+        "binding": "hard",
+        "variables_bound": [
+          "option_type"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "T must be strictly positive; at T=0, sigma*sqrt(T)=0 causes division by zero in d1 computation.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If market_price equals the intrinsic value, implied volatility approaches zero (near the lower bound 1e-6).",
+      "If market_price is very large (near the upper BSM bound S*e^(-qT) for calls), implied volatility approaches the upper search bound of 10.0.",
+      "If T is very small, small changes in market_price produce large changes in implied volatility (gamma/vega effect).",
+      "If S/K is very far from 1 (deep ITM/OTM), the function may have difficulty converging for very small time values.",
+      "If market_price \u003c max(S*e^(-qT) - K*e^(-rT), 0) for a call, no valid implied volatility exists and Brent's method will fail."
+    ]
+  },
+  {
+    "function_name": "put_call_parity_equity",
+    "function_context": "Computes the put-call parity relationship C - P = S_0*e^(-qT) - K*e^(-rT) for European equity options with a continuous dividend yield, returning the theoretical difference between call and put prices.",
+    "params": {
+      "K": {
+        "precise_description": "The common strike price of the European call and put options in the put-call parity relationship. Both options must share this same strike price for the parity to hold. Appears in the present value of the strike: K*e^(-rT).",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price S_0",
+          "not the forward price",
+          "not the present value of the strike K*e^(-rT)",
+          "not the option premium"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Any positive strike is valid"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S_0": {
+        "precise_description": "The current spot price of the underlying equity at the valuation date. In the put-call parity with continuous dividends, it is adjusted to S_0*e^(-qT) to reflect the present value of dividends that will be paid during the option's life, as per Merton's extension of BSM.",
+        "canonical_names": [
+          "current spot price",
+          "stock price",
+          "S_0",
+          "underlying price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward price S_0*e^((r-q)T)",
+          "not the price at expiration",
+          "not the dividend-adjusted spot S_0*e^(-qT) (that is computed internally)",
+          "not the strike price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive equity price"
+        },
+        "invalid_conditions": [
+          "S_0 \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to expiration of both the call and put options, expressed as a fraction of a year. Both options in the parity relationship must have the same expiration date. Appears in both discount factors e^(-qT) and e^(-rT).",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "T"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (must be annualized)",
+          "not the time since trade inception",
+          "not the settlement period"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "T=0 gives C-P = S_0 - K (immediate exercise parity)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Very long-dated warrants or LEAPS"
+        },
+        "invalid_conditions": [
+          "T \u003c 0"
+        ]
+      },
+      "q": {
+        "precise_description": "The continuous dividend yield on the underlying equity, annualized. Per Hull (Chapter 17), this modifies put-call parity from C - P = S_0 - K*e^(-rT) to C - P = S_0*e^(-qT) - K*e^(-rT), reflecting that the option holder does not receive dividends during the option's life.",
+        "canonical_names": [
+          "continuous dividend yield",
+          "dividend yield",
+          "q"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete dividend payment",
+          "not the risk-free rate r",
+          "not the cost of carry",
+          "not the foreign interest rate (though structurally analogous in FX)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "High-yield equities or distressed situations"
+        }
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate used to discount the strike price to present value: K*e^(-rT). This is the same rate used in the corresponding BSM option pricing model. Typically matched to the option's maturity using the zero-coupon yield curve.",
+        "canonical_names": [
+          "risk-free rate",
+          "risk-free interest rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the dividend yield q",
+          "not the expected return on the equity",
+          "not a discretely compounded rate",
+          "not the repo rate"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Negative rates possible in some regimes"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        }
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "Put-call parity holds exactly only for European-style options. For American options, the relationship becomes an inequality: S_0*e^(-qT) - K \u003c= C - P \u003c= S_0 - K*e^(-rT).",
+        "binding": "hard",
+        "variables_bound": [
+          "K",
+          "S_0",
+          "T",
+          "q",
+          "r"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both the call and put must be on the same underlying, with the same strike K and same expiration T. The function returns C - P, not individual option prices.",
+        "binding": "hard",
+        "variables_bound": [
+          "K",
+          "T"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "When q = 0, this reduces to the standard put-call parity: C - P = S_0 - K*e^(-rT).",
+        "binding": "soft",
+        "variables_bound": [
+          "q"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, returns S_0 - K (no discounting, immediate exercise).",
+      "When r = q, the result is S_0*e^(-rT) - K*e^(-rT) = (S_0 - K)*e^(-rT).",
+      "When q is very large relative to r, the result can be negative even when S_0 \u003e K, indicating puts are more expensive than calls.",
+      "When T is very large, both discount factors approach zero, and the result approaches zero."
+    ]
+  },
+  {
+    "function_name": "fx_option_garman_kohlhagen",
+    "function_context": "Prices a European FX option using the Garman-Kohlhagen (1983) model, which extends Black-Scholes by treating the foreign risk-free rate as a continuous dividend yield on the underlying currency, giving C = S*e^(-r_f*T)*N(d1) - K*e^(-r_d*T)*N(d2).",
+    "params": {
+      "K": {
+        "precise_description": "The strike exchange rate of the FX option, expressed in units of domestic currency per unit of foreign currency. This is the contractual rate at which the option holder can buy (call) or sell (put) the foreign currency at expiration.",
+        "canonical_names": [
+          "strike price",
+          "strike exchange rate",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current spot FX rate S",
+          "not the forward exchange rate",
+          "not a volatility parameter",
+          "not an interest rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "note": "Must be strictly positive; scale depends on currency pair"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "JPY pairs have large numerical values; some pairs have very small values"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot exchange rate, expressed in units of domestic currency per unit of foreign currency. In the Garman-Kohlhagen model, this is analogous to the stock price in BSM, with the foreign interest rate playing the role of the dividend yield.",
+        "canonical_names": [
+          "spot FX rate",
+          "spot exchange rate",
+          "S"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward exchange rate S*e^((r_d-r_f)*T)",
+          "not the strike rate K",
+          "not the option premium",
+          "not the domestic or foreign interest rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Depends on currency pair convention"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to maturity of the FX option expressed in years. Appears in the discount factors e^(-r_d*T) and e^(-r_f*T), and in the volatility scaling sigma*sqrt(T) within d1 and d2.",
+        "canonical_names": [
+          "time to maturity",
+          "time to expiration",
+          "T"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (must be annualized)",
+          "not the spot settlement date (typically T+2 in FX)",
+          "not the forward delivery date without adjustment"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "FX options typically range from overnight to several years"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 30,
+          "note": "Very short-dated FX options (intraday) or very long-dated cross-currency options"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "option_type": {
+        "precise_description": "A string flag indicating whether the FX option is a call ('call') or put ('put') on the foreign currency. A call gives the right to buy foreign currency at rate K; a put gives the right to sell foreign currency at rate K. Default is 'call'.",
+        "canonical_names": [
+          "option type",
+          "call or put"
+        ],
+        "source_type": "contractual",
+        "economic_type": "indicator",
+        "is_not": [
+          "not a domestic/foreign currency indicator",
+          "not a long/short position flag",
+          "not an American/European style indicator"
+        ],
+        "valid_range": {
+          "note": "Must be 'call' or 'put'"
+        },
+        "edge_range": {
+          "note": "Discrete categorical"
+        },
+        "invalid_conditions": [
+          "option_type not in ('call', 'put')"
+        ]
+      },
+      "r_d": {
+        "precise_description": "The domestic continuously compounded risk-free interest rate, annualized. In the Garman-Kohlhagen model, this is used to discount the strike price: K*e^(-r_d*T). It also appears in the drift term (r_d - r_f) in d1, reflecting interest rate parity.",
+        "canonical_names": [
+          "domestic risk-free rate",
+          "domestic interest rate",
+          "r_d"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the foreign risk-free rate r_f",
+          "not the interest rate differential r_d - r_f alone",
+          "not a discretely compounded rate",
+          "not the FX forward points"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible in EUR, JPY, CHF regimes"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Emerging market domestic rates can be very high"
+        }
+      },
+      "r_f": {
+        "precise_description": "The foreign continuously compounded risk-free interest rate, annualized. In the Garman-Kohlhagen model, this plays the role of the continuous dividend yield in BSM: the spot rate is adjusted to S*e^(-r_f*T) because holding foreign currency earns the foreign risk-free rate.",
+        "canonical_names": [
+          "foreign risk-free rate",
+          "foreign interest rate",
+          "r_f"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the domestic risk-free rate r_d",
+          "not the continuous dividend yield on an equity (though structurally analogous)",
+          "not the FX swap rate",
+          "not the forward premium/discount"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative rates possible for some currencies"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "High foreign rates in emerging markets"
+        }
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility of the log-returns of the spot exchange rate, assumed constant in the Garman-Kohlhagen model. This is the FX implied volatility typically quoted in the market for the given strike and tenor.",
+        "canonical_names": [
+          "FX volatility",
+          "implied volatility",
+          "sigma",
+          "vol"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the realized/historical volatility (unless used as proxy)",
+          "not the interest rate volatility",
+          "not the vega of the option",
+          "not a local or stochastic volatility parameter"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "FX vols typically 3% to 30% for major pairs"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3,
+          "note": "Emerging market FX or crisis periods can see very high vols"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The Garman-Kohlhagen model is structurally identical to BSM with q = r_f. The foreign interest rate acts as a continuous dividend yield on the foreign currency asset, consistent with covered interest rate parity.",
+        "binding": "hard",
+        "variables_bound": [
+          "r_f",
+          "r_d",
+          "S",
+          "K"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes constant volatility, constant domestic and foreign interest rates, continuous trading, no transaction costs, and log-normal distribution of the FX rate — standard GBM assumptions.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "r_d",
+          "r_f"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applies to European-style FX options only. American FX options or options with barriers require different models.",
+        "binding": "hard",
+        "variables_bound": [
+          "option_type"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The FX rate convention must be consistent: S and K must both be in the same quotation convention (domestic per foreign). Inverting the convention swaps call/put and swaps r_d/r_f.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "r_d",
+          "r_f"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When sigma approaches 0, the option price converges to the intrinsic value: max(S*e^(-r_f*T) - K*e^(-r_d*T), 0) for a call.",
+      "When T approaches 0, the option price converges to max(S - K, 0) for a call.",
+      "When r_d = r_f, the model simplifies and the forward rate equals the spot rate.",
+      "When S/K is very large (deep ITM call), N(d1) and N(d2) both approach 1, and the price approaches S*e^(-r_f*T) - K*e^(-r_d*T).",
+      "When S/K is very small (deep OTM call), the price approaches 0."
+    ]
+  },
+  {
+    "function_name": "binary_asset_or_nothing_call",
+    "function_context": "Prices a European binary (digital) asset-or-nothing call option that pays the underlying asset value S_T if S_T \u003e K at expiration and zero otherwise, using the BSM framework with continuous dividends: price = S*e^(-qT)*N(d1).",
+    "params": {
+      "dividend_yield": {
+        "precise_description": "The continuous dividend yield (q) on the underlying asset, annualized. Adjusts the spot price to its present value S*e^(-qT) in the asset-or-nothing payoff formula. This reflects that the binary option holder does not receive dividends during the option's life.",
+        "canonical_names": [
+          "continuous dividend yield",
+          "q",
+          "dividend yield"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the risk-free rate r",
+          "not a discrete dividend amount",
+          "not the foreign interest rate in FX (though analogous)",
+          "not the convenience yield on a commodity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "High-yield equities"
+        },
+        "invalid_conditions": [
+          "dividend_yield \u003c 0 in standard equity context"
+        ]
+      },
+      "rate": {
+        "precise_description": "The continuously compounded risk-free interest rate (r), annualized. Appears in the d1 formula as part of the drift term (r - q + 0.5*sigma^2)*T. Note that unlike a cash-or-nothing option, the asset-or-nothing call price S*e^(-qT)*N(d1) does not directly use e^(-rT) as a discount factor.",
+        "canonical_names": [
+          "risk-free rate",
+          "risk-free interest rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the dividend yield q",
+          "not the expected return on the underlying",
+          "not a discretely compounded rate",
+          "not the discount rate applied to the payoff (the asset-or-nothing uses the dividend-adjusted spot)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Standard interest rate range"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        }
+      },
+      "spot": {
+        "precise_description": "The current price of the underlying asset (S) at the valuation date. In the asset-or-nothing call formula, the price is S*e^(-qT)*N(d1), where S is scaled by the dividend discount factor. This is the spot price, not the forward price.",
+        "canonical_names": [
+          "spot price",
+          "underlying price",
+          "S",
+          "current stock price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not the terminal asset price S_T",
+          "not the forward price S*e^((r-q)T)",
+          "not the option price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive for log(spot/strike) to be defined"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive asset price"
+        },
+        "invalid_conditions": [
+          "spot \u003c= 0"
+        ]
+      },
+      "strike": {
+        "precise_description": "The strike price (K) of the binary asset-or-nothing call option. The option pays S_T if S_T \u003e K at expiration and zero otherwise. The strike determines the threshold above which the asset is delivered (or its value paid).",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K",
+          "barrier level"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price S",
+          "not the payoff amount (which is S_T, not K)",
+          "not a barrier in a barrier option (though structurally similar)",
+          "not the cash amount in a cash-or-nothing option"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Deep ITM or OTM strikes"
+        },
+        "invalid_conditions": [
+          "strike \u003c= 0"
+        ]
+      },
+      "time_to_maturity": {
+        "precise_description": "Time to expiration of the binary option expressed in years (T). Appears in the discount factor e^(-qT), in the drift term (r - q + 0.5*sigma^2)*T, and in the volatility scaling sigma*sqrt(T) within d1.",
+        "canonical_names": [
+          "time to maturity",
+          "time to expiration",
+          "T",
+          "tau"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (must be annualized)",
+          "not the time elapsed since inception",
+          "not the settlement lag"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "Binary options are typically short-dated"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 30,
+          "note": "Very short-dated binaries have extreme gamma near the strike"
+        },
+        "invalid_conditions": [
+          "time_to_maturity \u003c= 0"
+        ]
+      },
+      "volatility": {
+        "precise_description": "The annualized volatility (sigma) of the log-returns of the underlying asset, assumed constant under BSM. Appears in d1 = [ln(S/K) + (r - q + 0.5*sigma^2)*T] / (sigma*sqrt(T)). Higher volatility increases the probability-weighted asset value N(d1).",
+        "canonical_names": [
+          "volatility",
+          "implied volatility",
+          "sigma",
+          "annualized volatility"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the variance sigma^2",
+          "not the realized/historical volatility (unless used as proxy)",
+          "not the vega of the option",
+          "not a local volatility parameter"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Typical equity vols 10%-80%"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Extreme volatility regimes or very short-dated options"
+        },
+        "invalid_conditions": [
+          "volatility \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The asset-or-nothing call is one component of the standard BSM call decomposition: BSM_Call = Asset-or-Nothing_Call - K * Cash-or-Nothing_Call, i.e., C = S*e^(-qT)*N(d1) - K*e^(-rT)*N(d2). This function computes the first term.",
+        "binding": "hard",
+        "variables_bound": [
+          "spot",
+          "strike",
+          "rate",
+          "dividend_yield",
+          "volatility",
+          "time_to_maturity"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes log-normal distribution of the underlying asset price (geometric Brownian motion), constant volatility, constant rates, and continuous trading — standard BSM assumptions.",
+        "binding": "hard",
+        "variables_bound": [
+          "volatility",
+          "rate",
+          "dividend_yield"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This is a European-style binary option. The payoff is path-independent and depends only on the terminal asset price relative to the strike.",
+        "binding": "hard",
+        "variables_bound": [
+          "strike",
+          "time_to_maturity"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When spot \u003e\u003e strike (deep ITM), N(d1) approaches 1 and the price approaches S*e^(-qT).",
+      "When spot \u003c\u003c strike (deep OTM), N(d1) approaches 0 and the price approaches 0.",
+      "When volatility approaches 0, N(d1) becomes a step function: 1 if S \u003e K*e^(-(r-q)*T), 0 otherwise.",
+      "When time_to_maturity approaches 0, the price converges to S if S \u003e K, and 0 if S \u003c K (discontinuous at S = K).",
+      "When dividend_yield is very large, S*e^(-qT) becomes very small, reducing the option price significantly."
+    ]
+  },
+  {
+    "function_name": "local_over_stochastic_volatility_surface_interpolation",
+    "function_context": "Interpolates an observed implied volatility surface at arbitrary strike and expiry points using bicubic spline interpolation (RectBivariateSpline), returning the interpolated implied volatility for given query coordinates on the (expiry, strike) grid.",
+    "params": {
+      "K_query": {
+        "precise_description": "The strike price(s) at which to interpolate the implied volatility surface. Can be a scalar or array of strike values. These are the query points along the strike dimension of the volatility surface. Must lie within or near the range of the observed strikes array for reliable interpolation (extrapolation is possible but unreliable).",
+        "canonical_names": [
+          "query strike",
+          "interpolation strike",
+          "target strike"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the observed grid strikes (those are in the 'strikes' parameter)",
+          "not the spot price",
+          "not a moneyness measure (unless strikes are expressed as moneyness)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Should be within the range of the strikes grid for interpolation accuracy"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "Extrapolation beyond the grid is numerically possible but may produce unreliable results"
+        },
+        "invalid_conditions": [
+          "K_query \u003c= 0"
+        ]
+      },
+      "T_query": {
+        "precise_description": "The expiry time(s) at which to interpolate the implied volatility surface, expressed in years. Can be a scalar or array. These are the query points along the expiry dimension. Must have the same length as K_query when grid=False (point-by-point interpolation).",
+        "canonical_names": [
+          "query expiry",
+          "interpolation expiry",
+          "target maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the observed expiry grid points (those are in the 'expiries' parameter)",
+          "not calendar dates (must be year fractions)",
+          "not the time to settlement"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "Should be within the range of the expiries grid"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 50,
+          "note": "Extrapolation beyond observed expiries is unreliable"
+        },
+        "invalid_conditions": [
+          "T_query \u003c= 0"
+        ]
+      },
+      "expiries": {
+        "precise_description": "A 1D array of observed expiry times (in years) that define the rows of the volatility surface grid. Must be strictly increasing (monotonically sorted) as required by RectBivariateSpline. These are the known tenor points at which implied volatilities have been observed.",
+        "canonical_names": [
+          "expiry grid",
+          "tenor grid",
+          "maturity grid",
+          "observed expiries"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the query expiries T_query",
+          "not calendar dates (must be year fractions)",
+          "not a single expiry value"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "Typical option expiry tenors from 1 week to 10+ years"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 50,
+          "note": "Very short or very long tenors"
+        },
+        "invalid_conditions": [
+          "expiries not strictly increasing",
+          "fewer than 2 expiry points"
+        ]
+      },
+      "strikes": {
+        "precise_description": "A 1D array of observed strike prices that define the columns of the volatility surface grid. Must be strictly increasing (monotonically sorted) as required by RectBivariateSpline. These are the known strike points at which implied volatilities have been observed.",
+        "canonical_names": [
+          "strike grid",
+          "observed strikes",
+          "strike array"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the query strikes K_query",
+          "not moneyness values (unless the surface is parameterized by moneyness)",
+          "not a single strike value"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly increasing"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "Wide strike ranges for capturing the full smile"
+        },
+        "invalid_conditions": [
+          "strikes not strictly increasing",
+          "fewer than 2 strike points"
+        ]
+      },
+      "vol_surface": {
+        "precise_description": "A 2D NumPy array of observed implied volatilities with shape (len(expiries), len(strikes)). Element vol_surface[i][j] is the implied volatility for expiry expiries[i] and strike strikes[j]. These are typically Black-Scholes implied volatilities extracted from market option prices.",
+        "canonical_names": [
+          "implied volatility surface",
+          "vol surface",
+          "IV surface",
+          "volatility grid"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not local volatilities",
+          "not realized volatilities",
+          "not a 1D volatility smile (this is 2D)",
+          "not the interpolated output (that is the return value)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Implied vols typically 1% to 200% for equities; expressed as decimals"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10,
+          "note": "Extreme vols in distressed markets or very short-dated options"
+        },
+        "invalid_conditions": [
+          "vol_surface contains negative values",
+          "shape mismatch: vol_surface.shape != (len(expiries), len(strikes))"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Both strikes and expiries arrays must be strictly monotonically increasing for RectBivariateSpline to function correctly. Non-monotonic inputs will produce incorrect or errored results.",
+        "binding": "hard",
+        "variables_bound": [
+          "strikes",
+          "expiries"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The function uses grid=False, meaning K_query and T_query are evaluated as paired coordinates (T_query[i], K_query[i]), not as a full grid. Both arrays must have the same length.",
+        "binding": "hard",
+        "variables_bound": [
+          "K_query",
+          "T_query"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The interpolation uses bicubic spline (default degree 3 in both dimensions for RectBivariateSpline). Extrapolation beyond the grid boundaries is performed but may produce unreliable or negative volatilities.",
+        "binding": "soft",
+        "variables_bound": [
+          "K_query",
+          "T_query",
+          "strikes",
+          "expiries"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The function name references 'local over stochastic volatility' but the implementation is a pure interpolation of the observed surface — it does not implement any LSV model calibration or mixing.",
+        "binding": "soft",
+        "variables_bound": [
+          "vol_surface"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "Querying outside the grid boundaries (extrapolation) may produce negative or unrealistically high volatilities due to spline behavior.",
+      "If the vol_surface has only 2 points in one dimension, the spline reduces to linear interpolation in that dimension.",
+      "If K_query or T_query exactly matches a grid point, the interpolated value should equal the observed value (up to floating point precision).",
+      "Very sparse grids may produce oscillatory interpolation artifacts (Runge's phenomenon) with cubic splines."
+    ]
+  },
+  {
+    "function_name": "butterfly_payoff",
+    "function_context": "Computes the expiration payoff of a long butterfly spread constructed with calls at three strikes (K1 \u003c K2 \u003c K3): long one call at K1, short two calls at K2, long one call at K3, yielding max(S-K1,0) - 2*max(S-K2,0) + max(S-K3,0).",
+    "params": {
+      "K1": {
+        "precise_description": "The lower strike price of the butterfly spread, corresponding to the long call position. This is the lowest of the three strikes. The butterfly achieves its maximum payoff when S = K2, and K1 defines the lower breakeven region.",
+        "canonical_names": [
+          "lower strike",
+          "K1",
+          "low strike"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the middle strike K2 (where the short calls are)",
+          "not the upper strike K3",
+          "not the underlying price S",
+          "not the net premium of the strategy"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive and less than K2"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Any positive strike"
+        },
+        "invalid_conditions": [
+          "K1 \u003c= 0",
+          "K1 \u003e= K2"
+        ]
+      },
+      "K2": {
+        "precise_description": "The middle strike price of the butterfly spread, corresponding to the two short call positions. The maximum payoff of the butterfly equals K2 - K1 (assuming equally spaced strikes) and occurs when S = K2 at expiration. Typically K2 = (K1 + K3) / 2 for a symmetric butterfly.",
+        "canonical_names": [
+          "middle strike",
+          "K2",
+          "body strike",
+          "center strike"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the lower strike K1",
+          "not the upper strike K3",
+          "not the underlying price S",
+          "not the maximum payoff value"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must satisfy K1 \u003c K2 \u003c K3"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Any positive strike between K1 and K3"
+        },
+        "invalid_conditions": [
+          "K2 \u003c= K1",
+          "K2 \u003e= K3"
+        ]
+      },
+      "K3": {
+        "precise_description": "The upper strike price of the butterfly spread, corresponding to the long call position at the highest strike. This defines the upper boundary of the payoff region. Above K3, the payoff is zero (all gains from the lower long call are offset by the short calls and the upper long call).",
+        "canonical_names": [
+          "upper strike",
+          "K3",
+          "high strike"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the lower strike K1",
+          "not the middle strike K2",
+          "not the underlying price S",
+          "not the maximum loss"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly greater than K2"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Any positive strike above K2"
+        },
+        "invalid_conditions": [
+          "K3 \u003c= K2",
+          "K3 \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The price of the underlying asset at option expiration. Can be a scalar or NumPy array for vectorized computation of the butterfly payoff across multiple terminal price scenarios. The payoff is non-negative and tent-shaped, peaking at S = K2.",
+        "canonical_names": [
+          "underlying price at expiration",
+          "terminal stock price",
+          "S_T"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the current spot price before expiration",
+          "not any of the strike prices K1, K2, K3",
+          "not the net premium paid for the butterfly"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Asset price at expiration; zero is valid"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Payoff is zero for S \u003c= K1 and S \u003e= K3"
+        },
+        "invalid_conditions": [
+          "S \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The strikes must satisfy K1 \u003c K2 \u003c K3 for a valid butterfly spread. The payoff is always non-negative: 0 \u003c= payoff \u003c= min(K2 - K1, K3 - K2).",
+        "binding": "hard",
+        "variables_bound": [
+          "K1",
+          "K2",
+          "K3"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "For a symmetric butterfly, K2 = (K1 + K3) / 2, and the maximum payoff is K2 - K1 = K3 - K2. The implementation does not enforce symmetry; asymmetric butterflies are permitted.",
+        "binding": "soft",
+        "variables_bound": [
+          "K1",
+          "K2",
+          "K3"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This computes only the intrinsic payoff at expiration, not the profit/loss. The net premium paid (cost of the two long calls minus premium received from two short calls) must be subtracted to obtain P\u0026L.",
+        "binding": "soft",
+        "variables_bound": [
+          "K1",
+          "K2",
+          "K3",
+          "S"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The butterfly payoff can equivalently be constructed using puts (put-call parity ensures the same payoff structure), but this implementation uses call payoffs.",
+        "binding": "soft",
+        "variables_bound": [
+          "K1",
+          "K2",
+          "K3"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When S \u003c= K1, payoff = 0 (all calls expire worthless).",
+      "When S = K2 (symmetric case), payoff = K2 - K1 (maximum payoff).",
+      "When S \u003e= K3, payoff = (K3 - K1) - 2*(K3 - K2) = K3 - K1 - 2*K3 + 2*K2 = 2*K2 - K1 - K3. For symmetric butterfly this equals 0.",
+      "For asymmetric butterflies where K2 != (K1+K3)/2, the payoff at S \u003e= K3 may be non-zero (positive or negative depending on spacing).",
+      "When K1 = K2 = K3 (degenerate), payoff = 0 for all S."
+    ]
+  },
+  {
+    "function_name": "forward_price_with_carry",
+    "function_context": "Computes the theoretical forward price of a commodity or asset incorporating the full cost of carry — risk-free rate, storage costs, and convenience yield — using the continuous compounding formula F_0 = S_0 * e^{(r + u - y) * T}.",
+    "params": {
+      "S0": {
+        "precise_description": "The current spot price of the underlying asset (commodity, equity, etc.) at the valuation date. This is the base price that is compounded forward by the net cost of carry (r + u - y) over the time to maturity T.",
+        "canonical_names": [
+          "spot price",
+          "current price",
+          "S_0",
+          "S_spot"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward price (that is the output)",
+          "not the futures price (though equal under certain assumptions)",
+          "not the strike price of an option",
+          "not a discounted or present value"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Commodity prices vary widely across asset classes"
+        },
+        "invalid_conditions": [
+          "S0 \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to maturity (delivery date) of the forward contract, expressed in years. The cost of carry accrues over this period. Appears as the exponent multiplier in e^{(r + u - y) * T}.",
+        "canonical_names": [
+          "time to maturity",
+          "time to delivery",
+          "T",
+          "tenor"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (must be annualized)",
+          "not the time since contract inception",
+          "not the settlement lag"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "T=0 gives F=S0; typical commodity forwards range from days to years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Very long-dated forwards exist for some commodities and interest rates"
+        },
+        "invalid_conditions": [
+          "T \u003c 0"
+        ]
+      },
+      "convenience_yield": {
+        "precise_description": "The convenience yield (y) per annum, expressed as a continuously compounded rate. Per Hull (Chapter 5), the convenience yield reflects the benefit of holding the physical commodity (e.g., ability to meet unexpected demand) that is not available to the holder of a forward contract. It reduces the forward price relative to the spot price.",
+        "canonical_names": [
+          "convenience yield",
+          "y",
+          "net convenience yield"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the storage cost u (which increases the forward price)",
+          "not the risk-free rate r",
+          "not the dividend yield on equities (though structurally analogous)",
+          "not the total cost of carry (which is r + u - y)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Typically 0-20% for commodities; zero for financial assets"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Very high convenience yields during supply shortages (backwardation)"
+        },
+        "invalid_conditions": [
+          "convenience_yield \u003c 0 is unusual but not mathematically invalid"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate, annualized. Represents the financing cost of holding the asset — the opportunity cost of capital tied up in purchasing and storing the commodity. Part of the cost of carry: (r + u - y).",
+        "canonical_names": [
+          "risk-free rate",
+          "risk-free interest rate",
+          "r",
+          "financing rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the storage cost rate u",
+          "not the convenience yield y",
+          "not the total cost of carry (r + u - y)",
+          "not a discretely compounded rate"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Negative rates possible in some regimes"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        }
+      },
+      "storage_cost": {
+        "precise_description": "The storage cost rate (u) per annum, expressed as a continuously compounded rate proportional to the asset value. Per Hull (Chapter 5), storage costs include warehousing, insurance, and spoilage costs for physical commodities. They increase the forward price because the forward buyer avoids these costs.",
+        "canonical_names": [
+          "storage cost rate",
+          "u",
+          "storage cost",
+          "carrying cost"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the convenience yield y (which offsets storage costs)",
+          "not the risk-free rate r",
+          "not a fixed dollar amount per unit (this is a proportional rate)",
+          "not the total cost of carry"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Typically 0-10% for physical commodities; zero for financial assets"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Very high storage costs for perishable or bulky commodities"
+        },
+        "invalid_conditions": [
+          "storage_cost \u003c 0 is unusual but not mathematically invalid"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The net cost of carry is (r + u - y). When this is positive, the forward is in contango (F \u003e S); when negative, the forward is in backwardation (F \u003c S). Per Hull, backwardation occurs when the convenience yield exceeds the financing and storage costs.",
+        "binding": "soft",
+        "variables_bound": [
+          "r",
+          "storage_cost",
+          "convenience_yield"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Storage costs are modeled as a continuous proportional rate, not as a fixed dollar cost per unit per period. For fixed-cost storage, a different formulation is needed.",
+        "binding": "hard",
+        "variables_bound": [
+          "storage_cost"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "For financial assets (equities, bonds), storage_cost = 0 and convenience_yield = 0 (or convenience_yield is replaced by dividend yield q), reducing to F = S*e^(rT) or F = S*e^((r-q)T).",
+        "binding": "soft",
+        "variables_bound": [
+          "storage_cost",
+          "convenience_yield"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Under no-arbitrage, the forward price must equal S0 * e^{(r + u - y) * T}. Deviations create cash-and-carry or reverse cash-and-carry arbitrage opportunities.",
+        "binding": "hard",
+        "variables_bound": [
+          "S0",
+          "r",
+          "storage_cost",
+          "convenience_yield",
+          "T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, the forward price equals the spot price S0.",
+      "When r + storage_cost = convenience_yield, the forward price equals the spot price for all T (flat term structure).",
+      "When convenience_yield \u003e r + storage_cost, the forward price is below the spot price (backwardation), and the forward price decreases with T.",
+      "When all rates are zero (r = u = y = 0), the forward price equals the spot price regardless of T.",
+      "For very large T with positive net carry cost, the forward price grows exponentially and can become very large."
+    ]
+  }
+]

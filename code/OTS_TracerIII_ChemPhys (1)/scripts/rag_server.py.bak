@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""
+rag_server.py — TRACER-KB live semantic search API over LanceDB.
+
+FastAPI server exposing:
+  POST /search          — semantic search over any table
+  GET  /function/{name} — full function record + linked params/citations
+  GET  /param/{key}     — all param slots with that key
+  POST /rag_check       — verify text against chunk store
+  GET  /similar_functions/{name}?top_k=10
+
+Usage:
+    pip install fastapi uvicorn lancedb
+    uvicorn scripts.rag_server:app --port 7654 --reload
+
+Or directly:
+    python3 scripts/rag_server.py
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LANCEDB_DIR = REPO_ROOT / "lancedb"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings"
+EMBED_MODEL = "qwen/qwen3-embedding-8b"
+EMBED_DIM = 4096
+QUERY_PREFIX = "Instruct: Represent this query to find relevant financial knowledge\nQuery: "
+
+
+def _embed_query(api_key: str, text: str) -> list[float]:
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    body = {"model": EMBED_MODEL, "input": [QUERY_PREFIX + text]}
+    for attempt in range(3):
+        try:
+            with httpx.Client(timeout=60.0) as h:
+                r = h.post(OPENROUTER_URL, headers=headers, json=body)
+                r.raise_for_status()
+            return r.json()["data"][0]["embedding"]
+        except Exception as e:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+    return [0.0] * EMBED_DIM
+
+
+def _list_tables_safe(db: Any) -> list[str]:
+    r = db.list_tables()
+    return r.tables if hasattr(r, "tables") else list(r)
+
+
+def create_app():
+    try:
+        from fastapi import FastAPI, HTTPException, Query as QParam  # noqa: PLC0415
+        from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
+        from pydantic import BaseModel  # noqa: PLC0415
+    except ImportError:
+        print("Install fastapi and uvicorn: pip install fastapi uvicorn", file=sys.stderr)
+        sys.exit(1)
+
+    import lancedb  # noqa: PLC0415
+
+    app = FastAPI(title="TRACER-KB RAG Server", version="1.0.0")
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+    def _db():
+        return lancedb.connect(str(LANCEDB_DIR))
+
+    class SearchRequest(BaseModel):
+        query: str
+        table: str = "chunks"
+        top_k: int = 5
+        threshold: float = 0.0
+
+    class RAGCheckRequest(BaseModel):
+        text: str
+        table: str = "chunks"
+        threshold: float = 0.5
+
+    @app.get("/health")
+    def health():
+        db = _db()
+        return {"status": "ok", "tables": _list_tables_safe(db)}
+
+    @app.post("/search")
+    def search(req: SearchRequest):
+        api_key = os.environ.get("OPENROUTER_API_KEY", "")
+        if not api_key:
+            raise HTTPException(500, "OPENROUTER_API_KEY not set")
+        db = _db()
+        if req.table not in _list_tables_safe(db):
+            raise HTTPException(404, f"Table not found: {req.table}")
+        vec = _embed_query(api_key, req.query)
+        tbl = db.open_table(req.table)
+        results = tbl.search(vec).limit(req.top_k * 2).to_list()
+        out = []
+        for row in results:
+            score = 1.0 - row.get("_distance", 1.0)
+            if score >= req.threshold:
+                r = {k: v for k, v in row.items() if k != "_distance"}
+                r["_score"] = round(score, 4)
+                out.append(r)
+        out.sort(key=lambda x: x["_score"], reverse=True)
+        return out[:req.top_k]
+
+    @app.get("/function/{func_name}")
+    def get_function(func_name: str):
+        db = _db()
+        tables = _list_tables_safe(db)
+        result: dict[str, Any] = {"func_name": func_name}
+        if "functions" in tables:
+            rows = db.open_table("functions").search([0]*EMBED_DIM).where(f"func_name = '{func_name}'").limit(1).to_list()
+            if rows:
+                result["function"] = {k: v for k, v in rows[0].items() if k not in ("embedding", "_distance")}
+        if "params" in tables:
+            try:
+                rows = db.open_table("params").search([0]*EMBED_DIM).where(f"func_name = '{func_name}'").limit(50).to_list()
+                result["params"] = [{k: v for k, v in r.items() if k not in ("embedding", "_distance")} for r in rows]
+            except Exception:
+                result["params"] = []
+        if "citations" in tables:
+            try:
+                rows = db.open_table("citations").search([0]*EMBED_DIM).where(f"func_name = '{func_name}'").limit(20).to_list()
+                result["citations"] = [{k: v for k, v in r.items() if k != "_distance"} for r in rows]
+            except Exception:
+                result["citations"] = []
+        if "panel_content" in tables:
+            try:
+                rows = db.open_table("panel_content").search([0]*EMBED_DIM).where(f"func_name = '{func_name}'").limit(1).to_list()
+                if rows:
+                    result["panel_content"] = {k: v for k, v in rows[0].items() if k != "_distance"}
+            except Exception:
+                pass
+        return result
+
+    @app.get("/param/{param_key}")
+    def get_param(param_key: str):
+        db = _db()
+        tables = _list_tables_safe(db)
+        if "params" not in tables:
+            raise HTTPException(404, "params table not found")
+        rows = db.open_table("params").search([0]*EMBED_DIM).where(f"param_key = '{param_key}'").limit(100).to_list()
+        return [{k: v for k, v in r.items() if k not in ("embedding", "_distance")} for r in rows]
+
+    @app.post("/rag_check")
+    def rag_check(req: RAGCheckRequest):
+        api_key = os.environ.get("OPENROUTER_API_KEY", "")
+        if not api_key:
+            raise HTTPException(500, "OPENROUTER_API_KEY not set")
+        db = _db()
+        vec = _embed_query(api_key, req.text)
+        tbl = db.open_table(req.table)
+        results = tbl.search(vec).limit(5).to_list()
+        out = []
+        for row in results:
+            score = 1.0 - row.get("_distance", 1.0)
+            if score >= req.threshold:
+                out.append({
+                    "source": row.get("source", ""),
+                    "pages_json": row.get("pages_json", "[]"),
+                    "quote": row.get("text", "")[:300],
+                    "similarity": round(score, 4),
+                })
+        return sorted(out, key=lambda x: x["similarity"], reverse=True)
+
+    @app.get("/similar_functions/{func_name}")
+    def similar_functions(func_name: str, top_k: int = QParam(default=10)):
+        db = _db()
+        tables = _list_tables_safe(db)
+        if "functions" not in tables:
+            raise HTTPException(404, "functions table not found")
+        # Get this function's embedding.
+        rows = db.open_table("functions").search([0]*EMBED_DIM).where(f"func_name = '{func_name}'").limit(1).to_list()
+        if not rows or "embedding" not in rows[0]:
+            raise HTTPException(404, f"function {func_name} not found or not embedded")
+        vec = rows[0]["embedding"]
+        results = db.open_table("functions").search(vec).limit(top_k + 2).to_list()
+        out = []
+        for r in results:
+            if r.get("func_name") == func_name:
+                continue
+            score = 1.0 - r.get("_distance", 1.0)
+            out.append({
+                "func_name": r.get("func_name"),
+                "domain": r.get("domain", ""),
+                "description": r.get("description", "")[:150],
+                "_score": round(score, 4),
+            })
+        return out[:top_k]
+
+    @app.get("/citation_coverage")
+    def citation_coverage():
+        db = _db()
+        tables = _list_tables_safe(db)
+        if "grounding_qa" not in tables:
+            return {"error": "grounding_qa table not populated yet (run pass 1)"}
+        rows = db.open_table("grounding_qa").to_list()
+        scores = [float(r.get("grounding_score", 0)) for r in rows]
+        needs_review = [r for r in rows if r.get("review_flag") == "NEEDS_REVIEW"]
+        return {
+            "total_params": len(scores),
+            "avg_score": round(sum(scores) / max(1, len(scores)), 3),
+            "needs_review_count": len(needs_review),
+            "histogram": {
+                "0.0-0.4": sum(1 for s in scores if s < 0.4),
+                "0.4-0.6": sum(1 for s in scores if 0.4 <= s < 0.6),
+                "0.6-0.8": sum(1 for s in scores if 0.6 <= s < 0.8),
+                "0.8-1.0": sum(1 for s in scores if s >= 0.8),
+            },
+            "top_needs_review": [
+                {"func_name": r.get("func_name"), "param_name": r.get("param_name"),
+                 "score": round(float(r.get("grounding_score", 0)), 3)}
+                for r in sorted(needs_review, key=lambda x: x.get("grounding_score", 0))[:20]
+            ],
+        }
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    try:
+        import uvicorn  # noqa: PLC0415
+    except ImportError:
+        print("Install uvicorn: pip install fastapi uvicorn", file=sys.stderr)
+        sys.exit(1)
+    port = int(os.environ.get("RAG_PORT", 7654))
+    print(f"Starting RAG server on http://localhost:{port}", file=sys.stderr)
+    uvicorn.run(app, host="0.0.0.0", port=port)

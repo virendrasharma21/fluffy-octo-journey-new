@@ -1,0 +1,492 @@
+[
+  {
+    "function_name": "conformity_index",
+    "function_context": "Computes the RTOG conformity index CI = V_RI / V_TV, the ratio of the prescription-isodose volume to the delineated target volume, as a dimensionless plan-quality figure-of-merit.",
+    "params": {
+      "V_body_prescription": {
+        "precise_description": "Target volume V_TV: the geometric volume (m^3) of the delineated target (GTV/CTV/PTV) being irradiated. It is the denominator of the conformity ratio and sets the reference against which the isodose footprint is judged.",
+        "canonical_names": [
+          "target volume V_TV",
+          "PTV volume"
+        ],
+        "source_type": "measured",
+        "economic_type": "volume",
+        "is_not": [
+          "not the prescription-isodose volume V_RI (this is the target volume in the denominator)",
+          "not the body/external contour volume despite the parameter name",
+          "not the volume of target covered by the prescription isodose (that is the intersection TV_PIV used in Paddick CI)",
+          "not a fractional/normalised volume (this is an absolute geometric volume)"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "typical clinical target volumes from ~0.001 cc (SRS) to thousands of cc, expressed in m^3"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.1,
+          "note": "sub-millimetre micro-targets up to very large palliative fields"
+        },
+        "invalid_conditions": [
+          "zero target volume (division undefined)",
+          "negative volume"
+        ]
+      },
+      "V_prescription": {
+        "precise_description": "Reference prescription-isodose volume V_RI: the tissue volume (m^3) enclosed by the prescription-dose isodose surface, i.e. all voxels receiving at least the prescribed dose (commonly the 95-100% isodose cloud). It is the numerator and represents the spatial footprint of the therapeutic high-dose region.",
+        "canonical_names": [
+          "reference isodose volume V_RI",
+          "prescription isodose volume PIV"
+        ],
+        "source_type": "derived",
+        "economic_type": "volume",
+        "is_not": [
+          "not the target volume V_TV (this is the isodose volume in the numerator)",
+          "not the target-covered-by-isodose intersection TV_PIV (this includes spillage outside the target)",
+          "not the 50% isodose volume V_50% used in the gradient index",
+          "not a prescribed dose value (this is a volume, not a dose)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.01,
+          "note": "non-negative volume in same units as denominator"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "very small for tight SRS or very large for poorly conformal plans"
+        },
+        "invalid_conditions": [
+          "negative volume"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "Numerator and denominator volumes must be expressed in the same units so the ratio is dimensionless.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_prescription",
+          "V_body_prescription"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are both volumes given in consistent units so the ratio is dimensionless? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Target volume must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_body_prescription"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "V_body_prescription \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "This is the simple RTOG ratio CI=V_RI/V_TV, which conflates coverage and selectivity and does not encode spatial overlap (unlike the Paddick CI).",
+        "binding": "soft",
+        "variables_bound": [
+          "V_prescription",
+          "V_body_prescription"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as the RTOG volume ratio (not the Paddick or conformation-number metric requiring intersection volume)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "V_body_prescription -\u003e 0 yields division by zero (infinite CI)",
+      "V_prescription = 0 yields CI = 0 (complete target miss)",
+      "CI = 1 exactly when isodose volume equals target volume (perfect by this metric, though spatial overlap unverified)",
+      "CI \u003e\u003e 1 for very large isodose spill relative to a tiny target"
+    ]
+  },
+  {
+    "function_name": "dvh_metric_d95",
+    "function_context": "Returns D95 (or general Dx): the absorbed dose (Gy) received by at least fraction f of a structure, read as the nearest-rank order statistic from an ascending-sorted per-voxel dose array.",
+    "params": {
+      "dose_array": {
+        "precise_description": "One-dimensional sequence of per-voxel absorbed-dose samples (Gy) for a single delineated structure, REQUIRED to be sorted in ASCENDING order. Its length N is the voxel count defining the empirical cumulative dose distribution; the returned value is the element at rank index int((1-f)*N).",
+        "canonical_names": [
+          "voxel dose array",
+          "DVH dose samples D(r)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a descending-sorted array (ascending order is required for the index logic)",
+          "not a cumulative DVH curve (this is the raw voxel-dose array)",
+          "not biologically-weighted EQD2/BED doses unless pre-converted (these are physical absorbed doses)",
+          "not a multi-structure array (must be one masked structure)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "per-voxel absorbed dose 0 to ~100 Gy (Gy = J/kg)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300,
+          "note": "high single-fraction SRS/SBRT or brachytherapy hot spots"
+        },
+        "invalid_conditions": [
+          "negative dose values",
+          "unsorted array (violates the nearest-rank index assumption)",
+          "empty array (index error)"
+        ]
+      },
+      "volume_fraction_target": {
+        "precise_description": "Target cumulative volume fraction f to be covered, dimensionless in (0,1), default 0.95 for D95. The complement (1-f) is the lower-tail population fraction, so the returned order statistic sits at ascending index int((1-f)*N). Values 0.98, 0.50, 0.90 reproduce D98, D50, D90.",
+        "canonical_names": [
+          "coverage volume fraction f",
+          "Dx percentile fraction"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a percentage (this is a fraction in (0,1), not 0-100)",
+          "not the complementary lower-tail fraction 1-f",
+          "not a dose threshold in Gy (that is for Vx metrics)",
+          "not the returned dose value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "open interval (0,1) for a meaningful coverage percentile"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 0.99,
+          "note": "extreme percentiles such as D99 or D1 surrogate"
+        },
+        "invalid_conditions": [
+          "f \u003c= 0 or f \u003e= 1 (degenerate index out of bounds)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "dose_array must be sorted in ascending order for the nearest-rank index to return the correct percentile.",
+        "binding": "hard",
+        "variables_bound": [
+          "dose_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the dose array sorted in ascending order before indexing? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Voxels are assumed equal-volume so a count-based rank index equals a volume-fraction percentile.",
+        "binding": "soft",
+        "variables_bound": [
+          "dose_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume equal-volume voxels so voxel rank equals volume fraction? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Returns a nearest-rank (non-interpolated) order statistic, not a linearly interpolated percentile.",
+        "binding": "soft",
+        "variables_bound": [
+          "dose_array",
+          "volume_fraction_target"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as a non-interpolated nearest-rank order statistic? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "f must lie strictly in (0,1) to give an in-bounds index.",
+        "binding": "hard",
+        "variables_bound": [
+          "volume_fraction_target"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c volume_fraction_target \u003c 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "f=1 gives idx=0 (returns minimum dose)",
+      "f-\u003e0 gives idx=N which is out of bounds (index error)",
+      "empty dose_array raises index error",
+      "with small N the index quantization makes D95 coarse"
+    ]
+  },
+  {
+    "function_name": "dvh_metric_v20",
+    "function_context": "Returns Vx (default V20): the dimensionless fraction of a structure's voxels receiving an absorbed dose at or above a threshold x, i.e. the cumulative DVH value at dose x.",
+    "params": {
+      "dose_array": {
+        "precise_description": "One-dimensional (flattened) array of per-voxel absorbed-dose values (Gy) sampling the delineated structure. Each element is one equal-volume voxel, so the element-count fraction with D \u003e= threshold equals the physical volume fraction; this is the discrete realization of D(r) over the structure.",
+        "canonical_names": [
+          "voxel dose array",
+          "structure dose distribution D(r)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a single dose scalar (this is the full per-voxel array)",
+          "not required to be sorted (mean of a boolean mask is order-independent)",
+          "not a cumulative DVH curve (this is the raw array)",
+          "not biologically-weighted dose unless pre-converted"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "per-voxel absorbed dose 0 to ~100 Gy"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300,
+          "note": "high SRS/SBRT or brachytherapy doses"
+        },
+        "invalid_conditions": [
+          "negative dose values",
+          "empty array (mean undefined/NaN)"
+        ]
+      },
+      "dose_threshold": {
+        "precise_description": "Dose level x in gray (Gy) at which the cumulative DVH is sampled; the metric counts voxels with D \u003e= x. Because the cumulative DVH is monotonically non-increasing, raising x can only decrease or hold the returned fraction. Default 20 Gy gives the canonical V20.",
+        "canonical_names": [
+          "Vx dose threshold x",
+          "dose-volume constraint level"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a percentage of prescription unless explicitly converted to Gy",
+          "not a volume fraction (this is an absorbed dose in Gy)",
+          "not a coverage percentile f used in Dx metrics",
+          "not the returned volume fraction"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "clinically meaningful dose levels (e.g. 5, 20, 30 Gy)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300,
+          "note": "very high thresholds for SRS hot-spot constraints"
+        },
+        "invalid_conditions": [
+          "negative dose threshold"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Voxels are assumed equal-volume so the count fraction equals the physical volume fraction.",
+        "binding": "soft",
+        "variables_bound": [
+          "dose_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume equal-volume voxels so voxel-count fraction equals volume fraction? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "dose_array and dose_threshold must share the same dose unit (Gy) for the comparison to be physically meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "dose_array",
+          "dose_threshold"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the dose array and threshold expressed in the same units (Gy)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Returned fraction is bounded in [0,1] and is a monotonically non-increasing function of the threshold.",
+        "binding": "hard",
+        "variables_bound": [
+          "dose_threshold"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the returned value a fraction in [0,1] that does not increase with threshold? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "threshold = 0 returns 1.0 (all voxels)",
+      "threshold above max dose returns 0.0",
+      "empty dose_array gives NaN from np.mean",
+      "ties at exactly the threshold are counted (\u003e= comparison)"
+    ]
+  },
+  {
+    "function_name": "dose_volume_histogram",
+    "function_context": "Builds the cumulative dose-volume histogram (CCDF) of a structure's voxel doses and returns requested Dx coverage doses (Gy), Vx volume fractions, and a plottable DVH curve.",
+    "params": {
+      "D_levels": {
+        "precise_description": "Tuple of volume-coverage percentages x (each in 0..100, dimensionless percent) at which to report the near-minimum coverage dose D_x = the (100-x)th percentile of voxel dose. E.g. 95 yields D95 (5th percentile), 2 yields D2 (near-max), 50 yields D50 (median); output keys are 'D\u003cx\u003e'.",
+        "canonical_names": [
+          "coverage percentages for Dx",
+          "DVH coverage levels"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a fraction in (0,1) (these are percentages 0-100)",
+          "not dose thresholds in Gy (those are V_levels)",
+          "not the complementary percentile 100-x",
+          "not the returned dose values"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "coverage percentage in 0..100"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 99,
+          "note": "extreme percentiles like D98 or D2"
+        },
+        "invalid_conditions": [
+          "values outside 0..100 (invalid percentile for np.percentile after 100-x)"
+        ]
+      },
+      "V_levels": {
+        "precise_description": "Tuple of dose thresholds x in gray (Gy) at which to report the volume metric V_x = fraction of structure receiving at least x Gy. E.g. 20 yields V20. These map to clinical dose-volume constraints; output keys are 'V\u003cx\u003e'.",
+        "canonical_names": [
+          "dose thresholds for Vx",
+          "DVH dose levels"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not coverage percentages (those are D_levels in percent)",
+          "not volume fractions (these are dose thresholds in Gy)",
+          "not biologically-weighted doses",
+          "not the returned volume fractions"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "clinical dose thresholds in Gy"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300,
+          "note": "high thresholds for SRS/brachy constraints"
+        },
+        "invalid_conditions": [
+          "negative dose threshold"
+        ]
+      },
+      "dose_array": {
+        "precise_description": "Flat or multi-dimensional array of per-voxel absorbed doses (Gy) over the delineated structure mask (target or OAR). Flattened internally; N = its size is the denominator of every fraction. Voxels are assumed equal-volume and background voxels must already be masked out.",
+        "canonical_names": [
+          "voxel dose array",
+          "structure dose grid D(r)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the whole patient dose grid (must be masked to one structure)",
+          "not a cumulative DVH curve (this is the raw voxel array)",
+          "not biologically-weighted EQD2/BED dose unless pre-converted",
+          "not required to be sorted (percentile/mean handle ordering)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "per-voxel absorbed dose 0 to ~100 Gy"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300,
+          "note": "high SRS/SBRT or brachytherapy doses"
+        },
+        "invalid_conditions": [
+          "negative dose values",
+          "empty array (returns empty dict)"
+        ]
+      },
+      "n_bins": {
+        "precise_description": "Number of equal-width histogram bins (dimensionless integer) used only to construct the returned plottable cumulative-DVH curve (_dvh_dose, _dvh_volume); it controls curve resolution but does NOT affect the exact scalar Dx and Vx metrics computed from the raw array.",
+        "canonical_names": [
+          "DVH bin count n_bins",
+          "histogram resolution"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the voxel count N (that is the structure size)",
+          "not a dose or volume value",
+          "not a factor affecting Dx/Vx scalars (only the plottable curve)",
+          "not the number of dose levels requested"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer bin count, default 100"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "very fine curves for large datasets"
+        },
+        "invalid_conditions": [
+          "non-positive integer",
+          "non-integer value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Voxels are assumed equal-volume so voxel counts equal volume fractions; non-uniform grids would require volume weighting.",
+        "binding": "soft",
+        "variables_bound": [
+          "dose_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume equal-volume voxels so counts equal volume fraction? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "dose_array must contain only voxels inside the structure being scored (background masked out).",
+        "binding": "hard",
+        "variables_bound": [
+          "dose_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the dose array restricted to the masked structure with background removed? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Outputs physical absorbed-dose DVH metrics with no fractionation/BED/EQD2 or biological weighting applied.",
+        "binding": "soft",
+        "variables_bound": [
+          "dose_array",
+          "D_levels",
+          "V_levels"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the DVH as physical absorbed dose without biological weighting? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "The cumulative DVH V(D) is monotonically non-increasing, running from V(0)=1 down to 0; Vx outputs lie in [0,1].",
+        "binding": "hard",
+        "variables_bound": [
+          "dose_array",
+          "V_levels"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the Vx outputs in [0,1] and consistent with a monotonically non-increasing cumulative DVH? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "empty dose_array returns empty dict {}",
+      "single-voxel array gives a degenerate DVH with one bin",
+      "Dx for x=100 returns the 0th percentile (minimum dose); x=0 returns the 100th percentile (maximum)",
+      "Vx for threshold 0 returns ~1.0, for threshold above max returns 0.0",
+      "large n_bins with small N produces noisy per-bin counts in the plottable curve"
+    ]
+  }
+]

@@ -1,0 +1,1435 @@
+[
+  {
+    "function_name": "forward_price_on_non_dividend_asset",
+    "function_context": "Computes the theoretical no-arbitrage forward price of a non-dividend-paying asset using continuous compounding, as derived from the cost-of-carry model: F₀ = S₀·e^(rT), per Hull's treatment of forward pricing under no-arbitrage conditions.",
+    "params": {
+      "S0": {
+        "precise_description": "The current spot (market) price of the underlying asset that pays no dividends or other income during the life of the forward contract. This is the price at which the asset trades today in the spot market, serving as the base for the cost-of-carry calculation.",
+        "canonical_names": [
+          "spot price",
+          "current asset price",
+          "S₀"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward price (which is the delivery price derived from this spot price)",
+          "not a futures price (which may differ due to marking-to-market convexity adjustments)",
+          "not a dividend-adjusted spot price (this function assumes zero dividends)",
+          "not the strike price of an option"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive tradeable asset price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "S0 \u003c= 0 (prices must be strictly positive)",
+          "S0 is NaN or infinite"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to maturity (delivery date) of the forward contract, expressed in years on a continuous basis. For example, T = 0.5 represents a 6-month forward. This is the period over which the risk-free rate accrues as the cost of carrying the asset.",
+        "canonical_names": [
+          "time to maturity",
+          "time to delivery",
+          "tenor",
+          "T"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not time to expiration of an option (though numerically similar, this is specifically the forward delivery date)",
+          "not calendar days (it is annualized)",
+          "not time already elapsed"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "From immediate delivery to long-dated forwards"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Very long-dated forwards on real assets"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 (cannot have negative time to maturity)"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum, used as the cost of carry for a non-dividend-paying asset. Per Hull, this is typically proxied by the Treasury rate or OIS rate corresponding to the maturity T. The continuous compounding convention is evident from the e^(rT) formulation.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discretely compounded rate (the formula uses exp(rT), not (1+r)^T)",
+          "not a dividend yield or convenience yield",
+          "not a credit-risky borrowing rate",
+          "not a real rate (this is nominal)"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.2,
+          "note": "Covers negative rate environments through moderate positive rates"
+        },
+        "edge_range": {
+          "min": -0.15,
+          "max": 0.5,
+          "note": "Hyperinflationary or deeply negative rate regimes"
+        },
+        "invalid_conditions": [
+          "r is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "The underlying asset must pay no dividends, coupons, or other income during the life of the forward. For dividend-paying assets, the formula must be adjusted to F₀ = S₀·e^((r-q)T) or F₀ = (S₀ - PV(D))·e^(rT).",
+        "binding": "hard",
+        "variables_bound": [
+          "S0"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The risk-free rate r is continuously compounded, consistent with the exponential formulation e^(rT). A discretely compounded rate must be converted via r_c = ln(1 + r_d/m)·m before use.",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "No-arbitrage condition: the forward price must equal the cost of carry to prevent riskless profit. If F₀ \u003e S₀·e^(rT), a cash-and-carry arbitrage exists; if F₀ \u003c S₀·e^(rT), a reverse cash-and-carry arbitrage exists.",
+        "binding": "hard",
+        "variables_bound": [
+          "S0",
+          "r",
+          "T"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Assumes frictionless markets: no transaction costs, no bid-ask spreads, ability to borrow and lend at the same risk-free rate r, and no short-selling restrictions.",
+        "binding": "soft",
+        "variables_bound": [
+          "r",
+          "S0"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, F₀ = S₀·e^0 = S₀, i.e., the forward price equals the spot price at delivery.",
+      "When r = 0, F₀ = S₀ regardless of T, reflecting zero cost of carry.",
+      "As T → ∞, F₀ → ∞ for r \u003e 0, reflecting unbounded carrying cost.",
+      "For r \u003c 0, F₀ \u003c S₀, reflecting a negative cost of carry (benefit of holding cash)."
+    ]
+  },
+  {
+    "function_name": "spot_price_on_non_dividend_asset",
+    "function_context": "Recovers the implied current spot price of a non-dividend-paying asset from its observed forward price by discounting at the continuously compounded risk-free rate: S₀ = F₀·e^(-rT), the inverse of the standard cost-of-carry forward pricing formula.",
+    "params": {
+      "T": {
+        "precise_description": "Time to maturity (delivery date) of the forward contract, expressed in years. This is the remaining time over which the forward price embeds the cost of carry that must be stripped out to recover the spot price.",
+        "canonical_names": [
+          "time to maturity",
+          "time to delivery",
+          "T"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not time already elapsed since contract inception",
+          "not an option expiration time (this is a forward contract maturity)",
+          "not expressed in days or months (annualized)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "From immediate delivery to long-dated forwards"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Very long-dated forwards"
+        },
+        "invalid_conditions": [
+          "T \u003c 0"
+        ]
+      },
+      "f": {
+        "precise_description": "The current observed forward price of the non-dividend-paying asset for delivery at time T. This is the price agreed upon today for future delivery, from which the implied spot price is extracted by removing the financing cost component e^(rT).",
+        "canonical_names": [
+          "forward price",
+          "F₀",
+          "F(0,T)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price (which is the output of this function)",
+          "not a futures price (though for non-dividend assets with deterministic rates, futures and forward prices coincide)",
+          "not an option strike price",
+          "not a present value of the forward"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive forward price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme but valid forward prices"
+        },
+        "invalid_conditions": [
+          "f \u003c= 0",
+          "f is NaN or infinite"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum used to discount the forward price back to the present. Must match the compounding convention of the forward pricing model (continuous, as indicated by the e^(-rT) discount factor).",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discretely compounded rate",
+          "not a dividend yield",
+          "not a repo rate or funding rate (though in practice these may be used as proxies)",
+          "not a credit spread"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.2,
+          "note": "Normal interest rate environments"
+        },
+        "edge_range": {
+          "min": -0.15,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "Assumes the underlying asset pays no dividends or income. For dividend-paying assets, the relationship would be S₀ = F₀·e^(-(r-q)T).",
+        "binding": "hard",
+        "variables_bound": [
+          "f"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "This is the exact algebraic inverse of F₀ = S₀·e^(rT). Applying both functions in sequence must return the original value: spot_price(forward_price(S₀, T, r), T, r) = S₀.",
+        "binding": "hard",
+        "variables_bound": [
+          "f",
+          "T",
+          "r"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Continuous compounding is assumed throughout, as evidenced by the e^(-rT) discount factor.",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, S₀ = F₀·e^0 = F₀, spot equals forward at delivery.",
+      "When r = 0, S₀ = F₀ regardless of T.",
+      "For large positive r and T, the implied spot price is much smaller than the forward price.",
+      "For negative r, the implied spot price exceeds the forward price."
+    ]
+  },
+  {
+    "function_name": "vanna",
+    "function_context": "Computes Vanna, the second-order cross-Greek ∂²C/∂S∂σ (equivalently ∂Δ/∂σ or ∂ν/∂S), for a European option under the Black-Scholes-Merton model with continuous dividend yield, using the formula Vanna = -e^(-qT)·n(d₁)·d₂/σ.",
+    "params": {
+      "K": {
+        "precise_description": "The strike (exercise) price of the European option, the fixed price at which the option holder may buy (call) or sell (put) the underlying asset at expiration. Enters the Black-Scholes d₁ calculation via the moneyness ratio ln(S/K).",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current underlying price S",
+          "not a barrier level",
+          "not the forward price",
+          "not the breakeven price of a strategy"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive strike"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Deep OTM/ITM strikes"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot price of the underlying asset on which the European option is written. This is the market-observable price today, used in the Black-Scholes d₁ formula via ln(S/K).",
+        "canonical_names": [
+          "spot price",
+          "underlying price",
+          "S"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not the price at expiration (this is the current price)",
+          "not a forward price",
+          "not a futures price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive asset price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme prices"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to expiration of the European option, measured in years. Appears in the Black-Scholes d₁ and d₂ formulas as σ√T and in the dividend discount factor e^(-qT). Must be strictly positive for the formula to be well-defined (division by σ√T).",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "T",
+          "tau"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (annualized)",
+          "not time since option inception",
+          "not the forward contract delivery time"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "From near-expiry to long-dated options"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10,
+          "note": "Very short-dated or LEAPS"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (division by zero in d₁ formula)"
+        ]
+      },
+      "q": {
+        "precise_description": "The continuous dividend yield of the underlying asset, expressed as an annualized rate. Per Merton's extension of Black-Scholes, this adjusts the drift of the underlying from r to (r - q) and discounts delta-related terms by e^(-qT). Default is 0.0 for non-dividend-paying assets.",
+        "canonical_names": [
+          "continuous dividend yield",
+          "dividend yield",
+          "q"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete dividend amount",
+          "not the risk-free rate r",
+          "not a repo rate or borrow cost",
+          "not a convenience yield (though mathematically analogous for commodities)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "High-yield stocks or indices"
+        },
+        "invalid_conditions": [
+          "q \u003c 0 in most equity contexts (though negative q could represent storage costs)"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum, used in the Black-Scholes d₁ formula as part of the drift term (r - q + 0.5σ²)T. Typically the zero-coupon government bond yield matching the option's expiration.",
+        "canonical_names": [
+          "risk-free rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discretely compounded rate",
+          "not the dividend yield q",
+          "not the expected return on the underlying",
+          "not a credit-adjusted discount rate"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.2,
+          "note": "Normal rate environments"
+        },
+        "edge_range": {
+          "min": -0.15,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN or infinite"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized implied volatility of the underlying asset, representing the market's expectation of the standard deviation of log-returns over the option's life. Appears in d₁, d₂, and as the denominator in the Vanna formula. Must be strictly positive.",
+        "canonical_names": [
+          "implied volatility",
+          "sigma",
+          "σ",
+          "vol"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not historical/realized volatility",
+          "not variance (σ²)",
+          "not local volatility",
+          "not the VIX index level (though related)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "1% to 200% annualized vol"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 5,
+          "note": "Extremely low or crisis-level volatility"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (division by zero and log-normal model breaks down)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Vanna = ∂²C/∂S∂σ = -e^(-qT)·n(d₁)·d₂/σ. This is symmetric: it equals both ∂Δ/∂σ and ∂ν/∂S, a consequence of the equality of mixed partial derivatives (Schwarz's theorem).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "q",
+          "sigma"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes the Black-Scholes-Merton framework: geometric Brownian motion for the underlying, constant volatility, constant risk-free rate, continuous dividend yield, and no jumps.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "r",
+          "q"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Vanna is the same for calls and puts (since delta differs by a constant e^(-qT), and the derivative of a constant with respect to sigma is zero).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "q",
+          "sigma"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The sign convention here yields positive Vanna when d₂ \u003c 0 (OTM calls, ITM puts) and negative Vanna when d₂ \u003e 0 (ITM calls, OTM puts), reflecting how delta sensitivity to vol changes sign around ATM.",
+        "binding": "hard",
+        "variables_bound": [
+          "K",
+          "S",
+          "T",
+          "r",
+          "q",
+          "sigma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "As T → 0, d₁ and d₂ diverge (to ±∞ depending on moneyness), and Vanna → 0 for non-ATM options because n(d₁) → 0 exponentially.",
+      "When S = K·e^(-(r-q)T) (ATM forward), d₂ = -0.5σ√T, so Vanna = e^(-qT)·n(d₁)·0.5σ√T/σ = 0.5e^(-qT)·n(d₁)·√T, which is positive.",
+      "As sigma → 0, the formula becomes singular; in practice Vanna → 0 for non-ATM options.",
+      "When q = 0, the formula reduces to -n(d₁)·d₂/σ, the standard Black-Scholes Vanna without dividends."
+    ]
+  },
+  {
+    "function_name": "vomma_over_volga",
+    "function_context": "Computes Vomma (also called Volga), the second-order sensitivity of an option's price to implied volatility (∂²C/∂σ²), under the Black-Scholes-Merton model with continuous dividend yield, using the formula Vomma = Vega·d₁·d₂/σ.",
+    "params": {
+      "K": {
+        "precise_description": "The strike (exercise) price of the European option. Determines the moneyness of the option and enters the d₁ calculation via ln(S/K). Vomma is highest for options that are away from the money.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the underlying spot price S",
+          "not a barrier level",
+          "not the forward price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive strike"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Deep OTM/ITM strikes"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot price of the underlying asset. Used in the Black-Scholes d₁ formula and in the Vega calculation (Vega = S·e^(-qT)·n(d₁)·√T). This is the market-observable price today.",
+        "canonical_names": [
+          "spot price",
+          "underlying price",
+          "S"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not the asset price at expiration",
+          "not a forward price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive asset price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme prices"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to expiration of the European option in years. Appears in d₁, d₂ (via σ√T), in the Vega calculation (via √T), and in the dividend discount factor e^(-qT). Must be strictly positive.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "T"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days",
+          "not time elapsed since trade date",
+          "not a forward delivery date"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Near-expiry to long-dated options"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10,
+          "note": "Very short-dated or LEAPS"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "q": {
+        "precise_description": "The continuous dividend yield of the underlying asset, annualized. Adjusts the Black-Scholes drift from r to (r - q) and discounts the Vega by e^(-qT). Default is 0.0 for non-dividend-paying assets.",
+        "canonical_names": [
+          "continuous dividend yield",
+          "q"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discrete dividend payment",
+          "not the risk-free rate",
+          "not a convenience yield in the strict commodity sense"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical equity dividend yields"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "High-yield equities"
+        },
+        "invalid_conditions": [
+          "q \u003c 0 in standard equity contexts"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum. Used in the Black-Scholes d₁ formula as part of the drift term (r - q + 0.5σ²)T.",
+        "canonical_names": [
+          "risk-free rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discretely compounded rate",
+          "not the dividend yield q",
+          "not the expected return on the stock"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.2,
+          "note": "Normal rate environments"
+        },
+        "edge_range": {
+          "min": -0.15,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN or infinite"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized implied volatility of the underlying asset. Appears in d₁, d₂, Vega, and as the denominator in the Vomma formula (Vega·d₁·d₂/σ). Must be strictly positive to avoid division by zero.",
+        "canonical_names": [
+          "implied volatility",
+          "sigma",
+          "σ"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not realized/historical volatility",
+          "not variance",
+          "not local volatility",
+          "not Vega (which is the first derivative with respect to sigma)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "1% to 200% annualized vol"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 5,
+          "note": "Extreme volatility regimes"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Vomma = ∂²C/∂σ² = Vega·d₁·d₂/σ. Since Vega is always non-negative, the sign of Vomma is determined by the sign of d₁·d₂. Vomma is positive when both d₁ and d₂ have the same sign (away from the money) and negative when they have opposite signs (near ATM where d₁ \u003e 0 \u003e d₂).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "q",
+          "sigma"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Vomma is the same for European calls and puts with the same parameters, since Vega is identical for calls and puts under BSM.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "q",
+          "sigma"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes the Black-Scholes-Merton framework with constant volatility, continuous dividend yield, and geometric Brownian motion.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "r",
+          "q"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Vomma measures the convexity of option price with respect to volatility. A positive Vomma means the option holder benefits from volatility-of-volatility (vol of vol), which is relevant for Vanna-Volga pricing methods.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At the money forward (S = K·e^(-(r-q)T)), d₁ = 0.5σ√T and d₂ = -0.5σ√T, so d₁·d₂ = -0.25σ²T \u003c 0, meaning Vomma is negative for ATM options.",
+      "For deep ITM or deep OTM options, both d₁ and d₂ have the same sign, so Vomma is positive, but Vega is very small, so Vomma is also small.",
+      "As T → 0, Vega → 0 and Vomma → 0 for non-ATM options.",
+      "As sigma → 0, the formula becomes singular; practically Vomma → 0 for non-ATM options as n(d₁) → 0.",
+      "When q = 0, the formula simplifies with Vega = S·n(d₁)·√T and d₁ uses r instead of (r-q)."
+    ]
+  },
+  {
+    "function_name": "d1",
+    "function_context": "Computes d₁, the first standardized argument to the cumulative normal distribution in the original Black-Scholes (1973) formula for a non-dividend-paying asset: d₁ = [ln(S/K) + (r + 0.5σ²)T] / (σ√T). Note this uses r (not r - q), distinguishing it from the BSM extension with dividends.",
+    "params": {
+      "K": {
+        "precise_description": "The strike (exercise) price of the European option. Enters the formula through the log-moneyness term ln(S/K). Together with S, determines how far in- or out-of-the-money the option is.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price S",
+          "not the forward price",
+          "not a barrier level",
+          "not the present value of the strike"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive strike"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme strikes"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0 (ln(S/K) undefined for K ≤ 0)"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot price of the underlying non-dividend-paying asset. Enters the formula through ln(S/K). This is the Black-Scholes (1973) original formulation without dividend adjustment.",
+        "canonical_names": [
+          "spot price",
+          "underlying price",
+          "S",
+          "stock price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not a dividend-adjusted spot price (S·e^(-qT))",
+          "not the asset price at expiration",
+          "not a forward price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive asset price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme prices"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0 (ln(S/K) undefined)"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to expiration of the European option in years. Appears both in the numerator as part of the drift term (r + 0.5σ²)T and in the denominator as σ√T. Must be strictly positive to avoid division by zero.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "T",
+          "tau"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (must be annualized)",
+          "not time elapsed",
+          "not a forward delivery date"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Near-expiry to long-dated options"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10,
+          "note": "Very short-dated or LEAPS"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (division by zero in σ√T)"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum. In this original Black-Scholes d₁ (no dividend yield), r appears directly in the drift term (r + 0.5σ²)T without any dividend yield subtraction. This distinguishes it from the BSM d₁ which uses (r - q).",
+        "canonical_names": [
+          "risk-free rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not (r - q) as in the Merton dividend-adjusted version",
+          "not a discretely compounded rate",
+          "not the expected return on the stock (risk-neutral drift, not physical drift)"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.2,
+          "note": "Normal rate environments"
+        },
+        "edge_range": {
+          "min": -0.15,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r is NaN or infinite"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility (standard deviation of log-returns) of the underlying asset. Appears in both the numerator (0.5σ²T) and denominator (σ√T) of d₁. In practice, this is the implied volatility when used for pricing.",
+        "canonical_names": [
+          "volatility",
+          "sigma",
+          "σ",
+          "implied volatility"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not variance (σ²)",
+          "not the VIX",
+          "not local volatility",
+          "not a percentage move (it is the standard deviation of log-returns)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "1% to 200% annualized vol"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 5,
+          "note": "Extreme volatility"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "d₁ can be interpreted as the z-score of the log-moneyness adjusted for drift under the stock-price measure (the measure under which N(d₁) gives the delta of a call). N(d₁) is the call delta for a non-dividend-paying asset.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "sigma"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This d₁ formula uses (r + 0.5σ²) in the drift, which is the original Black-Scholes for non-dividend-paying assets. For dividend-paying assets, the Merton extension uses (r - q + 0.5σ²). The absence of q here is a hard scope constraint.",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "d₁ is a dimensionless quantity. It can range from -∞ to +∞. Large positive d₁ indicates deep ITM call; large negative d₁ indicates deep OTM call.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "T",
+          "r",
+          "sigma"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes geometric Brownian motion with constant volatility and constant risk-free rate under the risk-neutral measure.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "r"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "As T → 0+, d₁ → +∞ if S \u003e K (ITM call), d₁ → -∞ if S \u003c K (OTM call), and d₁ is indeterminate if S = K (0/0 form).",
+      "As sigma → 0+, d₁ → +∞ if S \u003e K·e^(-rT) and d₁ → -∞ if S \u003c K·e^(-rT).",
+      "As sigma → ∞, d₁ → +∞ because the 0.5σ²T term dominates.",
+      "When S = K and r = 0, d₁ = 0.5σ√T, always positive.",
+      "d₁ = 0 when ln(S/K) = -(r + 0.5σ²)T, i.e., the option is sufficiently OTM."
+    ]
+  },
+  {
+    "function_name": "d2",
+    "function_context": "Computes d₂, the second standardized argument to the cumulative normal distribution in the Black-Scholes formula, derived from d₁ as d₂ = d₁ - σ√T. N(d₂) represents the risk-neutral probability that a European call option expires in the money.",
+    "params": {
+      "T": {
+        "precise_description": "Time to expiration of the European option in years. Appears in the adjustment term σ√T that separates d₂ from d₁. This is the same time parameter used in the d₁ calculation.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "T",
+          "tau"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not calendar days (annualized)",
+          "not time elapsed since inception",
+          "not a forward delivery date"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Near-expiry to long-dated options"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10,
+          "note": "Very short-dated or LEAPS"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (√T undefined for negative T, and σ√T = 0 makes d₂ = d₁ trivially)"
+        ]
+      },
+      "d1_val": {
+        "precise_description": "The pre-computed d₁ value from the Black-Scholes formula, d₁ = [ln(S/K) + (r + 0.5σ²)T] / (σ√T). This is the output of the d1() function and serves as the input to compute d₂. It is a dimensionless standardized variable.",
+        "canonical_names": [
+          "d₁",
+          "d1",
+          "d-one"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "other",
+        "is_not": [
+          "not d₂ (which is the output of this function)",
+          "not N(d₁) (the cumulative normal of d₁, which gives the call delta)",
+          "not a price or rate",
+          "not the moneyness ratio S/K"
+        ],
+        "valid_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Typical range for liquid options"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "Extremely deep ITM/OTM or near-expiry"
+        },
+        "invalid_conditions": [
+          "d1_val is NaN or infinite (indicates degenerate inputs to d₁ calculation)"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility of the underlying asset, the same sigma used in the d₁ calculation. Multiplied by √T to produce the volatility-time adjustment that separates d₂ from d₁. This term represents the total standard deviation of log-returns over the option's remaining life.",
+        "canonical_names": [
+          "volatility",
+          "sigma",
+          "σ",
+          "implied volatility"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not σ√T (which is the total volatility, not the annualized volatility)",
+          "not variance σ²",
+          "not Vega",
+          "not historical volatility (in pricing context, this is implied)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "1% to 200% annualized vol"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 5,
+          "note": "Extreme volatility"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (volatility must be positive for the model to be meaningful)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "d₂ = d₁ - σ√T. Equivalently, d₂ = [ln(S/K) + (r - 0.5σ²)T] / (σ√T). The difference between d₁ and d₂ is exactly σ√T, the total volatility over the option's life.",
+        "binding": "hard",
+        "variables_bound": [
+          "d1_val",
+          "sigma",
+          "T"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "N(d₂) is the risk-neutral probability that S_T \u003e K (call expires ITM). The Black-Scholes call price is C = S·N(d₁) - K·e^(-rT)·N(d₂) for non-dividend-paying assets.",
+        "binding": "hard",
+        "variables_bound": [
+          "d1_val",
+          "sigma",
+          "T"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The sigma and T used here must be identical to those used in computing d1_val. Using inconsistent parameters would produce a meaningless d₂.",
+        "binding": "hard",
+        "variables_bound": [
+          "d1_val",
+          "sigma",
+          "T"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "d₂ is always less than d₁ (since σ√T \u003e 0), meaning N(d₂) \u003c N(d₁).",
+        "binding": "hard",
+        "variables_bound": [
+          "d1_val",
+          "sigma",
+          "T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When sigma = 0 or T = 0, d₂ = d₁, and the option value becomes its intrinsic value.",
+      "As sigma·√T increases, d₂ moves further below d₁, reflecting greater uncertainty.",
+      "d₂ can be positive or negative; d₂ \u003e 0 means the option is more likely than not to expire ITM under risk-neutral measure.",
+      "For very large d1_val (deep ITM), d₂ is also large and positive, so N(d₂) ≈ 1."
+    ]
+  },
+  {
+    "function_name": "straddle_payoff",
+    "function_context": "Computes the net payoff at expiration of a long straddle strategy (simultaneously buying a call and a put with the same strike and expiration), defined as |S - K| minus total premiums paid, which profits from large moves in either direction.",
+    "params": {
+      "K": {
+        "precise_description": "The common strike price of both the call and put options in the straddle. This is the price level around which the strategy is centered; the gross payoff is the absolute distance of the terminal asset price from K.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current underlying price (though straddles are often struck ATM)",
+          "not a breakeven price (breakevens are K ± total premium)",
+          "not separate call and put strikes (those would be a strangle)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive strike"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme strikes"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The price of the underlying asset at expiration (not the current price). This is the realized terminal price that determines the intrinsic payoff of both the call and put legs of the straddle.",
+        "canonical_names": [
+          "terminal price",
+          "price at expiration",
+          "S_T"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the current spot price at trade inception",
+          "not the strike price K",
+          "not a forward price"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Asset price at expiration, can be zero for bankruptcy"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Extreme terminal prices"
+        },
+        "invalid_conditions": [
+          "S \u003c 0 (asset prices cannot be negative for equities)"
+        ]
+      },
+      "call_premium": {
+        "precise_description": "The premium (price) paid upfront to purchase the call option leg of the straddle. This is a sunk cost that reduces the net payoff. Typically the Black-Scholes or market-quoted call price at inception.",
+        "canonical_names": [
+          "call premium",
+          "call price",
+          "call option cost"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the call's intrinsic value at expiration",
+          "not the put premium (separate parameter)",
+          "not the total straddle cost (which is call_premium + put_premium)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Option premiums are non-negative"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Deep ITM options can have very high premiums"
+        },
+        "invalid_conditions": [
+          "call_premium \u003c 0 (option premiums cannot be negative)"
+        ]
+      },
+      "put_premium": {
+        "precise_description": "The premium (price) paid upfront to purchase the put option leg of the straddle. Combined with call_premium, this represents the total cost of establishing the straddle position.",
+        "canonical_names": [
+          "put premium",
+          "put price",
+          "put option cost"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the put's intrinsic value at expiration",
+          "not the call premium",
+          "not the total straddle cost"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Option premiums are non-negative"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Deep ITM puts can have very high premiums"
+        },
+        "invalid_conditions": [
+          "put_premium \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The gross payoff max(S-K,0) + max(K-S,0) = |S - K| for all S ≥ 0. The straddle always has non-negative gross payoff, but the net payoff can be negative (limited to -call_premium - put_premium at worst).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Breakeven points are at S = K + call_premium + put_premium (upside) and S = K - call_premium - put_premium (downside). The strategy is profitable only if |S - K| \u003e call_premium + put_premium.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K",
+          "call_premium",
+          "put_premium"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Both options must share the same strike K and the same expiration date. If strikes differ, the strategy is a strangle, not a straddle.",
+        "binding": "hard",
+        "variables_bound": [
+          "K"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This computes the payoff at expiration only (European-style exercise). It does not account for time value of money on the premiums paid (no discounting of premiums to expiration).",
+        "binding": "soft",
+        "variables_bound": [
+          "call_premium",
+          "put_premium"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When S = K, gross payoff is zero, and net payoff is -(call_premium + put_premium), the maximum loss.",
+      "When S = 0 (underlying goes to zero), net payoff = K - call_premium - put_premium.",
+      "As S → ∞, net payoff → S - K - call_premium - put_premium (unbounded upside).",
+      "When both premiums are zero (theoretical), the payoff is always non-negative: |S - K|.",
+      "The function supports vectorized S via np.maximum, enabling payoff diagram generation."
+    ]
+  },
+  {
+    "function_name": "strangle_payoff",
+    "function_context": "Computes the net payoff at expiration of a long strangle strategy (buying an OTM call at strike K_call and an OTM put at strike K_put, where K_put \u003c K_call), defined as max(S - K_call, 0) + max(K_put - S, 0) minus total premiums paid.",
+    "params": {
+      "K_call": {
+        "precise_description": "The strike price of the call option leg of the strangle, typically set above the current underlying price (out-of-the-money call). The call contributes payoff only when the terminal price S exceeds K_call.",
+        "canonical_names": [
+          "call strike",
+          "upper strike",
+          "K_call",
+          "K_c"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the put strike K_put (which is the lower strike)",
+          "not the current underlying price",
+          "not the same as the straddle strike (straddle uses a single strike)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive strike"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme strikes"
+        },
+        "invalid_conditions": [
+          "K_call \u003c= 0"
+        ]
+      },
+      "K_put": {
+        "precise_description": "The strike price of the put option leg of the strangle, typically set below the current underlying price (out-of-the-money put). The put contributes payoff only when the terminal price S falls below K_put.",
+        "canonical_names": [
+          "put strike",
+          "lower strike",
+          "K_put",
+          "K_p"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the call strike K_call (which is the upper strike)",
+          "not the current underlying price",
+          "not the same as K_call (if equal, the strategy becomes a straddle)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Any positive strike, typically K_put \u003c K_call"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "Extreme strikes"
+        },
+        "invalid_conditions": [
+          "K_put \u003c= 0"
+        ]
+      },
+      "S": {
+        "precise_description": "The price of the underlying asset at expiration (terminal price). Determines which leg (if any) of the strangle has intrinsic value. The strangle has zero gross payoff when K_put ≤ S ≤ K_call.",
+        "canonical_names": [
+          "terminal price",
+          "price at expiration",
+          "S_T"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the current spot price at trade inception",
+          "not a strike price",
+          "not a forward price"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Asset price at expiration"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Extreme terminal prices"
+        },
+        "invalid_conditions": [
+          "S \u003c 0"
+        ]
+      },
+      "call_premium": {
+        "precise_description": "The premium paid upfront to purchase the OTM call option at strike K_call. Since the call is typically OTM, this premium is generally less than the ATM call premium used in a straddle.",
+        "canonical_names": [
+          "call premium",
+          "call price",
+          "call option cost"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the put premium",
+          "not the total strangle cost",
+          "not the call's intrinsic value at expiration"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Non-negative premium"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Can be very small for deep OTM calls"
+        },
+        "invalid_conditions": [
+          "call_premium \u003c 0"
+        ]
+      },
+      "put_premium": {
+        "precise_description": "The premium paid upfront to purchase the OTM put option at strike K_put. Combined with call_premium, this is the total cost of the strangle, which is typically cheaper than a straddle due to both legs being OTM.",
+        "canonical_names": [
+          "put premium",
+          "put price",
+          "put option cost"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the call premium",
+          "not the total strangle cost",
+          "not the put's intrinsic value at expiration"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Non-negative premium"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Can be very small for deep OTM puts"
+        },
+        "invalid_conditions": [
+          "put_premium \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "joint_parameter",
+        "constraint": "For a standard strangle, K_put \u003c K_call. If K_put = K_call, the strategy degenerates into a straddle. If K_put \u003e K_call, the payoff structure still works mathematically but represents a non-standard (guts) strategy where both options are ITM.",
+        "binding": "soft",
+        "variables_bound": [
+          "K_call",
+          "K_put"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The gross payoff is zero in the range K_put ≤ S ≤ K_call (the 'dead zone'). Maximum loss is -(call_premium + put_premium) when S is in this range.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K_call",
+          "K_put",
+          "call_premium",
+          "put_premium"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Upside breakeven: S = K_call + call_premium + put_premium. Downside breakeven: S = K_put - call_premium - put_premium. The breakeven range is wider than for a straddle.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K_call",
+          "K_put",
+          "call_premium",
+          "put_premium"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is an expiration payoff calculation only. No discounting of premiums to expiration date is applied. Time value of money on premiums is ignored.",
+        "binding": "soft",
+        "variables_bound": [
+          "call_premium",
+          "put_premium"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When K_put ≤ S ≤ K_call, both max terms are zero, and net payoff = -(call_premium + put_premium), the maximum loss.",
+      "When S = 0, net payoff = K_put - call_premium - put_premium.",
+      "As S → ∞, net payoff → S - K_call - call_premium - put_premium (unbounded upside).",
+      "When K_put = K_call, the function produces the same result as straddle_payoff (the dead zone collapses to a single point).",
+      "The function supports vectorized S via np.maximum for payoff diagram generation."
+    ]
+  }
+]

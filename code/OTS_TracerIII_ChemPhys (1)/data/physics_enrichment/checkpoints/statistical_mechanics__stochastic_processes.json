@@ -1,0 +1,863 @@
+[
+  {
+    "function_name": "first_passage_time_1d_diffusion",
+    "function_context": "Computes the mean first-passage time (MFPT) for a 1D overdamped Brownian particle in a potential U(x) to first reach an absorbing boundary b starting from x0, with a reflecting boundary at a, via the Kramers double-integral quadrature tau = (1/D) integral_{x0}^{b} e^{+beta U(y)} integral_{a}^{y} e^{-beta U(z)} dz dy.",
+    "params": {
+      "D": {
+        "precise_description": "Smoluchowski diffusion coefficient setting the inverse prefactor 1/D of the MFPT; D = k_B T/gamma by the Einstein-Smoluchowski relation with gamma the friction coefficient. It scales the whole quadrature so faster diffusion yields proportionally shorter first-passage times.",
+        "canonical_names": [
+          "diffusion coefficient D",
+          "Smoluchowski diffusion coefficient"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not a kinematic viscosity despite the m^2/s unit kind label (this is a mass/tracer diffusion coefficient)",
+          "not the friction/drag coefficient gamma (this is k_B T/gamma)",
+          "not the mobility mu (D = mu k_B T)",
+          "not the Kramers escape rate (that is 1/tau, the reciprocal of the output)"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 0.001,
+          "note": "typical molecular/colloidal diffusion coefficients in m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-20,
+          "max": 1,
+          "note": "very slow caged dynamics up to fast gas-phase diffusion"
+        },
+        "invalid_conditions": [
+          "D \u003c= 0 (negative or zero diffusion coefficient is unphysical and makes tau diverge or change sign)"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature fixing the inverse thermal energy beta = 1/(k_B T) that weights the Boltzmann factors e^{+/-beta U} controlling barrier suppression and the Arrhenius factor exp(beta DeltaU). Ignored in the legacy scalar free-diffusion mode where the result L^2/(2D) is temperature-independent.",
+        "canonical_names": [
+          "absolute temperature T"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a temperature difference (this is an absolute kelvin value)",
+          "not the kinetic temperature of a single degree of freedom in a special way (this is the bath temperature)",
+          "not k_B T (this is T alone; the thermal energy is k_B*T)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "typical lab/condensed-matter temperatures in K"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "cryogenic to high-temperature plasma/stellar regimes"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (zero or negative absolute temperature is unphysical and makes beta diverge or sign-flip)"
+        ]
+      },
+      "U_func": {
+        "precise_description": "The external potential energy landscape U(x), supplied as a callable mapping position x [m] to energy [J]; its negative gradient is the conservative force and e^{-beta U} is the (unnormalized) Boltzmann weight shaping first-passage statistics. Alternatively a bare scalar distance L [m] triggers the legacy free-diffusion (U=0) branch returning L^2/(2D).",
+        "canonical_names": [
+          "potential energy U(x)",
+          "energy landscape"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not a force (the force is -dU/dx; this is the potential itself)",
+          "not a free-energy difference DeltaU alone (this is the full U(x) profile)",
+          "not a probability density (e^{-beta U} is, after normalization)",
+          "not the dimensionless beta*U (this returns joules)"
+        ],
+        "valid_range": {
+          "min": -1e-17,
+          "max": 1e-17,
+          "note": "energies of order a few to tens of k_B T at room temperature, in joules"
+        },
+        "edge_range": {
+          "min": -1e-13,
+          "max": 1e-13,
+          "note": "deep wells or very high barriers (tens to hundreds of k_B T)"
+        },
+        "invalid_conditions": [
+          "U(x) non-finite (NaN/Inf) over the integration domain",
+          "U growing so steeply that e^{+beta U} overflows numerically"
+        ]
+      },
+      "a": {
+        "precise_description": "Position of the perfectly reflecting (zero-flux Neumann) boundary in metres and the lower limit of the inner integral over e^{-beta U(z)}. Trajectories reaching a are turned back rather than absorbed, confining the particle from below.",
+        "canonical_names": [
+          "reflecting boundary position a"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the absorbing boundary b (this is the reflecting wall)",
+          "not the starting position x0 (this is a geometric confining wall)",
+          "not a step length (this is a coordinate)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any coordinate with a \u003c= x0 \u003c= b, typically near 0"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "very wide domains"
+        },
+        "invalid_conditions": [
+          "a \u003e x0 or a \u003e b (reflecting wall must lie below the start and the absorbing boundary)"
+        ]
+      },
+      "b": {
+        "precise_description": "Position of the perfectly absorbing (Dirichlet, tau(b)=0) boundary in metres and the upper limit of the outer integral. Reaching b terminates the trajectory and defines the first-passage event; required in potential mode and assumed a \u003c= x0 \u003c= b.",
+        "canonical_names": [
+          "absorbing boundary position b"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the reflecting boundary a (this is the absorbing target)",
+          "not the starting position x0 (this is the destination)",
+          "not the domain width b-a (this is the boundary coordinate itself)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any coordinate with b \u003e= x0 \u003e= a"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "very distant absorbing targets"
+        },
+        "invalid_conditions": [
+          "b \u003c x0 or b \u003c a (absorbing boundary must lie above start and reflecting wall)",
+          "b is None in potential mode (raises ValueError)"
+        ]
+      },
+      "x0": {
+        "precise_description": "Initial particle position in metres, the lower limit of the outer integral and the starting point from which the mean time to first reach b is measured. tau increases as x0 retreats from the absorbing boundary b toward the reflecting wall a.",
+        "canonical_names": [
+          "initial position x0",
+          "starting point"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the absorbing boundary b (this is where the particle starts)",
+          "not the reflecting boundary a (this is the release point inside the domain)",
+          "not a displacement (this is an absolute coordinate)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "must satisfy a \u003c= x0 \u003c= b"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "wide domains"
+        },
+        "invalid_conditions": [
+          "x0 \u003c a or x0 \u003e b (start must lie between the boundaries)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Overdamped (high-friction / Smoluchowski) regime: inertia is neglected so the dynamics are governed by gamma dx/dt = -U'(x) + noise.",
+        "binding": "hard",
+        "variables_bound": [
+          "D",
+          "U_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the overdamped/high-friction Smoluchowski limit (no inertial term)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Reflecting boundary at a with tau'(a)=0 and absorbing boundary at b with tau(b)=0, with ordering a \u003c= x0 \u003c= b.",
+        "binding": "hard",
+        "variables_bound": [
+          "a",
+          "b",
+          "x0"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "a \u003c= x0 \u003c= b",
+        "judge_rubric": "Are the boundaries ordered as reflecting a \u003c= start x0 \u003c= absorbing b? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Thermal equilibrium bath at temperature T provides Gaussian white noise satisfying the Einstein relation D = k_B T/gamma.",
+        "binding": "hard",
+        "variables_bound": [
+          "D",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an equilibrium thermal bath with white noise consistent with the fluctuation-dissipation relation? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature and absorbing boundary must be provided in potential (callable U) mode.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "b",
+          "U_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were both T and b supplied when U_func is a callable potential? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "U=0, a=0, b=L, x0=0 reduces to the free-diffusion hitting time tau = L^2/(2D)",
+      "Legacy mode: passing a scalar L (non-callable) returns L^2/(2D) regardless of T",
+      "High barrier DeltaU \u003e\u003e k_B T gives Arrhenius/Kramers exponential blow-up tau ~ tau_0 exp(beta DeltaU)",
+      "D -\u003e 0 makes tau diverge; T -\u003e 0 makes barrier crossing diverge exponentially",
+      "x0 -\u003e b gives tau -\u003e 0 (particle starts at the absorbing wall)",
+      "Steep potentials can cause numerical overflow in e^{+beta U} or quad convergence failure"
+    ]
+  },
+  {
+    "function_name": "ornstein_uhlenbeck_autocorrelation",
+    "function_context": "Evaluates the stationary two-time autocorrelation C(t) = sigma2 * exp(-|t|/tau_ou) of the Ornstein-Uhlenbeck process at a given time lag, decaying exponentially from the variance sigma2 with correlation time tau_ou.",
+    "params": {
+      "sigma2": {
+        "precise_description": "Stationary variance sigma^2 = \u003cx^2\u003e of the OU process, equal to the equal-time (zero-lag) value of the autocorrelation C(0) and equal to D*tau_ou with D the noise diffusion constant. Its units are those of the process variable squared (e.g. m^2, V^2, rad^2) and it sets the overall amplitude of all fluctuations.",
+        "canonical_names": [
+          "stationary variance sigma^2",
+          "OU variance"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the standard deviation sigma (this is its square)",
+          "not the diffusion constant D (sigma^2 = D*tau_ou)",
+          "not the autocorrelation value at general lag (this is the t=0 intercept)",
+          "not a normalized correlation coefficient (this carries units of x^2)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "non-negative, in units of x squared; magnitude depends on the process variable"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "very large variances for wide-amplitude signals"
+        },
+        "invalid_conditions": [
+          "sigma2 \u003c 0 (variance must be non-negative)"
+        ]
+      },
+      "t": {
+        "precise_description": "Time lag t = t2 - t1 in seconds between the two observations whose correlation is computed. Because the stationary OU correlation is even, C(-t)=C(t), the physically intended argument is the magnitude |t|; at t=tau_ou the correlation has fallen to sigma2/e.",
+        "canonical_names": [
+          "time lag t",
+          "correlation lag"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not an absolute time coordinate (this is a lag/difference)",
+          "not the relaxation time tau_ou (this is the variable lag at which C is evaluated)",
+          "not a frequency (this is a time-domain lag)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative lag in seconds (use |t|)"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "negative lags are formally allowed since C is even but should be passed as |t|"
+        },
+        "invalid_conditions": [
+          "non-finite t"
+        ]
+      },
+      "tau_ou": {
+        "precise_description": "Relaxation (correlation/memory) time of the OU process in seconds, the reciprocal of the mean-reversion rate (tau_ou = 1/k, or m/gamma for a velocity process). It is the single exponential e-folding timescale and the inverse Lorentzian corner angular frequency of the power spectrum.",
+        "canonical_names": [
+          "OU relaxation time tau_ou",
+          "correlation time"
+        ],
+        "source_type": "derived",
+        "economic_type": "time",
+        "is_not": [
+          "not the time lag t (this is the fixed decay constant)",
+          "not the mean-reversion rate k (tau_ou = 1/k)",
+          "not the diffusion constant D (sigma^2 = D*tau_ou)",
+          "not a half-life (it is the 1/e folding time)"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000,
+          "note": "positive relaxation time in seconds"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "from femtosecond molecular to long geophysical timescales"
+        },
+        "invalid_conditions": [
+          "tau_ou \u003c= 0 (relaxation time must be positive; division by zero or sign-flip otherwise)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Process is stationary, Gaussian and Markovian (the unique such process by Doob's theorem), in its stationary state so the correlation depends only on the lag |t|.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma2",
+          "tau_ou"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a stationary Gaussian-Markov (OU) process depending only on the lag? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "The stationary autocorrelation is an even function of lag: C(-t)=C(t); only the magnitude of t is physically meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the autocorrelation as even in the lag (using |t|)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Variance must be non-negative and relaxation time strictly positive for a physically valid decaying correlation.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma2",
+          "tau_ou"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "sigma2 \u003e= 0 and tau_ou \u003e 0",
+        "judge_rubric": "Are sigma2 \u003e= 0 and tau_ou \u003e 0? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t=0 gives C = sigma2 (the variance / zero-lag intercept)",
+      "t -\u003e infinity gives C -\u003e 0 (memory fully decayed)",
+      "tau_ou -\u003e infinity gives C -\u003e sigma2 (constant; recovers free-diffusion / non-decaying limit)",
+      "tau_ou -\u003e 0 collapses correlation to a delta-like white-noise spike (C-\u003e0 for any t\u003e0)",
+      "negative t with positive tau_ou produces an exponentially growing value unless |t| is used"
+    ]
+  },
+  {
+    "function_name": "survival_probability_absorbing_boundary",
+    "function_context": "Computes the survival probability S(t) of a 1D Brownian particle starting at x0 against a single absorbing wall at L\u003ex0 by Crank-Nicolson finite-difference propagation of the diffusion equation seeded from the method-of-images solution, then spatial integration of the surviving density; equals erf((L-x0)/(2 sqrt(D t))).",
+    "params": {
+      "D": {
+        "precise_description": "Brownian diffusion coefficient setting the mean-square-displacement growth rate \u003cx^2\u003e=2Dt and the diffusive spread sigma=sqrt(2Dt). It enters only through the combination D*t; larger D speeds spreading toward the wall and lowers survival.",
+        "canonical_names": [
+          "diffusion coefficient D"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not a kinematic viscosity despite the m^2/s kind label (this is a tracer diffusion coefficient)",
+          "not the drift velocity (the walk here is unbiased, drift-free)",
+          "not the friction coefficient gamma (D = k_B T/gamma)",
+          "not the diffusive spread sigma (sigma = sqrt(2Dt))"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 0.001,
+          "note": "molecular/colloidal diffusion coefficients in m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-20,
+          "max": 1,
+          "note": "caged to gas-phase diffusion"
+        },
+        "invalid_conditions": [
+          "D \u003c= 0 (zero or negative diffusion is unphysical and breaks the PDE coefficient r)"
+        ]
+      },
+      "L_boundary": {
+        "precise_description": "Position of the single perfectly absorbing (Dirichlet, P(L,t)=0) boundary in metres; the particle lives on x\u003cL and is removed on contact. The protective gap a = L_boundary - x0 must be positive and S increases with it.",
+        "canonical_names": [
+          "absorbing boundary position L"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the starting position x0 (this is the deadly wall)",
+          "not the domain half-width 'half' used for the grid (this is the physical boundary)",
+          "not a reflecting boundary (this is purely absorbing)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any coordinate with L \u003e x0"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "very distant walls"
+        },
+        "invalid_conditions": [
+          "L_boundary \u003c= x0 (boundary must lie above the start so the gap a\u003e0)"
+        ]
+      },
+      "N_t": {
+        "precise_description": "Number of Crank-Nicolson time steps from the seed time t0 to t (default 400), giving step dt=(t-t0)/N_t. A dimensionless numerical control parameter; Crank-Nicolson is unconditionally stable so larger N_t improves O(dt^2) accuracy rather than stability.",
+        "canonical_names": [
+          "number of time steps N_t"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical time (this is a step count)",
+          "not the spatial grid count N_x (this is temporal)",
+          "not the elapsed time t"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 10000,
+          "note": "integer step counts giving adequate temporal resolution"
+        },
+        "edge_range": {
+          "min": 10,
+          "max": 100000,
+          "note": "coarse to very fine temporal grids"
+        },
+        "invalid_conditions": [
+          "N_t \u003c= 0 (must be a positive integer)",
+          "non-integer values"
+        ]
+      },
+      "N_x": {
+        "precise_description": "Number of spatial finite-difference grid points discretizing x on [x_left, L] (default 1200), controlling the grid spacing dx. A dimensionless numerical control parameter; larger N_x reduces O(dx^2) truncation error.",
+        "canonical_names": [
+          "number of spatial grid points N_x"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical length (this is a node count)",
+          "not the time-step count N_t (this is spatial)",
+          "not the grid spacing dx (which is derived from it)"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 10000,
+          "note": "integer grid sizes giving adequate spatial resolution"
+        },
+        "edge_range": {
+          "min": 20,
+          "max": 100000,
+          "note": "coarse to very fine spatial grids"
+        },
+        "invalid_conditions": [
+          "N_x \u003c 3 (need at least interior nodes for the tridiagonal system)",
+          "non-integer values"
+        ]
+      },
+      "t": {
+        "precise_description": "Elapsed observation time in seconds over which survival is evaluated; S(t) decreases monotonically from 1 toward 0. For t\u003c=0 the function short-circuits and returns 1; the PDE is integrated from a small seed time t0=1e-4*t up to this t.",
+        "canonical_names": [
+          "elapsed time t",
+          "observation time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a time lag between observations (this is absolute elapsed time)",
+          "not the relaxation time of any OU process (this is the survival evaluation time)",
+          "not the seed time t0 (which is 1e-4*t)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative elapsed time in seconds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "very long times where S decays as t^{-1/2}"
+        },
+        "invalid_conditions": [
+          "non-finite t"
+        ]
+      },
+      "x0": {
+        "precise_description": "Initial (release) position of the diffusing particle in metres, which must lie on the open side x0\u003cL. The relevant control variable is the dimensionless gap (L-x0)/sqrt(D t); larger x0 (closer to the wall) lowers survival.",
+        "canonical_names": [
+          "initial position x0",
+          "release point"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the absorbing boundary L (this is where the particle starts)",
+          "not the protective gap a=L-x0 (this is the start coordinate)",
+          "not a displacement (this is an absolute coordinate)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "any coordinate with x0 \u003c L"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "very distant from the wall"
+        },
+        "invalid_conditions": [
+          "x0 \u003e= L (start must lie strictly on the open side of the absorbing wall)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Single perfectly absorbing Dirichlet boundary P(L,t)=0 at x=L with the particle confined to x\u003cL; start must satisfy x0 \u003c L.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_boundary",
+          "x0"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "x0 \u003c L_boundary",
+        "judge_rubric": "Is the starting position strictly below the absorbing boundary (x0 \u003c L)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Unbiased (drift-free) free Brownian motion governed by the pure diffusion/heat equation dP/dt = D d^2P/dx^2 with no external potential.",
+        "binding": "hard",
+        "variables_bound": [
+          "D"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume drift-free pure diffusion (no potential or bias)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Numerical grid (x_left far below the start, fine N_x and N_t) must resolve the diffusive spread for the Crank-Nicolson result to match the analytic erf.",
+        "binding": "soft",
+        "variables_bound": [
+          "N_x",
+          "N_t",
+          "D",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were the grid resolution parameters sufficient to resolve the diffusive spread? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t\u003c=0 returns S=1 (no chance of absorption yet)",
+      "t -\u003e infinity gives S -\u003e 0 (1D Brownian motion is recurrent; eventual hitting is certain)",
+      "Complementary survival 1-S decays slowly as a/sqrt(pi D t) at large t (t^{-1/2} power law)",
+      "x0 -\u003e L gives S -\u003e 0 (starts at the wall); large gap (L-x0)/sqrt(Dt) gives S -\u003e 1",
+      "D -\u003e 0 gives S -\u003e 1 (no spreading reaches the wall)",
+      "Reproduces erf((L-x0)/(2 sqrt(D t))) to ~1e-7 grid tolerance"
+    ]
+  },
+  {
+    "function_name": "kramers_moyal_expansion_drift",
+    "function_context": "Computes the first Kramers-Moyal coefficient (drift) a_1(x) = (1/dt) integral (x'-x) P(x'|x;dt) dx' from a short-time transition kernel by adaptive quadrature, the deterministic local mean velocity entering the Fokker-Planck drift term.",
+    "params": {
+      "dx": {
+        "precise_description": "Time increment Delta_t = dt (seconds) of the transition kernel over which the first displacement moment accumulates before dividing by dt to approximate the dt-\u003e0 limit. Despite the parameter name 'dx', the unit kind is time; it must be small enough that \u003cDelta_x\u003e/dt has converged yet large enough to keep the kernel numerically resolvable.",
+        "canonical_names": [
+          "time increment dt",
+          "transition time step"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a spatial displacement despite the name 'dx' (the SI unit is seconds, it is a time step)",
+          "not the grid spacing of any PDE (this is the kernel propagation time)",
+          "not the relaxation time of the process"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "small positive time step in seconds, small relative to the process relaxation time"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 100,
+          "note": "very short to long sampling intervals"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0 (time step must be positive; division by dt otherwise diverges)"
+        ]
+      },
+      "p_func": {
+        "precise_description": "The short-time transition kernel (propagator), a callable p(x_prime, x, dt) returning the conditional probability density P(x'|x;dt) of the process being at x' after time dt given it started at x. It must be normalized in x' (integrate to 1) and have units of inverse state (probability per unit x); for the OU cross-check it is Gaussian with mean x-k*x*dt and variance 2*D*dt.",
+        "canonical_names": [
+          "transition kernel P(x'|x;dt)",
+          "short-time propagator"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a cumulative distribution (this is a probability density)",
+          "not the stationary distribution (this is the conditional short-time propagator)",
+          "not an unnormalized weight (it must integrate to 1 in x')",
+          "not the drift itself (the drift is its first moment per dt)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "non-negative density values; integrates to 1 over x'"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+300,
+          "note": "sharply peaked near-delta kernels at very small dt"
+        },
+        "invalid_conditions": [
+          "non-normalized kernel (does not integrate to 1)",
+          "negative density values",
+          "kernel support outside x_range causing truncation"
+        ]
+      },
+      "x": {
+        "precise_description": "The current position (state) at which the drift coefficient a_1(x) is evaluated; the conditioning point of the kernel and the origin from which the displacement x'-x is measured. Same units as the process state variable (generic, not fixed).",
+        "canonical_names": [
+          "state position x",
+          "conditioning point"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the final state x' integrated over (this is the fixed conditioning point)",
+          "not a time (this is a state coordinate)",
+          "not the drift value a_1 (this is the evaluation point)"
+        ],
+        "valid_range": {
+          "min": -50,
+          "max": 50,
+          "note": "within the default x_range so the kernel is captured; generic state units"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "wide state spaces if x_range is widened accordingly"
+        },
+        "invalid_conditions": [
+          "x outside x_range so the kernel peak is truncated"
+        ]
+      },
+      "x_range": {
+        "precise_description": "Integration limits (x_min, x_max) for the displacement integral over the final state x', a tuple in state units (default (-50.0, 50.0)). Must comfortably enclose the support of the sharply peaked kernel about x'=x so the first moment is captured without truncation.",
+        "canonical_names": [
+          "integration limits (x_min, x_max)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a single state value (this is a pair of bounds)",
+          "not a time interval (these are state-space limits)",
+          "not the kernel width (these are integration limits enclosing it)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "limits wide enough to enclose the kernel support, default +/-50"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "very wide state-space limits"
+        },
+        "invalid_conditions": [
+          "x_min \u003e= x_max (degenerate or inverted interval)",
+          "range too narrow to enclose the kernel peak (truncation error)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Process is Markovian (memoryless) with a normalized transition density and a finite first moment, so the short-time conditional average defines the drift in the dt-\u003e0 limit.",
+        "binding": "hard",
+        "variables_bound": [
+          "p_func",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a Markovian process with a normalized transition kernel and finite first moment? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Time step dt must be small enough that \u003cDelta_x\u003e/dt approximates the true dt-\u003e0 limit (short-time / Kramers-Moyal regime).",
+        "binding": "soft",
+        "variables_bound": [
+          "dx",
+          "p_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the time step dt taken small enough to approximate the dt-\u003e0 drift limit? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "x_range must enclose the kernel support about x'=x so the first moment is not truncated; the peak at x'=x is passed as a quad breakpoint.",
+        "binding": "hard",
+        "variables_bound": [
+          "x_range",
+          "x",
+          "p_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the integration range fully enclose the kernel's support around x'=x? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "For an OU kernel the result converges to the linear restoring drift a_1 = -k*x (analytic cross-check)",
+      "dt -\u003e 0 with a properly scaled kernel yields the true drift; dt too large biases the estimate",
+      "Symmetric (zero-mean-displacement) kernel gives a_1 = 0 (no drift)",
+      "If x_range truncates the kernel the first moment is underestimated",
+      "dt -\u003e 0 in the denominator amplifies any quadrature error in the small numerator"
+    ]
+  },
+  {
+    "function_name": "random_walk_diffusion_relation",
+    "function_context": "Maps microscopic unbiased random-walk parameters (step length a, step time tau, dimension d) onto the macroscopic Fickian diffusion coefficient via D = a^2/(2*d*tau).",
+    "params": {
+      "a_step": {
+        "precise_description": "Elementary step (jump) length a of one move of the random walker in metres, entering quadratically because diffusion is governed by mean-square displacement. Physically it is the lattice constant, mean free path between collisions, or mean scattering length, assumed fixed, isotropic, and small compared with the observation distance.",
+        "canonical_names": [
+          "step length a",
+          "jump length",
+          "mean free path"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the total displacement after N steps (this is one step)",
+          "not the rms diffusion length sqrt(2dDt) (this is the microscopic step)",
+          "not a velocity (this is a length; combined with tau it gives a/tau)"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 0.001,
+          "note": "atomic lattice constants to micron-scale steps in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "sub-atomic to macroscopic step lengths"
+        },
+        "invalid_conditions": [
+          "a_step \u003c 0 (step length must be non-negative)"
+        ]
+      },
+      "d_dim": {
+        "precise_description": "Spatial dimensionality d of the walk (default 3 for bulk 3D; 1 for a channel/wire, 2 for a surface/membrane), dimensionless. It normalizes the total mean-square displacement \u003cr^2\u003e=2*d*D*t into the per-axis Einstein factor; D scales as 1/d for fixed a and tau.",
+        "canonical_names": [
+          "spatial dimension d"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of steps N (this is the spatial dimensionality)",
+          "not a length (this is a dimensionless integer count of axes)",
+          "not the diffusion coefficient (it divides into D)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 3,
+          "note": "physical spatial dimensions 1, 2, or 3"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10,
+          "note": "higher abstract dimensions for theoretical lattice models"
+        },
+        "invalid_conditions": [
+          "d_dim \u003c= 0 (dimension must be a positive integer)"
+        ]
+      },
+      "tau_step": {
+        "precise_description": "Step (residence/dwell) time tau between successive independent jumps in seconds, appearing in the denominator so faster hopping (smaller tau) gives larger D. It is the mean collision time, inverse hop attempt-frequency, or time between scattering events; the ratio a^2/tau is the single dimensional combination (m^2/s) setting the diffusion scale.",
+        "canonical_names": [
+          "step time tau",
+          "dwell time",
+          "mean collision time"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the total observation time t (this is one step duration)",
+          "not the OU relaxation time (this is the inter-jump waiting time)",
+          "not the diffusion coefficient (it divides into D)"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "femtosecond collision times to second-scale dwell times"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000,
+          "note": "very fast scattering to very slow hopping"
+        },
+        "invalid_conditions": [
+          "tau_step \u003c= 0 (step time must be positive; division by zero otherwise)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Steps are statistically independent (Markovian, memoryless), isotropic, of fixed magnitude, with zero mean drift, in the diffusive long-time many-step limit N\u003e\u003e1.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_step",
+          "tau_step",
+          "d_dim"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an unbiased, isotropic, memoryless random walk in the normal-diffusion (alpha=1) regime? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Normal Fickian diffusion \u003cr^2\u003e ~ t (not sub- or super-diffusive); anomalous or persistent correlated walks violate the relation.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_step",
+          "tau_step"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the process normal (linear-in-time) diffusion rather than anomalous? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Dimension d is a positive integer and step time positive so D = a^2/(2*d*tau) is well-defined and positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "d_dim",
+          "tau_step"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "d_dim \u003e 0 and tau_step \u003e 0",
+        "judge_rubric": "Are d \u003e 0 and tau \u003e 0? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "tau_step -\u003e 0 makes D diverge (infinitely fast hopping)",
+      "a_step = 0 gives D = 0 (no spatial steps, no diffusion)",
+      "Increasing d at fixed a and tau reduces D as 1/d",
+      "d=1, a, tau gives D = a^2/(2*tau); d=3 gives D = a^2/(6*tau)",
+      "Negative tau or zero d are unphysical and produce sign/division errors"
+    ]
+  }
+]

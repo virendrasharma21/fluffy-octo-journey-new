@@ -1,0 +1,957 @@
+[
+  {
+    "function_name": "annual_percentage_rate_apr",
+    "function_context": "Computes the Annual Percentage Rate (APR) by multiplying the periodic (per-period) nominal interest rate by the number of compounding periods per year, following the simple APR convention used in U.S. Truth in Lending Act (TILA) disclosures where APR = periodic_rate × periods_per_year without compounding adjustments.",
+    "params": {
+      "compounding_periods": {
+        "precise_description": "The number of compounding (or payment) periods per year used to annualize the periodic rate. For example, 12 for monthly compounding, 4 for quarterly, 2 for semi-annual, or 52 for weekly. This is the frequency at which interest accrues or payments are made within one calendar year.",
+        "canonical_names": [
+          "compounding frequency",
+          "periods per year",
+          "m"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of payments over the life of the loan (which is nper or N)",
+          "not the number of years in the loan term",
+          "not the day-count convention denominator (e.g., 360 or 365)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Typical values: 1 (annual), 2 (semi-annual), 4 (quarterly), 12 (monthly), 52 (weekly), 365 (daily)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 8760,
+          "note": "Hourly compounding (8760) is theoretically possible but practically unused"
+        },
+        "invalid_conditions": [
+          "Zero or negative values",
+          "Non-integer values in most practical contexts"
+        ]
+      },
+      "nominal_rate": {
+        "precise_description": "The interest rate per single compounding period, expressed as a decimal. For example, if the monthly rate is 0.5%, this parameter is 0.005. This is the periodic rate that, when multiplied by the number of periods per year, yields the nominal APR. Despite the parameter name 'nominal_rate', in this function it represents the per-period rate, not the annual nominal rate.",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "i/m"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual nominal rate (which is the output APR itself)",
+          "not the effective annual rate (EAR), which accounts for compounding",
+          "not the real interest rate (which is adjusted for inflation)",
+          "not the yield to maturity of a bond"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "Typical monthly rates range from 0% to 10% per period (e.g., 0.005 for 0.5% monthly)"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.5,
+          "note": "Negative rates possible in deflationary environments; very high rates for payday or distressed lending"
+        },
+        "invalid_conditions": [
+          "Rate that when annualized produces nonsensical APR (e.g., \u003e1000%)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "APR as computed here uses simple multiplication (no compounding), consistent with U.S. TILA disclosure requirements. The effective annual rate (EAR) would be (1 + nominal_rate)^compounding_periods - 1, which is a different and higher quantity.",
+        "binding": "hard",
+        "variables_bound": [
+          "nominal_rate",
+          "compounding_periods"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The relationship APR = periodic_rate × m implies that periodic_rate = APR / m. This is the inverse of the standard decomposition of an annual nominal rate into periodic rates.",
+        "binding": "hard",
+        "variables_bound": [
+          "nominal_rate",
+          "compounding_periods"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The APR computed here does not include fees or closing costs. The TILA APR for consumer loans typically includes certain fees, making it higher than the simple nominal rate annualization.",
+        "binding": "soft",
+        "variables_bound": [
+          "nominal_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If nominal_rate is 0, APR is 0 regardless of compounding_periods.",
+      "If compounding_periods is 1, APR equals the nominal_rate (annual compounding, periodic rate = annual rate).",
+      "As compounding_periods increases with a fixed APR target, the periodic rate decreases proportionally.",
+      "Negative nominal_rate produces a negative APR, which may occur in negative interest rate environments."
+    ]
+  },
+  {
+    "function_name": "credit_conversion_factor_ccf",
+    "function_context": "Computes the Credit Conversion Factor (CCF) under the Basel framework for credit risk, measuring the proportion of currently undrawn credit commitments that are expected to be drawn down by the borrower prior to or at the time of default, used to convert off-balance-sheet exposures into on-balance-sheet equivalent exposures for EAD estimation.",
+    "params": {
+      "ead": {
+        "precise_description": "Exposure at Default (EAD), the total credit exposure expected to be outstanding at the time of borrower default. Under Basel II/III, EAD for off-balance-sheet items equals the outstanding amount plus CCF times the undrawn amount. This parameter represents the realized or estimated total exposure including both drawn and additionally drawn amounts at default.",
+        "canonical_names": [
+          "Exposure at Default",
+          "EAD"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the original committed facility amount (which is outstanding + undrawn)",
+          "not the Loss Given Default (LGD), which is the fraction of EAD lost",
+          "not the current outstanding balance alone",
+          "not the Expected Loss (EL = PD × LGD × EAD)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Must be non-negative; bounded by total facility size in practice"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Sovereign or large corporate facilities could be very large"
+        },
+        "invalid_conditions": [
+          "Negative EAD",
+          "EAD less than outstanding (would imply negative CCF numerator, though technically possible if exposure decreases)"
+        ]
+      },
+      "outstanding": {
+        "precise_description": "The currently drawn (outstanding) amount of the credit facility at the observation date. This is the portion of the committed credit line that the borrower has already utilized. It represents on-balance-sheet exposure before any additional drawdown prior to default.",
+        "canonical_names": [
+          "drawn amount",
+          "current outstanding balance",
+          "utilized amount"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total committed facility amount",
+          "not the undrawn commitment amount",
+          "not the Exposure at Default (EAD)",
+          "not the net exposure after collateral"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Cannot exceed total facility commitment; non-negative"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Very large for sovereign or syndicated facilities"
+        },
+        "invalid_conditions": [
+          "Negative outstanding amount",
+          "Outstanding exceeding total facility commitment (outstanding + undrawn)"
+        ]
+      },
+      "undrawn": {
+        "precise_description": "The undrawn (committed but not yet utilized) portion of the credit facility. This is the difference between the total committed facility amount and the currently outstanding (drawn) amount. Under Basel, the CCF is applied to this undrawn amount to estimate additional drawdown before default.",
+        "canonical_names": [
+          "undrawn commitment",
+          "unused credit line",
+          "available commitment"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total facility commitment (which is outstanding + undrawn)",
+          "not the outstanding drawn amount",
+          "not the EAD",
+          "not the credit limit (which is the total facility)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Must be strictly positive to avoid division by zero; represents available credit"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000000,
+          "note": "Very small undrawn amounts possible for nearly fully drawn facilities"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative undrawn amount"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "CCF = (EAD - Outstanding) / Undrawn. By definition, EAD = Outstanding + CCF × Undrawn, so this formula is the algebraic rearrangement solving for CCF.",
+        "binding": "hard",
+        "variables_bound": [
+          "ead",
+          "outstanding",
+          "undrawn"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Under Basel II/III standardized approach, CCF values are prescribed (e.g., 20%, 50%, 75%, 100%) depending on facility type. Under IRB approaches, banks may estimate CCF from internal data. The computed CCF should typically fall between 0 and 1.",
+        "binding": "soft",
+        "variables_bound": [
+          "ead",
+          "outstanding",
+          "undrawn"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The total facility commitment equals outstanding + undrawn. EAD should not exceed the total facility commitment unless additional exposures (e.g., accrued interest, fees) are included.",
+        "binding": "soft",
+        "variables_bound": [
+          "ead",
+          "outstanding",
+          "undrawn"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "CCF is meaningful only for off-balance-sheet or revolving credit exposures where the borrower has the option to draw additional funds. For fully drawn term loans, undrawn = 0 and CCF is undefined.",
+        "binding": "hard",
+        "variables_bound": [
+          "undrawn"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If EAD equals outstanding, CCF = 0, meaning no additional drawdown occurred before default.",
+      "If EAD equals outstanding + undrawn (full drawdown), CCF = 1.0.",
+      "If undrawn approaches zero, CCF approaches infinity — the function is undefined when undrawn = 0.",
+      "CCF \u003e 1 is possible if EAD exceeds the total facility (e.g., due to accrued interest or fees beyond the committed line).",
+      "Negative CCF occurs if EAD \u003c outstanding, which could happen if the borrower repaid some principal before default."
+    ]
+  },
+  {
+    "function_name": "delinquency_ratio",
+    "function_context": "Computes the delinquency ratio for a loan portfolio, defined as the aggregate outstanding balance of delinquent loans divided by the total gross loan portfolio balance, used as a key asset quality metric in banking analysis and as a trigger metric in structured finance (e.g., ABS/MBS step-down tests).",
+    "params": {
+      "delinquent_loans": {
+        "precise_description": "The total outstanding principal balance of loans that are past due (delinquent) in the portfolio. Delinquency classification follows either the OTS method (30+ days past the grace period) or the MBA method (past due after the due date), as described in the Encyclopedia of Financial Models. This includes all delinquency buckets (30-day, 60-day, 90+ day) unless a specific bucket is specified.",
+        "canonical_names": [
+          "delinquent loan balance",
+          "past-due loan balance",
+          "delinquent loans outstanding"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the number (count) of delinquent loans — it is the dollar balance",
+          "not the nonperforming loan balance (which typically includes only 90+ day delinquent and non-accrual loans)",
+          "not the defaulted loan balance (default is a more severe classification than delinquency)",
+          "not the charge-off amount (which represents recognized losses)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; cannot exceed gross_loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "In severe credit crises, delinquent balances can approach total portfolio balance"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Exceeding gross_loans (would imply ratio \u003e 1, which is definitionally impossible)"
+        ]
+      },
+      "gross_loans": {
+        "precise_description": "The total gross outstanding principal balance of all loans in the portfolio before any deductions for allowances for loan losses or reserves. As described in the CFA curriculum, this is the total loans figure on the balance sheet before subtracting the allowance for loan losses (contra asset). It includes performing, delinquent, and nonperforming loans.",
+        "canonical_names": [
+          "gross loan portfolio",
+          "total loans",
+          "gross loans outstanding"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not net loans (which is gross loans minus allowance for loan losses)",
+          "not the original loan pool balance (which does not account for amortization and prepayments)",
+          "not the committed but undrawn facility amount",
+          "not the number of loans in the portfolio"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Must be strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000000,
+          "note": "Very large for systemically important banks"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Delinquency ratio = delinquent_loans / gross_loans. The result is bounded between 0 and 1 (0% to 100%) since delinquent loans are a subset of gross loans.",
+        "binding": "hard",
+        "variables_bound": [
+          "delinquent_loans",
+          "gross_loans"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The definition of 'delinquent' depends on the classification method used (OTS vs. MBA). Under the OTS method, a loan is current until 30 days past the due date; under the MBA method, it is delinquent once payment is not received by the due date. The two methods can produce significantly different delinquency ratios for the same portfolio.",
+        "binding": "soft",
+        "variables_bound": [
+          "delinquent_loans"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This ratio is applicable to loan portfolios in banking, consumer lending, and structured finance (ABS/MBS). In structured finance, delinquency ratios serve as trigger metrics for step-down tests and early amortization events.",
+        "binding": "soft",
+        "variables_bound": [
+          "delinquent_loans",
+          "gross_loans"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If delinquent_loans = 0, the ratio is 0, indicating a perfectly performing portfolio.",
+      "If delinquent_loans = gross_loans, the ratio is 1.0 (100%), meaning the entire portfolio is delinquent.",
+      "If gross_loans approaches zero, the ratio approaches infinity — undefined for an empty portfolio.",
+      "Very small gross_loans with non-trivial delinquent_loans can produce misleadingly high ratios."
+    ]
+  },
+  {
+    "function_name": "outstanding_balance_after_k_payments",
+    "function_context": "Computes the remaining outstanding principal balance of a standard fixed-rate amortizing loan after k periodic payments have been made, using the future value function from numpy_financial which implements the formula B_k = PV×(1+r)^k + PMT×((1+r)^k − 1)/r, equivalent to the present value of remaining (nper − k) payments.",
+    "params": {
+      "k": {
+        "precise_description": "The number of periodic payments that have already been made on the loan. This is the elapsed number of payment periods from loan origination. For a monthly-payment mortgage, k represents the number of monthly payments completed. The outstanding balance is computed as of the date immediately after the k-th payment.",
+        "canonical_names": [
+          "number of payments made",
+          "elapsed periods",
+          "payment number"
+        ],
+        "source_type": "temporal",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of payment periods (nper) over the full loan term",
+          "not the remaining number of payments (which is nper - k)",
+          "not the loan age in years (it is in periods matching the payment frequency)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 600,
+          "note": "0 to nper; for a 30-year monthly mortgage, max is 360"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 720,
+          "note": "60-year amortization schedules exist in some markets"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "k \u003e nper (more payments than the loan term)",
+          "Non-integer values"
+        ]
+      },
+      "nper": {
+        "precise_description": "The total number of payment periods over the full life of the loan. For a 30-year monthly-payment mortgage, nper = 360. This defines the original amortization schedule length. Note: while nper is accepted as a parameter, the implementation uses numpy_financial.fv(rate, k, pmt, -pv) which does not directly use nper — the balance is computed from k periods of compounding.",
+        "canonical_names": [
+          "total number of periods",
+          "loan term in periods",
+          "N"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of payments already made (k)",
+          "not the remaining number of payments (nper - k)",
+          "not the number of compounding periods per year"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "Typical: 60 (5-year auto), 120 (10-year), 180 (15-year), 360 (30-year mortgage)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 720,
+          "note": "Very long amortization schedules in some jurisdictions"
+        },
+        "invalid_conditions": [
+          "Zero or negative values",
+          "nper \u003c k"
+        ]
+      },
+      "pmt": {
+        "precise_description": "The fixed periodic payment amount made each period, following the numpy_financial sign convention where cash outflows from the borrower are negative. For a standard amortizing loan, pmt is typically negative (representing money paid out by the borrower). The payment includes both principal and interest components.",
+        "canonical_names": [
+          "periodic payment",
+          "PMT",
+          "installment amount"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the principal-only portion of the payment",
+          "not the interest-only portion of the payment",
+          "not the total amount paid over the life of the loan",
+          "not the monthly housing expense (which may include taxes and insurance)"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 0,
+          "note": "Typically negative under numpy_financial convention for loan payments"
+        },
+        "edge_range": {
+          "min": -10000000000,
+          "max": 100000000,
+          "note": "Positive pmt would represent an annuity-due or deposit scenario"
+        },
+        "invalid_conditions": [
+          "Zero payment with positive rate and positive PV (loan would never amortize)"
+        ]
+      },
+      "pv": {
+        "precise_description": "The original loan principal amount (present value) at origination, expressed as a positive number representing the amount borrowed. Under numpy_financial conventions, the function internally negates this (-pv) to align with cash flow sign conventions where the loan disbursement is a cash inflow to the borrower.",
+        "canonical_names": [
+          "present value",
+          "original principal",
+          "loan amount",
+          "PV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the outstanding balance after k payments (which is the output)",
+          "not the future value of the loan",
+          "not the property value or collateral value",
+          "not the net present value of remaining cash flows"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Positive for a standard loan; represents amount borrowed"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large for commercial or sovereign loans"
+        },
+        "invalid_conditions": [
+          "Negative PV in a standard loan context (would reverse cash flow direction)"
+        ]
+      },
+      "rate": {
+        "precise_description": "The interest rate per payment period, expressed as a decimal. For a monthly-payment loan with a 6% annual rate, rate = 0.06/12 = 0.005. This is the periodic rate used in the discrete compounding formula B_k = PV×(1+rate)^k + PMT×((1+rate)^k − 1)/rate, consistent with standard loan amortization mathematics.",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "i"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual nominal rate (APR), which must be divided by periods per year",
+          "not the effective annual rate (EAR)",
+          "not a continuously compounded rate (the formula uses discrete compounding (1+rate)^k)",
+          "not the yield to maturity of a bond"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "Typical monthly rates: 0.002 to 0.02 (2.4% to 24% annual)"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.1,
+          "note": "Negative rates in deflationary environments; very high for subprime or payday lending"
+        },
+        "invalid_conditions": [
+          "Rate of exactly 0 requires special handling in the formula (L'Hôpital's rule), though numpy_financial handles this"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The implementation uses npf.fv(rate, k, pmt, -pv), which computes FV = -pv × (1+rate)^k - pmt × ((1+rate)^k - 1)/rate. This equals the outstanding balance after k payments for a standard amortizing loan when pmt is negative (outflow) and pv is positive (inflow).",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "k",
+          "pmt",
+          "pv"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Uses discrete compounding (1+rate)^k, not continuous compounding exp(rate×k). This is the standard convention for consumer loan amortization.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "k"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "For the output to represent a valid outstanding balance, pmt should be computed as the level payment that fully amortizes pv over nper periods at the given rate. If pmt is inconsistent with these parameters, the output will not match the standard amortization schedule.",
+        "binding": "soft",
+        "variables_bound": [
+          "pmt",
+          "pv",
+          "rate",
+          "nper"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The parameter nper is not used in the actual computation (npf.fv only uses rate, k, pmt, -pv). It may serve as documentation or validation context but does not affect the result.",
+        "binding": "soft",
+        "variables_bound": [
+          "nper"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When k = 0, the balance equals pv (no payments made yet).",
+      "When k = nper and pmt is the correct amortizing payment, the balance should be approximately 0 (fully amortized).",
+      "When rate = 0, the balance is pv + k × pmt (simple subtraction of payments from principal); numpy_financial handles this edge case.",
+      "If pmt is less (in absolute value) than the interest due (pv × rate), the balance grows over time (negative amortization).",
+      "Very large k with small rate can produce floating-point precision issues."
+    ]
+  },
+  {
+    "function_name": "front_end_ratio_over_housing_expense_ratio",
+    "function_context": "Computes the front-end ratio (also called the housing expense ratio), a key mortgage underwriting metric that measures the proportion of a borrower's gross monthly income consumed by housing expenses (PITI: principal, interest, taxes, and insurance), used by lenders to assess mortgage affordability.",
+    "params": {
+      "gross_monthly_income": {
+        "precise_description": "The borrower's total gross monthly income before taxes and deductions. This includes all sources of recurring income (salary, wages, bonuses, investment income, rental income, etc.) that the lender considers stable and verifiable. This is the denominator in the front-end ratio calculation and represents the borrower's capacity to service housing debt.",
+        "canonical_names": [
+          "gross monthly income",
+          "GMI",
+          "monthly gross income"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not net (after-tax) monthly income",
+          "not annual gross income (must be monthly)",
+          "not disposable income (which excludes taxes and mandatory deductions)",
+          "not household income if only the borrower's income is considered"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 10000000,
+          "note": "Typical range for individual borrowers; must be positive"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "Very high for ultra-high-net-worth borrowers"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      },
+      "housing_expense": {
+        "precise_description": "The borrower's total monthly housing expense, typically including PITI: mortgage principal and interest payment, property taxes, homeowner's insurance, and potentially HOA fees, PMI (private mortgage insurance), or flood insurance. This is the numerator in the front-end ratio and represents the total monthly cost of housing.",
+        "canonical_names": [
+          "monthly housing expense",
+          "PITI payment",
+          "housing cost"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the mortgage payment alone (P\u0026I only) — it includes taxes and insurance",
+          "not total monthly debt service (which includes non-housing debts like auto loans, student loans — that is the back-end ratio)",
+          "not annual housing expense",
+          "not the loan amount or property value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Non-negative; typical range $500 to $10,000 for residential mortgages"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Very high for luxury properties"
+        },
+        "invalid_conditions": [
+          "Negative housing expense"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Conventional mortgage underwriting guidelines (e.g., Fannie Mae, Freddie Mac) typically require the front-end ratio to be at or below 28%. FHA guidelines allow up to 31%. Ratios above these thresholds may result in loan denial or require compensating factors.",
+        "binding": "soft",
+        "variables_bound": [
+          "housing_expense",
+          "gross_monthly_income"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The front-end ratio is always less than or equal to the back-end (debt-to-income) ratio, since housing expense is a subset of total monthly debt obligations.",
+        "binding": "hard",
+        "variables_bound": [
+          "housing_expense",
+          "gross_monthly_income"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This ratio is specific to mortgage underwriting and residential lending. It is not used for commercial real estate lending, which uses debt service coverage ratio (DSCR) instead.",
+        "binding": "soft",
+        "variables_bound": [
+          "housing_expense",
+          "gross_monthly_income"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If housing_expense = 0, the ratio is 0, indicating no housing cost burden.",
+      "If housing_expense equals gross_monthly_income, the ratio is 1.0 (100%), meaning all income goes to housing — clearly unaffordable.",
+      "If gross_monthly_income approaches zero, the ratio approaches infinity.",
+      "Ratios above 0.50 are almost universally considered unacceptable for qualified mortgage lending."
+    ]
+  },
+  {
+    "function_name": "combined_loan_to_value_cltv",
+    "function_context": "Computes the Combined Loan-to-Value (CLTV) ratio, which measures the total of all secured debt (including first mortgage, second mortgage, HELOCs, and any other liens) against the appraised or market value of the collateral property, used in mortgage underwriting to assess the total leverage and credit risk of a secured lending arrangement.",
+    "params": {
+      "collateral_value": {
+        "precise_description": "The appraised or current market value of the collateral property securing all the loans. This is typically determined by a professional appraisal or automated valuation model (AVM) at the time of loan origination or refinancing. It represents the denominator in the CLTV calculation and reflects the total asset value available to absorb losses across all liens.",
+        "canonical_names": [
+          "appraised value",
+          "property value",
+          "collateral value",
+          "market value of property"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the purchase price (which may differ from appraised value)",
+          "not the loan amount or total debt",
+          "not the liquidation value (which reflects distressed sale proceeds)",
+          "not the replacement cost of the property"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 1000000000,
+          "note": "Must be positive; typical residential range $50,000 to $10,000,000"
+        },
+        "edge_range": {
+          "min": 100,
+          "max": 10000000000,
+          "note": "Very low for distressed properties; very high for commercial or luxury real estate"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      },
+      "total_secured_debt": {
+        "precise_description": "The sum of all outstanding loan balances secured by the collateral property, including the first mortgage, any second mortgages, home equity lines of credit (HELOCs), and other subordinate liens. This is the numerator in the CLTV calculation and represents the total claim against the property value.",
+        "canonical_names": [
+          "total secured debt",
+          "combined loan balance",
+          "total liens",
+          "aggregate mortgage balance"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the first mortgage balance alone (that would be the simple LTV ratio)",
+          "not the original loan amount (it should reflect current outstanding balances)",
+          "not unsecured debt (credit cards, personal loans)",
+          "not the total debt of the borrower (which includes unsecured obligations)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Non-negative; can exceed collateral_value for underwater properties"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Very large for commercial properties with multiple liens"
+        },
+        "invalid_conditions": [
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "CLTV differs from LTV in that CLTV includes all liens against the property, while LTV typically refers only to the first mortgage. CLTV ≥ LTV by definition.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_secured_debt",
+          "collateral_value"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Most conventional mortgage programs require CLTV ≤ 80% to avoid private mortgage insurance (PMI). FHA and VA programs may allow higher CLTVs. CLTV \u003e 100% indicates the property is 'underwater' (negative equity).",
+        "binding": "soft",
+        "variables_bound": [
+          "total_secured_debt",
+          "collateral_value"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "CLTV is specific to secured lending against real property. It is not applicable to unsecured lending or lending secured by financial assets (where different collateral metrics apply).",
+        "binding": "soft",
+        "variables_bound": [
+          "total_secured_debt",
+          "collateral_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If total_secured_debt = 0, CLTV = 0 (no debt against the property).",
+      "If total_secured_debt = collateral_value, CLTV = 1.0 (100% leveraged, no equity cushion).",
+      "CLTV \u003e 1.0 indicates negative equity (underwater), which is valid and common in housing downturns.",
+      "If collateral_value approaches zero, CLTV approaches infinity.",
+      "Very high CLTV (e.g., \u003e 1.25) indicates severe negative equity and high credit risk."
+    ]
+  },
+  {
+    "function_name": "provision_coverage_ratio_v2",
+    "function_context": "Computes the Provision Coverage Ratio (also called the allowance coverage ratio), defined as the allowance for credit losses divided by nonperforming loans, measuring the extent to which a bank's loan loss reserves cover its nonperforming loan exposure, as described in the CFA curriculum's CAMELS analysis framework for bank asset quality assessment.",
+    "params": {
+      "allowance_for_credit_losses": {
+        "precise_description": "The total allowance for credit losses (ACL) recognized on the bank's balance sheet, representing management's estimate of expected credit losses on the loan portfolio under CECL (ASC 326) or IFRS 9 accounting standards. As described in the CFA curriculum, this is a contra asset account to loans that, when subtracted from gross loans, yields the expected realizable value of the loan portfolio. It is a discretionary estimate that can be assessed for adequacy using ratios against more objective measures.",
+        "canonical_names": [
+          "allowance for credit losses",
+          "allowance for loan losses",
+          "loan loss reserve",
+          "ACL",
+          "ALLL"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not the provision for credit losses (which is the income statement expense that increases the allowance)",
+          "not net charge-offs (which are actual realized losses that reduce the allowance)",
+          "not the total nonperforming loan balance",
+          "not the expected loss (EL = PD × LGD × EAD) from a Basel perspective, though conceptually related under CECL"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Non-negative; typically 1-5% of gross loans for well-provisioned banks"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large for systemically important banks during credit crises"
+        },
+        "invalid_conditions": [
+          "Negative values (allowance cannot be negative)"
+        ]
+      },
+      "nonperforming_loans": {
+        "precise_description": "The total outstanding principal balance of loans classified as nonperforming, typically defined as loans that are 90+ days past due or on non-accrual status (where the bank has stopped recognizing interest income). As noted in the CFA curriculum, non-performing loans are a more objective measure of loan quality than the discretionary allowance, making this ratio useful for assessing provisioning adequacy.",
+        "canonical_names": [
+          "nonperforming loans",
+          "NPLs",
+          "non-accrual loans",
+          "impaired loans"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not delinquent loans broadly (which includes 30-day and 60-day delinquencies that may not be nonperforming)",
+          "not defaulted loans (default implies loss of title per MBS conventions; NPL is a broader banking classification)",
+          "not net charge-offs (which are realized losses removed from the balance sheet)",
+          "not the allowance for credit losses (which is the numerator, not denominator)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000000000,
+          "note": "Must be positive to avoid division by zero; typically a fraction of gross loans"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Very small NPL balances possible for high-quality portfolios; very large during systemic crises"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Per the CFA curriculum's CAMELS framework, the ratio of allowance for loan losses to non-accrual loans compares a discretionary measure (allowance) to a more objective measure (NPLs). A ratio significantly above 1.0 indicates conservative provisioning; a ratio below 1.0 suggests potential under-provisioning.",
+        "binding": "soft",
+        "variables_bound": [
+          "allowance_for_credit_losses",
+          "nonperforming_loans"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Under CECL (effective 2020 for SEC filers), the allowance reflects lifetime expected credit losses, which may be larger than under the previous incurred-loss model. Under IFRS 9, Stage 3 assets (credit-impaired) align most closely with NPLs. The interpretation of this ratio depends on the accounting regime.",
+        "binding": "soft",
+        "variables_bound": [
+          "allowance_for_credit_losses"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The allowance covers the entire loan portfolio (performing and nonperforming), not just NPLs. Therefore, a ratio \u003e 1.0 does not necessarily mean over-provisioning for NPLs specifically — it reflects total portfolio provisioning relative to the NPL subset.",
+        "binding": "soft",
+        "variables_bound": [
+          "allowance_for_credit_losses",
+          "nonperforming_loans"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If allowance_for_credit_losses = 0, the ratio is 0, indicating no provisioning against NPLs — a severe red flag.",
+      "If nonperforming_loans approaches zero, the ratio approaches infinity, which may indicate excellent asset quality or aggressive loan classification.",
+      "Ratios well above 1.0 (e.g., Citigroup consumer at 2.96 per CFA example) indicate strong provisioning relative to current NPLs.",
+      "Ratios below 1.0 suggest the allowance may be insufficient to cover losses from current NPLs, raising asset quality concerns."
+    ]
+  },
+  {
+    "function_name": "advance_rate",
+    "function_context": "Computes the advance rate in asset-based lending (ABL), defined as the ratio of the loan amount extended to the borrower divided by the eligible collateral base, measuring the percentage of eligible collateral value that the lender is willing to finance, which determines the borrowing capacity in secured lending facilities.",
+    "params": {
+      "eligible_collateral_base": {
+        "precise_description": "The total value of collateral that meets the lender's eligibility criteria for inclusion in the borrowing base calculation. Eligible collateral typically includes qualifying accounts receivable (e.g., under 90 days, non-affiliated), inventory (at lower of cost or market, with appropriate haircuts), and other approved assets. Ineligible collateral (e.g., aged receivables, intercompany balances, work-in-progress) is excluded from this figure.",
+        "canonical_names": [
+          "eligible collateral base",
+          "eligible collateral value",
+          "qualifying collateral"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total collateral value (which includes ineligible collateral)",
+          "not the borrowing base (which is eligible collateral × advance rate)",
+          "not the appraised value of real property (which is used in LTV calculations)",
+          "not the loan amount"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10000000000,
+          "note": "Must be positive to avoid division by zero; typical range depends on borrower size"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Very large for major corporate ABL facilities"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      },
+      "loan_amount": {
+        "precise_description": "The total loan amount (or credit facility amount) extended to the borrower, secured against the eligible collateral base. This is the actual amount lent or the maximum facility size, representing the numerator in the advance rate calculation. In asset-based lending, the loan amount is constrained by the borrowing base (eligible collateral × advance rate).",
+        "canonical_names": [
+          "loan amount",
+          "facility amount",
+          "advance amount",
+          "credit extended"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the eligible collateral base (denominator)",
+          "not the borrowing base (which is the maximum allowable loan amount)",
+          "not the drawn amount (if the facility is partially utilized)",
+          "not the collateral value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Non-negative; typically less than eligible_collateral_base (advance rate \u003c 100%)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large for major corporate facilities"
+        },
+        "invalid_conditions": [
+          "Negative loan amount"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Advance rates vary by collateral type: typically 80-85% for eligible accounts receivable, 50-65% for eligible inventory, and lower for other asset classes. The advance rate reflects the lender's haircut to account for potential collateral value deterioration.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_amount",
+          "eligible_collateral_base"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Advance rate = loan_amount / eligible_collateral_base. The borrowing base is computed as the inverse: borrowing_base = advance_rate × eligible_collateral_base. The advance rate should typically be less than 1.0 (100%) to provide a collateral cushion.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_amount",
+          "eligible_collateral_base"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The advance rate concept is specific to asset-based lending (ABL) and secured revolving credit facilities. It differs from LTV ratios used in real estate lending, though both measure leverage against collateral.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_amount",
+          "eligible_collateral_base"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The eligible collateral base must be determined after applying all eligibility criteria and concentration limits. Using total (unfiltered) collateral would overstate the effective advance rate.",
+        "binding": "soft",
+        "variables_bound": [
+          "eligible_collateral_base"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If loan_amount = 0, the advance rate is 0 (no lending against collateral).",
+      "If loan_amount = eligible_collateral_base, the advance rate is 1.0 (100%), meaning no collateral cushion — unusual and risky.",
+      "Advance rate \u003e 1.0 indicates over-advance (lending more than collateral value), which may occur in special circumstances but is generally prohibited.",
+      "If eligible_collateral_base approaches zero, the advance rate approaches infinity — the facility should not exist without eligible collateral."
+    ]
+  }
+]

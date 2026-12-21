@@ -1,0 +1,989 @@
+[
+  {
+    "function_name": "cross_currency_basis",
+    "function_context": "Computes the cross-currency basis spread, defined as the difference between the actual foreign interest rate and the foreign rate implied by covered interest parity (CIP), representing the deviation from CIP in a cross-currency swap context.",
+    "params": {
+      "domestic_rate": {
+        "precise_description": "The domestic currency interest rate for the swap tenor, expressed as a decimal annual rate with discrete (annual) compounding. This is the rate at which funds can be borrowed or lent in the domestic currency market for the relevant period.",
+        "canonical_names": [
+          "domestic interest rate",
+          "home currency rate",
+          "i_d"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the foreign currency interest rate",
+          "not a continuously compounded rate (the formula uses (1 + r) discrete compounding)",
+          "not a real interest rate (this is nominal)",
+          "not a spread or basis"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical nominal interest rates from negative rate regimes to high-inflation economies"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 1,
+          "note": "Hyperinflationary environments or deeply negative rate regimes"
+        },
+        "invalid_conditions": [
+          "domestic_rate \u003c= -1 would make (1 + domestic_rate) non-positive, breaking the implied rate calculation"
+        ]
+      },
+      "foreign_rate": {
+        "precise_description": "The foreign currency interest rate for the swap tenor, expressed as a decimal annual rate with discrete compounding. This is the actual observed market rate in the foreign currency, which is compared against the CIP-implied foreign rate to derive the basis.",
+        "canonical_names": [
+          "foreign interest rate",
+          "foreign currency rate",
+          "i_f"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the CIP-implied foreign rate (that is computed internally)",
+          "not the domestic interest rate",
+          "not a forward premium or discount",
+          "not a continuously compounded rate"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical nominal interest rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 1,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "No strict mathematical invalidity, but rates below -1 are economically meaningless"
+        ]
+      },
+      "forward_rate": {
+        "precise_description": "The FX forward rate quoted as domestic currency units per one unit of foreign currency for the given tenor. This is the market-observed outright forward exchange rate used to back out the CIP-implied foreign interest rate.",
+        "canonical_names": [
+          "forward exchange rate",
+          "FX forward rate",
+          "F"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot exchange rate",
+          "not swap points (which are F - S)",
+          "not quoted as foreign per domestic",
+          "not a forward premium percentage"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate; range depends on currency pair"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currency pairs"
+        },
+        "invalid_conditions": [
+          "forward_rate \u003c= 0 is invalid as exchange rates must be positive",
+          "forward_rate / spot_rate must be positive for the power operation"
+        ]
+      },
+      "spot_rate": {
+        "precise_description": "The current FX spot exchange rate quoted as domestic currency units per one unit of foreign currency. Used as the denominator in the forward/spot ratio to extract the implied interest rate differential via CIP.",
+        "canonical_names": [
+          "spot exchange rate",
+          "FX spot rate",
+          "S"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward rate",
+          "not the real exchange rate (no price level adjustment)",
+          "not quoted as foreign per domestic",
+          "not a cross rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currency pairs"
+        },
+        "invalid_conditions": [
+          "spot_rate \u003c= 0 is invalid as it appears in a denominator and in a power function base"
+        ]
+      },
+      "tenor": {
+        "precise_description": "The maturity or tenor of the cross-currency swap expressed in years. Used as the exponent denominator (1/tenor) to annualize the forward/spot ratio when extracting the implied foreign rate from CIP.",
+        "canonical_names": [
+          "swap tenor",
+          "maturity",
+          "T"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not a day count fraction (though it represents years)",
+          "not the payment frequency",
+          "not the reset period",
+          "not expressed in months or days"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "From short-dated (a few days) to long-dated cross-currency swaps"
+        },
+        "edge_range": {
+          "min": 0.003,
+          "max": 50,
+          "note": "Overnight to ultra-long swaps"
+        },
+        "invalid_conditions": [
+          "tenor \u003c= 0 is invalid as it appears as a divisor in the exponent 1/tenor",
+          "tenor = 0 causes division by zero"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The implied foreign rate is derived as: implied_foreign = (F/S)^(1/T) * (1 + i_d) - 1, which is the CIP no-arbitrage implied rate. The basis is the residual: actual foreign rate minus this implied rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "domestic_rate",
+          "forward_rate",
+          "spot_rate",
+          "tenor",
+          "foreign_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both domestic_rate and foreign_rate use discrete annual compounding convention (1 + r), not continuous compounding. The forward/spot ratio is annualized via the 1/tenor power.",
+        "binding": "hard",
+        "variables_bound": [
+          "domestic_rate",
+          "foreign_rate",
+          "tenor"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both forward_rate and spot_rate must be quoted in the same direction: domestic currency per unit of foreign currency. Mixing conventions will produce incorrect basis.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rate",
+          "spot_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Under perfect CIP (no frictions, no credit risk differentials), the basis should be zero. Non-zero basis reflects funding market dislocations, counterparty credit risk, or regulatory constraints.",
+        "binding": "soft",
+        "variables_bound": [
+          "foreign_rate",
+          "domestic_rate",
+          "forward_rate",
+          "spot_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When forward_rate equals spot_rate, the implied foreign rate equals domestic_rate, so basis = foreign_rate - domestic_rate",
+      "When tenor approaches zero, (F/S)^(1/T) can explode or collapse depending on whether F/S is above or below 1",
+      "When domestic_rate = -1, (1 + domestic_rate) = 0, making implied_foreign = -1 regardless of FX rates",
+      "If forward_rate/spot_rate is negative (impossible in practice), the power operation may produce complex numbers"
+    ]
+  },
+  {
+    "function_name": "international_fisher_effect",
+    "function_context": "Computes the expected change in the exchange rate (domestic per foreign) as the simple difference between domestic and foreign nominal interest rates, per the International Fisher Effect (IFE) approximation.",
+    "params": {
+      "domestic_rate": {
+        "precise_description": "The domestic country's nominal interest rate expressed as a decimal. Per the International Fisher Effect, this rate embeds both the real interest rate and expected domestic inflation. The IFE posits that the nominal rate differential reflects expected currency depreciation/appreciation.",
+        "canonical_names": [
+          "domestic nominal interest rate",
+          "home country nominal rate",
+          "i_d"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a real interest rate (IFE uses nominal rates that embed inflation expectations)",
+          "not a forward premium",
+          "not a continuously compounded rate",
+          "not the foreign nominal rate"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical nominal rates across developed and emerging markets"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 2,
+          "note": "Hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "No strict mathematical invalidity; any real number is computable"
+        ]
+      },
+      "foreign_rate": {
+        "precise_description": "The foreign country's nominal interest rate expressed as a decimal. Under the International Fisher Effect, the difference (domestic_rate - foreign_rate) approximates the expected percentage change in the spot exchange rate (domestic per foreign).",
+        "canonical_names": [
+          "foreign nominal interest rate",
+          "foreign country nominal rate",
+          "i_f"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a real interest rate",
+          "not the domestic nominal rate",
+          "not an expected inflation rate (though it embeds inflation expectations)",
+          "not a forward rate"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical nominal rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 2,
+          "note": "Hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "No strict mathematical invalidity"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "This is the linear approximation of the International Fisher Effect. The exact form would be (1 + i_d)/(1 + i_f) - 1. The approximation i_d - i_f is valid when rates are small.",
+        "binding": "soft",
+        "variables_bound": [
+          "domestic_rate",
+          "foreign_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The IFE assumes that real interest rates are equalized across countries (via the Fisher equation and relative PPP). It is an equilibrium condition that holds approximately in the long run but often fails in the short run.",
+        "binding": "soft",
+        "variables_bound": [
+          "domestic_rate",
+          "foreign_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A positive result means the domestic currency is expected to depreciate (more domestic currency per unit of foreign currency), consistent with the domestic rate being higher than the foreign rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "domestic_rate",
+          "foreign_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When domestic_rate equals foreign_rate, the expected exchange rate change is zero (no expected depreciation/appreciation)",
+      "The function is linear and has no singularities or boundary issues",
+      "For very large rate differentials, the linear approximation diverges significantly from the exact multiplicative form"
+    ]
+  },
+  {
+    "function_name": "fx_spot_quote_inversion",
+    "function_context": "Inverts an FX spot quote from one quotation convention to the other, converting a rate expressed as B per unit of A into A per unit of B, via the reciprocal relationship S_{A/B} = 1 / S_{B/A}.",
+    "params": {
+      "rate_b_a": {
+        "precise_description": "The FX spot exchange rate quoted as units of currency B per one unit of currency A (i.e., S_{B/A}). For example, if rate_b_a = 1.10 for EUR/USD quoted as USD per EUR, the inverted rate gives EUR per USD. Must be strictly positive as exchange rates cannot be zero or negative.",
+        "canonical_names": [
+          "spot rate B/A",
+          "direct quote in B terms",
+          "S_{B/A}"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the inverted rate (A per B)",
+          "not a forward rate",
+          "not a cross rate involving a third currency",
+          "not a percentage change in the exchange rate",
+          "not a bid-ask midpoint unless specified"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Depends on currency pair; major pairs typically 0.5-150"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "rate_b_a = 0 causes division by zero",
+          "rate_b_a \u003c 0 is economically meaningless for exchange rates"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The inversion is its own inverse: inverting the result returns the original rate. 1/(1/S) = S.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate_b_a"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "FX market convention distinguishes between direct and indirect quotes. This function switches between them. The user must track which currency is base and which is quote.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate_b_a"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "As rate_b_a approaches zero, the inverted rate approaches positive infinity",
+      "As rate_b_a approaches infinity, the inverted rate approaches zero",
+      "rate_b_a = 1.0 returns 1.0 (parity between currencies)",
+      "rate_b_a = 0 causes a ZeroDivisionError"
+    ]
+  },
+  {
+    "function_name": "real_exchange_rate",
+    "function_context": "Computes the real exchange rate q = S × P*/P, which adjusts the nominal exchange rate for relative price levels between two countries, measuring the purchasing power of the domestic currency relative to the foreign currency and serving as an indicator of international competitiveness.",
+    "params": {
+      "domestic_price_level": {
+        "precise_description": "The domestic country's aggregate price level or price index (P), such as the Consumer Price Index (CPI) or GDP deflator. It represents the cost of a representative basket of goods in the domestic economy. Used as the denominator in the real exchange rate formula to deflate the nominal rate.",
+        "canonical_names": [
+          "domestic price level",
+          "domestic CPI",
+          "P",
+          "home price index"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the foreign price level P*",
+          "not an inflation rate (it is a level, not a rate of change)",
+          "not a single commodity price",
+          "not a nominal exchange rate"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10000,
+          "note": "Price indices are positive; scale depends on base year normalization"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Hyperinflationary environments with very high price levels"
+        },
+        "invalid_conditions": [
+          "domestic_price_level \u003c= 0 is invalid as it appears in the denominator and price levels must be positive"
+        ]
+      },
+      "foreign_price_level": {
+        "precise_description": "The foreign country's aggregate price level or price index (P*), such as the CPI or GDP deflator. It represents the cost of a representative basket of goods in the foreign economy. Used as the numerator multiplier in the real exchange rate formula.",
+        "canonical_names": [
+          "foreign price level",
+          "foreign CPI",
+          "P*",
+          "P_star",
+          "foreign price index"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the domestic price level P",
+          "not an inflation rate",
+          "not the nominal exchange rate",
+          "not a terms-of-trade index"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10000,
+          "note": "Price indices are positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "foreign_price_level \u003c= 0 is economically meaningless"
+        ]
+      },
+      "nominal_rate": {
+        "precise_description": "The nominal exchange rate S, quoted as units of domestic currency per one unit of foreign currency (direct quote from the domestic perspective). This is the unadjusted market exchange rate before accounting for relative price levels.",
+        "canonical_names": [
+          "nominal exchange rate",
+          "spot exchange rate",
+          "S"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the real exchange rate (that is the output)",
+          "not quoted as foreign per domestic",
+          "not a forward rate",
+          "not a trade-weighted effective exchange rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "nominal_rate \u003c= 0 is invalid as exchange rates must be positive"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The nominal exchange rate must be quoted as domestic currency per unit of foreign currency (direct quote). If the quote convention is reversed, the formula produces the reciprocal of the intended real exchange rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "nominal_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Under absolute purchasing power parity (PPP), the real exchange rate q = 1. Deviations from 1 indicate over- or under-valuation. An increase in q indicates real depreciation of the domestic currency (loss of competitiveness).",
+        "binding": "soft",
+        "variables_bound": [
+          "domestic_price_level",
+          "foreign_price_level",
+          "nominal_rate"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The domestic and foreign price levels should be measured using comparable baskets of goods and comparable base periods for the real exchange rate to be economically meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "domestic_price_level",
+          "foreign_price_level"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If domestic_price_level equals foreign_price_level, the real exchange rate equals the nominal exchange rate",
+      "If domestic_price_level approaches zero, the real exchange rate approaches infinity",
+      "If nominal_rate = 0, the real exchange rate is zero regardless of price levels",
+      "If both price levels are equal and nominal_rate = 1, the real exchange rate is 1 (PPP holds exactly)"
+    ]
+  },
+  {
+    "function_name": "fx_translation_effect",
+    "function_context": "Translates (converts) a monetary amount denominated in a local (foreign) currency into the reporting (domestic) currency by multiplying by the applicable FX rate, as used in financial statement translation under accounting standards such as IAS 21 or ASC 830.",
+    "params": {
+      "fx_rate": {
+        "precise_description": "The exchange rate expressed as units of reporting (domestic) currency per one unit of local (foreign) currency. This is the translation rate applied to convert foreign-denominated amounts. Depending on the accounting method, this could be the current rate, historical rate, or average rate for the period.",
+        "canonical_names": [
+          "translation rate",
+          "FX rate",
+          "exchange rate for translation",
+          "reporting currency per local currency"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not quoted as local per reporting currency (that would require division)",
+          "not a forward rate unless specifically used for hedging translation",
+          "not a percentage change in the exchange rate",
+          "not a cross rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate; depends on currency pair"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "fx_rate \u003c= 0 is invalid as exchange rates must be positive"
+        ]
+      },
+      "local_currency_amount": {
+        "precise_description": "The monetary amount denominated in the local (foreign) currency that needs to be translated into the reporting currency. This can be any financial statement line item — revenue, assets, liabilities, equity — expressed in the subsidiary's functional currency. Can be negative (e.g., losses, liabilities).",
+        "canonical_names": [
+          "local currency amount",
+          "foreign currency amount",
+          "functional currency amount"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not already in reporting currency",
+          "not an exchange rate",
+          "not a percentage or ratio",
+          "not a unit count"
+        ],
+        "valid_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Any monetary amount; can be negative for liabilities or losses"
+        },
+        "edge_range": {
+          "min": -1000000000000000000,
+          "max": 1000000000000000000,
+          "note": "Very large sovereign or multinational amounts"
+        },
+        "invalid_conditions": [
+          "No strict mathematical invalidity; zero is valid and returns zero"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The FX rate must be quoted as reporting currency per local currency. If the rate is quoted inversely, the result will be incorrect (would need to divide instead of multiply).",
+        "binding": "hard",
+        "variables_bound": [
+          "fx_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Under the current rate method (IAS 21), assets and liabilities are translated at the closing rate, income statement items at the average rate, and equity at historical rates. The appropriate fx_rate depends on the item being translated.",
+        "binding": "soft",
+        "variables_bound": [
+          "fx_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If local_currency_amount is zero, the translated value is zero regardless of the FX rate",
+      "If fx_rate is very large (hyperinflationary foreign currency), the translated amount can be extremely large",
+      "Negative local_currency_amount produces a negative translated value (e.g., translating a liability)"
+    ]
+  },
+  {
+    "function_name": "covered_interest_parity_cip",
+    "function_context": "Computes the theoretical no-arbitrage forward exchange rate using covered interest rate parity (CIP), where F = S × (1 + i_d) / (1 + i_f), ensuring that hedged returns in both currencies are equalized.",
+    "params": {
+      "S": {
+        "precise_description": "The current spot exchange rate quoted as units of domestic currency per one unit of foreign currency (direct quote). This is the prevailing market spot rate at which currencies can be exchanged immediately. Per Hull and standard CIP derivations, this is the base rate from which the forward is derived.",
+        "canonical_names": [
+          "spot exchange rate",
+          "spot rate",
+          "S",
+          "FX spot"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward rate (that is the output)",
+          "not quoted as foreign per domestic",
+          "not a real exchange rate",
+          "not a cross rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0 is invalid as exchange rates must be positive"
+        ]
+      },
+      "i_domestic": {
+        "precise_description": "The domestic currency interest rate for the relevant period, expressed as a decimal with discrete compounding over the period. For example, for a 1-year CIP calculation, this is the annualized rate for one year. The formula uses (1 + i_domestic) reflecting simple/discrete compounding for the period.",
+        "canonical_names": [
+          "domestic interest rate",
+          "home currency rate",
+          "i_d",
+          "domestic rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a continuously compounded rate (formula uses 1 + r, not exp(r))",
+          "not the foreign interest rate",
+          "not a real interest rate",
+          "not an annualized rate if the period is not one year (it is the rate for the specific period)"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical interest rates for the period"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 2,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "i_domestic \u003c -1 would make (1 + i_domestic) negative, which is economically meaningless"
+        ]
+      },
+      "i_foreign": {
+        "precise_description": "The foreign currency interest rate for the relevant period, expressed as a decimal with discrete compounding over the period. Appears in the denominator as (1 + i_foreign). Per CIP, a higher foreign rate relative to domestic rate implies a forward discount on the foreign currency.",
+        "canonical_names": [
+          "foreign interest rate",
+          "foreign currency rate",
+          "i_f",
+          "foreign rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the domestic interest rate",
+          "not a continuously compounded rate",
+          "not a forward premium/discount (that is derived from the rate differential)",
+          "not a real interest rate"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical interest rates for the period"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 2,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "i_foreign = -1 causes division by zero",
+          "i_foreign \u003c -1 makes (1 + i_foreign) negative, which is economically meaningless"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "CIP is a no-arbitrage condition: F = S × (1 + i_d) / (1 + i_f). Any deviation from this creates a riskless arbitrage opportunity via borrowing in one currency, converting at spot, investing in the other, and locking in the forward.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "i_domestic",
+          "i_foreign"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The interest rates i_domestic and i_foreign must correspond to the same tenor/period. If the rates are annualized but the forward is for a different period, they must be adjusted to the period rate first.",
+        "binding": "hard",
+        "variables_bound": [
+          "i_domestic",
+          "i_foreign"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The spot rate S must be quoted as domestic per foreign. If i_d \u003e i_f, the forward rate F \u003e S (forward premium on foreign currency / domestic currency trades at a forward discount).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "i_domestic",
+          "i_foreign"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When i_domestic equals i_foreign, the forward rate equals the spot rate (no forward premium or discount)",
+      "When i_foreign = -1, division by zero occurs",
+      "When i_foreign approaches -1 from above, the forward rate approaches positive infinity",
+      "When S = 0, the forward rate is zero regardless of interest rates"
+    ]
+  },
+  {
+    "function_name": "uncovered_interest_parity_uip",
+    "function_context": "Computes the expected future spot exchange rate under uncovered interest parity (UIP), where E[S_{t+T}] = S_t × (1 + r_d × T) / (1 + r_f × T), using simple (linear) interest rate scaling rather than compound interest, and unlike CIP, involves unhedged exchange rate risk.",
+    "params": {
+      "S_t": {
+        "precise_description": "The current spot exchange rate at time t, quoted as units of domestic currency per one unit of foreign currency. This is the starting exchange rate from which the expected future spot rate is projected under UIP.",
+        "canonical_names": [
+          "current spot rate",
+          "spot exchange rate at time t",
+          "S_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the expected future spot rate (that is the output)",
+          "not a forward rate (UIP uses expectations, not contractual forwards)",
+          "not quoted as foreign per domestic",
+          "not a real exchange rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "S_t \u003c= 0 is invalid as exchange rates must be positive"
+        ]
+      },
+      "T": {
+        "precise_description": "The time horizon in years over which the expected exchange rate change is projected. Defaults to 1.0 (one year). Used to scale the interest rates linearly (simple interest convention: r × T) rather than compounding.",
+        "canonical_names": [
+          "time period",
+          "horizon",
+          "tenor",
+          "T"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a day count fraction with specific convention (it is simply years)",
+          "not the number of compounding periods",
+          "not a maturity date (it is a duration in years)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "From short-term to long-term horizons"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 50,
+          "note": "Very short or very long horizons"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 is invalid as a negative or zero time horizon is meaningless",
+          "T such that (1 + r_foreign * T) = 0 causes division by zero"
+        ]
+      },
+      "r_domestic": {
+        "precise_description": "The domestic annualized interest rate expressed as a decimal. Scaled linearly by T in the formula (1 + r_domestic × T), reflecting simple interest convention. Under UIP, a higher domestic rate implies expected depreciation of the domestic currency.",
+        "canonical_names": [
+          "domestic interest rate",
+          "domestic rate",
+          "r_d"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a period rate (it is annualized and scaled by T)",
+          "not a continuously compounded rate",
+          "not the foreign interest rate",
+          "not a real interest rate"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical annualized nominal rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 2,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "No strict mathematical invalidity for the numerator, but r_domestic * T \u003c -1 makes (1 + r_domestic * T) negative"
+        ]
+      },
+      "r_foreign": {
+        "precise_description": "The foreign annualized interest rate expressed as a decimal. Scaled linearly by T in the denominator (1 + r_foreign × T). If r_foreign × T = -1, the denominator becomes zero causing a singularity.",
+        "canonical_names": [
+          "foreign interest rate",
+          "foreign rate",
+          "r_f"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the domestic interest rate",
+          "not a continuously compounded rate",
+          "not a period rate (it is annualized)",
+          "not a forward premium"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Typical annualized nominal rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 2,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "r_foreign * T = -1 causes division by zero",
+          "r_foreign * T \u003c -1 makes the denominator negative, which is economically meaningless"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "UIP is an equilibrium condition based on risk-neutral expectations. Unlike CIP, it is not enforced by arbitrage because the future spot rate is uncertain. Empirically, UIP is frequently violated (the 'forward premium puzzle').",
+        "binding": "soft",
+        "variables_bound": [
+          "r_domestic",
+          "r_foreign",
+          "S_t"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This implementation uses simple (linear) interest scaling (r × T) rather than discrete compounding ((1+r)^T) or continuous compounding (exp(r×T)). This is appropriate for money market conventions but less accurate for long tenors.",
+        "binding": "hard",
+        "variables_bound": [
+          "r_domestic",
+          "r_foreign",
+          "T"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "If UIP and CIP both hold simultaneously, the forward rate equals the expected future spot rate: F = E[S_{t+T}]. This is the unbiased forward rate hypothesis.",
+        "binding": "soft",
+        "variables_bound": [
+          "S_t",
+          "r_domestic",
+          "r_foreign",
+          "T"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Both r_domestic and r_foreign must be annualized rates for the same type of instrument (e.g., both LIBOR, both government bond yields) to ensure comparability.",
+        "binding": "soft",
+        "variables_bound": [
+          "r_domestic",
+          "r_foreign"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When r_domestic equals r_foreign, the expected future spot rate equals the current spot rate",
+      "When T = 0, the formula reduces to S_t × 1/1 = S_t (no change expected over zero time)",
+      "When r_foreign × T = -1, division by zero occurs",
+      "For very large T, the simple interest approximation diverges significantly from compound interest"
+    ]
+  },
+  {
+    "function_name": "fx_swap_points",
+    "function_context": "Computes FX swap points as the arithmetic difference between the outright forward exchange rate and the spot exchange rate (Swap Points = F − S), representing the forward premium or discount in absolute price terms as quoted in FX markets.",
+    "params": {
+      "forward_rate_val": {
+        "precise_description": "The outright forward FX exchange rate for a specific tenor, quoted in the same currency convention (domestic per foreign or vice versa) as the spot rate. This is the contractual rate at which currencies will be exchanged at the future settlement date.",
+        "canonical_names": [
+          "forward exchange rate",
+          "outright forward rate",
+          "F",
+          "FX forward"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot rate",
+          "not the swap points themselves (those are the output)",
+          "not a forward premium expressed as a percentage",
+          "not a non-deliverable forward (NDF) fixing rate unless specified"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "forward_rate_val \u003c= 0 is invalid as exchange rates must be positive"
+        ]
+      },
+      "spot_rate": {
+        "precise_description": "The current FX spot exchange rate, quoted in the same currency convention as the forward rate. This is the prevailing market rate for immediate (T+2 in most markets) currency exchange. The spot rate serves as the reference from which swap points are measured.",
+        "canonical_names": [
+          "spot exchange rate",
+          "spot rate",
+          "S",
+          "FX spot"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward rate",
+          "not a value date-adjusted rate",
+          "not a real exchange rate",
+          "not a cross rate unless both forward and spot are cross rates"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Any positive FX rate"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Exotic or hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "spot_rate \u003c= 0 is invalid as exchange rates must be positive"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both forward_rate_val and spot_rate must be quoted in the same direction (same base/quote currency convention). Swap points are typically quoted in the smallest unit (pips) of the quote currency; this function returns the raw difference which may need to be scaled by pip size.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Positive swap points indicate a forward premium on the base currency (or equivalently, the domestic interest rate exceeds the foreign rate under CIP). Negative swap points indicate a forward discount.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "In FX markets, swap points are the standard way to quote FX forwards and FX swaps. Dealers quote swap points rather than outright forwards, and the outright forward is reconstructed as spot + swap points.",
+        "binding": "soft",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When forward_rate_val equals spot_rate, swap points are exactly zero (flat forward)",
+      "The result can be negative (forward discount) or positive (forward premium)",
+      "For very similar forward and spot rates, the swap points may be very small, requiring attention to numerical precision in pip-based quoting"
+    ]
+  }
+]

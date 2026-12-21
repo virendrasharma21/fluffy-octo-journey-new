@@ -1,0 +1,874 @@
+[
+  {
+    "function_name": "frank_elastic_free_energy",
+    "function_context": "Computes the local Frank-Oseen elastic free-energy density of a nematic director field at a point by numerically differentiating the director to form splay, twist, and bend invariants and weighting them by the three Frank constants.",
+    "params": {
+      "K1_splay": {
+        "precise_description": "Splay Frank elastic constant K1 weighting the (1/2)(div n)^2 fan-like splay deformation term; in SI newtons (equivalently J/m), it is the stiffness against divergence of the director field. Strictly positive and a few piconewtons for thermotropic nematics.",
+        "canonical_names": [
+          "splay constant K1",
+          "K_11"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the twist constant K2 (this penalizes divergence, not n.curl n)",
+          "not the bend constant K3 (this penalizes div n, not n x curl n)",
+          "not the saddle-splay surface constant K24 (a bulk constant, not a divergence/surface term)",
+          "not an energy density (it is energy per unit length, multiplied by gradient^2 to give density)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 5e-11,
+          "note": "~1-50 pN for typical thermotropic nematics"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 1e-9,
+          "note": "near-N-I transition K-\u003e0; bent-core mesogens can be anomalously large"
+        },
+        "invalid_conditions": [
+          "K1 \u003c= 0 (elastic instability, unphysical)"
+        ]
+      },
+      "K2_twist": {
+        "precise_description": "Twist Frank elastic constant K2 weighting the (1/2)(n.curl n)^2 helical-rotation term; in SI newtons (J/m), the stiffness against twist deformation. Positive and usually the smallest of the three for rod-like calamitic nematics.",
+        "canonical_names": [
+          "twist constant K2",
+          "K_22"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the splay constant K1 (this penalizes n.curl n, not div n)",
+          "not the bend constant K3 (this penalizes the axial twist projection, not the perpendicular bend)",
+          "not a chiral wavenumber q0 (this is an elastic stiffness)",
+          "not energy density (energy per unit length)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 3e-11,
+          "note": "~1-30 pN, often smallest constant"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 1e-9,
+          "note": "vanishes near N-I transition"
+        },
+        "invalid_conditions": [
+          "K2 \u003c= 0 (unphysical)"
+        ]
+      },
+      "K3_bend": {
+        "precise_description": "Bend Frank elastic constant K3 weighting the (1/2)|n x curl n|^2 director-bending term; in SI newtons (J/m), the stiffness against bend deformation. Positive and often the largest for calamitic nematics, anomalously large/diverging for bent-core mesogens.",
+        "canonical_names": [
+          "bend constant K3",
+          "K_33"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the splay K1 (this penalizes n x curl n, not div n)",
+          "not the twist K2 (this penalizes the perpendicular bend projection of curl n, not the axial twist)",
+          "not a force on the director (it is an elastic stiffness coefficient)",
+          "not energy density (energy per unit length)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1e-10,
+          "note": "~1-100 pN, often largest constant"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 1e-8,
+          "note": "diverging for banana/bent-core mesogens; vanishes near N-I"
+        },
+        "invalid_conditions": [
+          "K3 \u003c= 0 (unphysical)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial central-difference step size in metres seeding the adaptive scipy.differentiate Jacobian estimator for dn_i/dx_j. It is a numerical refinement starting point, not a physical mesh spacing; the algorithm adaptively reduces and Richardson-extrapolates it.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the cell gap or sample size (it is a numerical differentiation step)",
+          "not a physical correlation/elastic length",
+          "not a fixed grid spacing (it is adaptively refined)",
+          "not the capillary radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.0001,
+          "note": "small enough to resolve director gradients yet above round-off"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.001,
+          "note": "very small h risks round-off amplification; large h risks truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h comparable to or larger than the director variation scale"
+        ]
+      },
+      "n_func": {
+        "precise_description": "Callable n(x,y,z) returning the three Cartesian components (nx,ny,nz) of the headless unit director field (n equivalent to -n). It is differentiated numerically to build the Jacobian and is renormalized to unit length internally before forming the dot/cross invariants.",
+        "canonical_names": [
+          "director field n(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a polar (head-tail distinct) vector field (nematic is apolar, n=-n)",
+          "not the molecular velocity field",
+          "not the order parameter S or Q-tensor (this is the director axis only)",
+          "not a magnetic/electric field direction"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "components of a unit vector; |n|=1 after internal normalization"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "may return unnormalized vectors; normalized internally"
+        },
+        "invalid_conditions": [
+          "returns the zero vector at the evaluation point (cannot normalize)",
+          "non-smooth (discontinuous at a defect core)"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x,y,z) giving the spatial evaluation point in metres at which the director gradients and local free-energy density are computed. Because f is a density, it varies across an inhomogeneous texture and must be integrated over volume for the total energy.",
+        "canonical_names": [
+          "evaluation point r=(x,y,z)",
+          "position vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a director value (it is a spatial coordinate)",
+          "not the cell gap (it is a position)",
+          "not a momentum-space point",
+          "not the finite-difference step h"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.01,
+          "note": "anywhere in the sample; SI metres"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "any finite position; avoid evaluating exactly at a defect core singularity"
+        },
+        "invalid_conditions": [
+          "coincides with a director singularity where gradients diverge"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Leading-order quadratic-in-gradient Frank-Oseen continuum approximation valid for slowly-varying director on scales large compared to molecular size; surface/saddle-splay K24, K13 and higher-gradient terms are neglected.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the director field as a smooth continuum slowly varying on molecular scales (Frank-Oseen quadratic regime)? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Nematic apolar symmetry n equivalent to -n and non-chiral (no spontaneous twist q0 term); only the three even quadratic invariants appear.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect nematic n=-n head-tail symmetry and a non-chiral phase (no chiral q0 offset)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "All three Frank constants must be positive for the elastic energy to be a positive-definite, stable quadratic form.",
+        "binding": "hard",
+        "variables_bound": [
+          "K1_splay",
+          "K2_twist",
+          "K3_bend"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "K1_splay \u003e 0 and K2_twist \u003e 0 and K3_bend \u003e 0",
+        "judge_rubric": "Are all three Frank constants positive? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "uniform director (all gradients zero) gives f=0",
+      "at a defect core the numerical gradients diverge and f blows up",
+      "if n_func returns the zero vector the normalization is skipped (nrm\u003e0 guard) and the twist/bend terms use the unnormalized vector",
+      "one-constant limit K1=K2=K3=K reduces to (K/2)|grad n|^2"
+    ]
+  },
+  {
+    "function_name": "lc_electro_optic_response_time",
+    "function_context": "Computes the nematic Freedericksz-cell electro-optic turn-on (rise) switching time tau_on from rotational viscosity, cell gap, dielectric anisotropy, drive voltage, and the elastic constant, valid only above the Freedericksz threshold.",
+    "params": {
+      "K_elastic": {
+        "precise_description": "Frank elastic constant K in the one-constant approximation (typically splay K1 or bend K3) in newtons (J/m), quantifying the restoring elastic torque resisting director reorientation. It sets the field-off decay time and, with the dielectric anisotropy, the threshold voltage V_th = pi*sqrt(K/(eps0*Delta_eps)).",
+        "canonical_names": [
+          "Frank elastic constant K",
+          "one-constant K"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the rotational viscosity (this is an elastic stiffness, not a dissipative coefficient)",
+          "not the threshold voltage (it determines V_th but is not it)",
+          "not an energy density (it is energy per unit length)",
+          "not a single splay/twist/bend constant but their effective one-constant value"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 5e-11,
+          "note": "~1-50 pN for thermotropic nematics"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 1e-10,
+          "note": "vanishes near clearing point"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "V_applied": {
+        "precise_description": "Applied rms drive voltage V across the cell in volts; the dielectric reorientation torque scales as V^2. It must exceed the Freedericksz threshold V_th for a positive finite turn-on time, and tau_on diverges as V approaches V_th from above (critical slowing down).",
+        "canonical_names": [
+          "applied voltage V",
+          "rms drive voltage"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the threshold voltage V_th (this is the actual drive above threshold)",
+          "not the electric field E (E=V/d)",
+          "not a peak voltage if rms is intended",
+          "not an energy"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "above V_th (~1-5 V) for typical LCD cells"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 200,
+          "note": "high-voltage modulators; near V_th tau diverges"
+        },
+        "invalid_conditions": [
+          "V negative is meaningless (V^2 used)",
+          "V \u003c= V_th gives non-positive denominator (model invalid)"
+        ]
+      },
+      "d_cell": {
+        "precise_description": "Cell gap d (substrate-to-substrate director-distortion length) in metres. It enters as d^2 because the lowest distortion mode has wavevector pi/d, so thinner cells switch quadratically faster. Together with V it sets the field E=V/d and threshold V_th.",
+        "canonical_names": [
+          "cell gap d",
+          "cell thickness"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a molecular length or correlation length (it is the macroscopic cell thickness)",
+          "not the capillary radius",
+          "not the pixel lateral size (it is the gap normal to substrates)",
+          "not the finite-difference step"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.00002,
+          "note": "~1-20 micron typical LCD gaps"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 0.0001,
+          "note": "sub-micron fast cells to thick variable retarders"
+        },
+        "invalid_conditions": [
+          "d \u003c= 0"
+        ]
+      },
+      "epsilon_a": {
+        "precise_description": "Dielectric anisotropy Delta_eps = eps_parallel - eps_perp (dimensionless relative-permittivity difference) of the nematic; it multiplies eps0*V^2 to give the dielectric torque. Positive Delta_eps gives standard field-aligning turn-on as modeled here.",
+        "canonical_names": [
+          "dielectric anisotropy Delta_epsilon"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute permittivity (it is the parallel-minus-perpendicular difference)",
+          "not the optical birefringence Delta_n (this is the low-frequency dielectric anisotropy)",
+          "not eps0 (the vacuum permittivity prefactor)",
+          "not the refractive-index anisotropy"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 30,
+          "note": "positive-Delta_eps materials for turn-on geometry"
+        },
+        "edge_range": {
+          "min": -10,
+          "max": 50,
+          "note": "negative for VA-mode materials reverses the geometry; large for high-polarity dopants"
+        },
+        "invalid_conditions": [
+          "Delta_eps \u003c= 0 yields non-positive denominator in this positive-anisotropy model"
+        ]
+      },
+      "gamma_rot": {
+        "precise_description": "Rotational (twist) viscosity gamma_1 of the nematic in Pa.s, the dissipative coefficient relating director angular velocity to viscous torque density. It sets the overall timescale (tau proportional to gamma_rot) and is strongly Arrhenius temperature dependent.",
+        "canonical_names": [
+          "rotational viscosity gamma_1",
+          "twist viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a shear/Leslie viscosity coefficient (this is the rotational viscosity gamma_1)",
+          "not the elastic constant (it is dissipative not elastic)",
+          "not a kinematic viscosity (it is dynamic, Pa.s)",
+          "not a torque"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "~0.01-0.5 Pa.s for thermotropic nematics"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "rises sharply on cooling, low near clearing"
+        },
+        "invalid_conditions": [
+          "gamma_rot \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Overdamped (inertialess) one-constant small-distortion torque-balance model with no backflow; valid only for V \u003e V_th where the denominator is positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_applied",
+          "K_elastic",
+          "epsilon_a"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "8.854e-12 * epsilon_a * V_applied**2 - 3.141592653589793**2 * K_elastic \u003e 0",
+        "judge_rubric": "Is the applied voltage above the Freedericksz threshold so the denominator is positive? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Positive dielectric anisotropy (field-aligning) geometry assumed; negative Delta_eps requires the complementary VA geometry not modeled here.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "epsilon_a"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "epsilon_a \u003e 0",
+        "judge_rubric": "Did the answer assume positive dielectric anisotropy (standard turn-on geometry)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Strong anchoring at both substrates pinning the director so the lowest Fourier mode has wavevector pi/d (origin of the pi^2 elastic term).",
+        "binding": "soft",
+        "variables_bound": [
+          "d_cell",
+          "K_elastic"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume strong anchoring with a pinned lowest splay-bend mode (pi/d wavevector)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "as V -\u003e V_th+ the denominator -\u003e 0+ and tau_on -\u003e +infinity (critical slowing down)",
+      "for V \u003c V_th the denominator is negative giving an unphysical negative time (model invalid)",
+      "at V=0 it reduces (in magnitude) to the field-off decay time gamma_rot*d^2/(pi^2*K)",
+      "tau_on -\u003e 0 as gamma_rot -\u003e 0 (no dissipation, instantaneous in this overdamped limit)"
+    ]
+  },
+  {
+    "function_name": "nematic_escape_radius",
+    "function_context": "Returns the representative escape core radius of a strength s=+1 escaped-in-the-third-dimension nematic disclination in a cylindrical capillary, which equals the inner capillary radius itself.",
+    "params": {
+      "capillary_radius": {
+        "precise_description": "Inner radius R of the cylindrical capillary in metres, the single geometric and elastic length scale of the confined nematic. It sets the boundary where homeotropic anchoring is satisfied and over which the escaped-radial profile theta(r)=2 arctan(r/R) spreads the +1 distortion.",
+        "canonical_names": [
+          "capillary radius R",
+          "inner tube radius"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the defect core radius of a singular line (the escape removes the singular core)",
+          "not the anchoring extrapolation length K/W",
+          "not the cell gap of a planar cell",
+          "not a molecular correlation length"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.001,
+          "note": "~0.1 micron to 1 mm capillary radii"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.01,
+          "note": "nano-confinement to large bore tubes"
+        },
+        "invalid_conditions": [
+          "R \u003c= 0 (no confinement)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Homeotropic (radial/normal) strong anchoring at the capillary wall driving the +1 line, resolved by axial escape with profile theta(r)=2 arctan(r/R).",
+        "binding": "soft",
+        "variables_bound": [
+          "capillary_radius"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume homeotropic strong anchoring producing an escaped-radial +1 configuration? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "One-constant Frank elastic approximation in a cylindrically confined nematic where escape is energetically favored (extrapolation length K/W small compared to R).",
+        "binding": "soft",
+        "variables_bound": [
+          "capillary_radius"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the one-constant escaped-radial regime with escape favored over a singular line? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "R -\u003e 0 gives a vanishing escape radius (sub-anchoring-length confinement where escape may be suppressed)",
+      "R -\u003e infinity recovers an essentially unconfined planar +1 disclination",
+      "trivially equals the input radius for all valid positive R"
+    ]
+  },
+  {
+    "function_name": "landau_de_gennes_free_energy",
+    "function_context": "Computes the homogeneous bulk Landau-de Gennes free-energy density of a uniaxial nematic as a quadratic-cubic-quartic polynomial in the scalar order parameter S with the characteristic odd cubic term making the I-N transition first order.",
+    "params": {
+      "A": {
+        "precise_description": "Quadratic (mass-like) Landau coefficient A = a*(T - T*) in J/m^3 carrying the temperature dependence; positive in the isotropic phase (S=0 stable) and negative below T*. Its sign change drives the onset of nematic order.",
+        "canonical_names": [
+          "quadratic LdG coefficient A",
+          "a(T-T*)"
+        ],
+        "source_type": "derived",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the slope a=dA/dT (this is the full temperature-dependent coefficient)",
+          "not the cubic B or quartic C coefficient",
+          "not a temperature (it is an energy density)",
+          "not the absolute supercooling temperature T*"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "J/m^3; positive isotropic side, negative ordered side"
+        },
+        "edge_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "deep quench or strongly first-order materials"
+        },
+        "invalid_conditions": [
+          "none intrinsic; sign carries physical meaning"
+        ]
+      },
+      "B": {
+        "precise_description": "Cubic Landau coefficient B in J/m^3 multiplying the odd -(1/3)*B*S^3 invariant from Tr(Q^3); must be nonzero (conventionally positive) to break S -\u003e -S symmetry and render the I-N transition first order with jump S_c = B/(3C).",
+        "canonical_names": [
+          "cubic LdG coefficient B"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the quadratic A (this is the cubic, symmetry-breaking term)",
+          "not the quartic C",
+          "not a temperature coefficient",
+          "not the order parameter jump S_c (it determines S_c but is not it)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "J/m^3, conventionally positive"
+        },
+        "edge_range": {
+          "min": -10000000,
+          "max": 100000000,
+          "note": "sign convention may vary; magnitude sets first-order strength"
+        },
+        "invalid_conditions": [
+          "B = 0 removes the first-order character (continuous transition only)"
+        ]
+      },
+      "C": {
+        "precise_description": "Quartic Landau coefficient C in J/m^3 multiplying the stabilizing (1/4)*C*S^4 term; must be positive so the free energy is bounded below and possesses well-defined minima, setting the saturation magnitude of the ordered-phase order parameter.",
+        "canonical_names": [
+          "quartic LdG coefficient C"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the cubic B (this is the bounding quartic term)",
+          "not the quadratic A",
+          "not a temperature coefficient",
+          "not the order parameter saturation value (it sets it)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "J/m^3, strictly positive"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "must remain positive for boundedness"
+        },
+        "invalid_conditions": [
+          "C \u003c= 0 (free energy unbounded below, unphysical)"
+        ]
+      },
+      "S": {
+        "precise_description": "Scalar uniaxial nematic order parameter S = \u003c(3cos^2 theta - 1)/2\u003e, the (normalized) largest eigenvalue of the symmetric traceless Q-tensor measuring orientational alignment of molecular long axes; dimensionless, S=0 isotropic, S-\u003e1 perfect order, small negative S weak planar/oblate ordering.",
+        "canonical_names": [
+          "scalar order parameter S",
+          "nematic order parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the director n (this is the magnitude of order, not its axis)",
+          "not the full Q-tensor (this is its scalar uniaxial amplitude)",
+          "not a biaxiality parameter",
+          "not the density or concentration"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "physically -1/2 (perfect planar) to 1 (perfect alignment)"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "near transition |S| is small (~0.3); Landau truncation assumes small S"
+        },
+        "invalid_conditions": [
+          "S \u003e 1 or S \u003c -0.5 (outside physical eigenvalue bounds)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Mean-field Landau expansion truncated at quartic order, valid for small S near the transition; S^5, S^6 and higher terms neglected.",
+        "binding": "soft",
+        "variables_bound": [
+          "S"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the small-S near-transition regime where the quartic truncation is valid? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Spatially uniform (homogeneous) order parameter; gradient/elastic Frank-Oseen terms and field couplings are dropped.",
+        "binding": "soft",
+        "variables_bound": [
+          "S"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the order parameter as spatially homogeneous (no gradient terms)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Quartic coefficient must be positive for the free energy to be bounded below.",
+        "binding": "hard",
+        "variables_bound": [
+          "C"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "C \u003e 0",
+        "judge_rubric": "Is the quartic coefficient C positive? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "S=0 gives f=0 (isotropic reference)",
+      "for A\u003e0 the only minimum is S=0; as A decreases a secondary nematic minimum appears",
+      "at A = 2B^2/(9C) the nematic minimum becomes degenerate with isotropic (transition point)",
+      "large |S| outside the small-S regime makes the truncated polynomial unreliable"
+    ]
+  },
+  {
+    "function_name": "nematic_isotropic_transition_temperature",
+    "function_context": "Computes the first-order nematic-isotropic clearing temperature T_NI from Landau-de Gennes coefficients as the supercooling temperature T* shifted upward by the cubic-anharmonicity gap 2B^2/(9aC).",
+    "params": {
+      "B": {
+        "precise_description": "Cubic Landau-de Gennes coefficient B in J/m^3 arising from the Tr(Q^3) invariant; it is what makes the N-I transition first order. It enters squared in the numerator so its sign does not affect T_NI; larger |B| widens the gap T_NI - T*.",
+        "canonical_names": [
+          "cubic LdG coefficient B"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the quartic C (this is the cubic, first-order-driving term)",
+          "not the temperature slope a",
+          "not the supercooling temperature T*",
+          "not the order parameter jump (it determines S_NI but is not it)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "J/m^3; appears squared so sign irrelevant"
+        },
+        "edge_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "B=0 collapses T_NI to T* (continuous transition)"
+        },
+        "invalid_conditions": [
+          "none intrinsic; B=0 removes the first-order shift"
+        ]
+      },
+      "C": {
+        "precise_description": "Quartic Landau coefficient C in J/m^3, positive for thermodynamic stability; it caps the order-parameter magnitude, fixes S_NI = 2B/(3C), and reduces the clearing-point shift as it grows. Appears in the denominator.",
+        "canonical_names": [
+          "quartic LdG coefficient C"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the cubic B (this is the bounding quartic term)",
+          "not the temperature slope a",
+          "not a temperature",
+          "not the order parameter saturation value"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "J/m^3, strictly positive"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "must stay positive for stability"
+        },
+        "invalid_conditions": [
+          "C \u003c= 0 (free energy unbounded; division by zero/negative)"
+        ]
+      },
+      "T_star": {
+        "precise_description": "Isotropic supercooling / spinodal limit T* in kelvin, the temperature at which the quadratic coefficient A = a*(T - T*) vanishes and the isotropic phase first becomes locally unstable. It is the lower bound of the hysteresis window and lies below the actual clearing point.",
+        "canonical_names": [
+          "supercooling temperature T*",
+          "isotropic spinodal"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the clearing point T_NI (T* \u003c T_NI)",
+          "not the superheating limit T** (T_NI \u003c T**)",
+          "not an energy coefficient",
+          "not a Celsius temperature (must be absolute kelvin)"
+        ],
+        "valid_range": {
+          "min": 200,
+          "max": 450,
+          "note": "typical thermotropic clearing-region absolute temperatures"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "any positive absolute temperature"
+        },
+        "invalid_conditions": [
+          "T_star \u003c= 0 (negative absolute temperature)"
+        ]
+      },
+      "a": {
+        "precise_description": "Positive slope of the quadratic Landau coefficient with temperature, a = dA/dT \u003e 0, in J/(m^3*K); it sets how strongly the harmonic ordering term softens as T -\u003e T*, controls the magnitude (inversely) of the upward T_NI shift, and governs pretransitional relaxation. Appears in the denominator.",
+        "canonical_names": [
+          "LdG temperature slope a",
+          "dA/dT"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the coefficient A itself (this is its temperature derivative)",
+          "not the cubic B or quartic C",
+          "not a temperature",
+          "not an energy density (units J/(m^3 K))"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 1000000,
+          "note": "J/(m^3 K), strictly positive"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "must remain positive"
+        },
+        "invalid_conditions": [
+          "a \u003c= 0 (no ordering instability; division by zero/negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Mean-field Landau-de Gennes theory with linear-in-temperature quadratic coefficient A = a(T - T*) near the weakly first-order N-I transition.",
+        "binding": "soft",
+        "variables_bound": [
+          "B",
+          "C",
+          "T_star",
+          "a"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use mean-field LdG theory with A linear in temperature near a weakly first-order transition? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Positive a and C for stability and a valid upward shift T_NI \u003e T*.",
+        "binding": "hard",
+        "variables_bound": [
+          "a",
+          "C"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "a \u003e 0 and C \u003e 0",
+        "judge_rubric": "Are both a and C positive? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "B=0 gives T_NI = T* (transition becomes continuous, no shift)",
+      "a -\u003e 0 or C -\u003e 0 makes the shift diverge (T_NI -\u003e +infinity), unphysical",
+      "T_NI always exceeds T* for physical positive a, C, B!=0",
+      "large C suppresses the shift toward T*"
+    ]
+  },
+  {
+    "function_name": "gel_modulus",
+    "function_context": "Computes the small-strain entropic shear modulus of a crosslinked polymer gel/rubber as the product of network strand number density and thermal energy, G = nu*k_B*T.",
+    "params": {
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature in kelvin entering linearly through the thermal energy k_B*T, the per-strand entropic spring stiffness. G is proportional to T, the defining linear temperature dependence of entropic rubber elasticity (network stiffens on heating).",
+        "canonical_names": [
+          "absolute temperature T"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a transition temperature like T_NI (this is the operating temperature)",
+          "not a Celsius temperature (must be absolute kelvin)",
+          "not the kinetic energy",
+          "not a glass transition temperature"
+        ],
+        "valid_range": {
+          "min": 200,
+          "max": 500,
+          "note": "typical gel/elastomer working temperatures; ~300 K gives k_B T ~ 4.1e-21 J"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "any positive absolute temperature where the network and Gaussian-chain assumptions hold"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (negative absolute temperature, unphysical)"
+        ]
+      },
+      "n_xl": {
+        "precise_description": "Crosslink density nu, the number density of elastically effective network strands (junctions) per unit volume in m^-3. It sets the modulus directly (G proportional to nu); more load-bearing entropic springs per volume means a stiffer gel. Relates to chain statistics via nu = rho*N_A/M_c.",
+        "canonical_names": [
+          "crosslink density nu",
+          "network strand number density"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a molar concentration (it is a number density m^-3, = c*N_A)",
+          "not the total number of crosslinks (it is per unit volume)",
+          "not the mass density rho",
+          "not the monomer number density"
+        ],
+        "valid_range": {
+          "min": 1e+22,
+          "max": 1e+27,
+          "note": "m^-3; typical gels/rubbers"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+28,
+          "note": "nu -\u003e 0 at/below the gel point (no percolating network, G -\u003e 0)"
+        },
+        "invalid_conditions": [
+          "nu \u003c 0 (unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Ideal Gaussian (freely-jointed, far-from-extension) chains with affine or phantom network deformation, small strain (linear response), fixed network topology, negligible trapped entanglements, and no enthalpic/osmotic contribution.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_xl",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume ideal Gaussian-chain entropic rubber elasticity in the small-strain affine/phantom regime? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "System is above the gel point with a percolating crosslinked network so a finite equilibrium modulus exists.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "n_xl"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "n_xl \u003e 0",
+        "judge_rubric": "Is the system above the gel point with a nonzero percolating network? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Positive absolute temperature required for a physical positive modulus.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0",
+        "judge_rubric": "Is the temperature a positive absolute (kelvin) value? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "nu -\u003e 0 at the gel point gives G -\u003e 0 (no elastic network)",
+      "T -\u003e 0 gives G -\u003e 0 (entropic elasticity vanishes at absolute zero)",
+      "G rises linearly without bound as T increases (within the Gaussian-chain validity range)",
+      "negative T or nu gives an unphysical negative modulus"
+    ]
+  }
+]

@@ -1,0 +1,66 @@
+{
+ "batch_id": 40,
+ "domain": "Photonics & Laser Physics",
+ "functions": [
+  {
+   "name": "fiber_dispersion_parameter",
+   "severity": 3,
+   "classification": "BOTH",
+   "calculus_kind": "derivative",
+   "problem": "D = -(lambda/c) d^2n/dlambda^2 is defined by a second derivative of the refractive-index dispersion, but the function takes d2n_dlambda2 as an INPUT scalar and only multiplies. The honest oracle should compute d^2n/dlambda^2 from a dispersion model n(lambda) (e.g. Sellmeier).",
+   "proposed_math": "D(lambda) = -(lambda/c) * d^2 n(lambda)/dlambda^2, with n(lambda) a Sellmeier model n^2 = 1 + sum_i B_i lambda^2/(lambda^2 - C_i). (Full waveguide dispersion adds the V-parameter term, but material dispersion is the d^2n term.)",
+   "proposed_signature": "def fiber_dispersion_parameter(n_func, wavelength) -> float  # n_func is a callable n(lambda); compute d^2n/dlambda^2 internally",
+   "computation_strategy": "sympy: define lambda symbol, n(lambda) Sellmeier, sympy.diff(n, lam, 2), subs+evalf at wavelength; OR numeric numpy.gradient(numpy.gradient(n_arr, lam_arr), lam_arr) on a fine lambda grid. Multiply by -(lambda/c).",
+   "proposed_check": "Fused silica Sellmeier at lambda=1.55 um -> D ~ +20 ps/(nm km); zero-dispersion wavelength ~1.31 um where d^2n/dlambda^2=0 (check D->0).",
+   "old_source": "def fiber_dispersion_parameter(d2n_dlambda2, wavelength):\n    '''\n    domain: ['Photonics & Laser Physics']\n    subdomain: ['Fiber Optics', 'Dispersion']\n    function: \"Fiber dispersion parameter: D = -(lambda/c)*d^2n/dlambda^2\"\n    y_as_x: []\n    :param d2n_dlambda2: \"Second derivative of refractive index with wavelength in m^-2\"\n    :param wavelength: \"Wavelength in metres\"\n    :return: \"Dispersion parameter D in s/m^2 (typically expressed as ps/(nm km))\"\n    '''\n    return -(wavelength / c) * d2n_dlambda2"
+  },
+  {
+   "name": "transformation_optics_epsilon_mu",
+   "severity": 3,
+   "classification": "GENERALIZE",
+   "calculus_kind": "tensor_derivative",
+   "problem": "Reduces the full tensor transformation epsilon' = J epsilon J^T / det(J) to the scalar epsilon_orig/det(J), discarding the J . J^T rotation/anisotropy that is the entire point of transformation optics (cloaking shells are strongly anisotropic). It also takes the Jacobian J as a numeric matrix input rather than computing J = d x'/d x from the coordinate map, which is itself a derivative.",
+   "proposed_math": "epsilon'^{ij} = (1/det J) J^i_k epsilon^{kl} J^j_l, mu'^{ij} = (1/det J) J^i_k mu^{kl} J^j_l, with J^i_k = d x'^i/d x^k computed from the coordinate transformation x'(x). Full 3x3 tensors, not a scalar.",
+   "proposed_signature": "def transformation_optics_epsilon_mu(transform_funcs, coord_point, epsilon_orig=I3, mu_orig=I3): build J by autodiff/symbolic Jacobian at coord_point, return (eps', mu') 3x3 arrays",
+   "computation_strategy": "sympy.Matrix.jacobian of the symbolic map x'(x) (or numpy finite-difference Jacobian) -> J at the point; numpy: Jp = J @ eps @ J.T / np.linalg.det(J). Returns full tensor; cross-check det and isotropic limit.",
+   "proposed_check": "Cylindrical cloak r' = R1 + r(R2-R1)/R2: at a point the resulting eps' tensor is anisotropic with eps'_rr, eps'_phiphi, eps'_zz distinct (e.g. eps_rr/eps_phiphi = ((r-R1)/r)^2); identity map J=I -> eps'=eps_orig (cross-validation).",
+   "old_source": "def transformation_optics_epsilon_mu(J_jacobian, epsilon_orig, mu_orig):\n    '''\n    domain: ['Photonics & Laser Physics']\n    subdomain: ['Metamaterials']\n    function: \"Transformation optics: epsilon' = J*epsilon*J^T/det(J); mu' = J*mu*J^T/det(J)\"\n    y_as_x: []\n    :param J_jacobian: \"Jacobian of coordinate transformation (2x2 or 3x3 matrix)\"\n    :param epsilon_orig: \"Original permittivity tensor\"\n    :param mu_orig: \"Original permeability tensor\"\n    :return: \"Transformed permittivity (simplified scalar case)\"\n    '''\n    det_J = np.linalg.det(J_jacobian)\n    return epsilon_orig / det_J"
+  },
+  {
+   "name": "grating_compressor_gdd",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "derivative",
+   "problem": "GDD is by definition the second derivative of the spectral phase, GDD = d^2 phi/d omega^2. The grating-pair phase phi(omega) = (omega/c) L cos(theta_diff(omega)) (or the geometric path), and GDD must be obtained by differentiating phi(omega) twice. Returning the pre-evaluated closed form skips the very derivative that defines the quantity and is a known model failure point (sign and lambda^3 scaling).",
+   "proposed_math": "GDD = d^2 phi/d omega^2 |_{omega0}, with phi(omega) = (omega/c) * G(omega) where G is the optical path of the dispersed ray through the grating pair; for a grating pair this yields GDD = -lambda^3 L /(pi c^2 d^2 (1-(lambda/d - sin theta)^2)^{3/2}).",
+   "proposed_signature": "def grating_compressor_gdd(phi_of_omega, omega0): return sympy.diff(phi_of_omega, omega, 2).subs(omega, omega0).evalf()",
+   "computation_strategy": "Supply spectral phase phi(omega) as a sympy expression (grating-pair geometry); compute sympy.diff(phi, omega, 2) and evalf at omega0; or numpy.gradient(numpy.gradient(phi_samples, omega), omega). Cross-check vs the closed-form lambda^3 expression.",
+   "proposed_check": "d=1/(1200e3) m (1200 lines/mm), theta=30 deg, lambda=800e-9, L=0.2 m -> GDD negative, magnitude ~ -? s^2 matching the analytic formula to <1%. Sign must be negative (anomalous) as cross-validation.",
+   "old_source": "def grating_compressor_gdd(d_grating, theta_incidence, wavelength, L_grating):\n    '''\n    domain: ['Photonics & Laser Physics']\n    subdomain: ['Ultrafast Optics', 'Pulse Compression']\n    function: \"Grating pair GDD: GDD = -lambda^3*L/(pi*c^2*d^2*(1-(lambda/d-sin(theta))^2)^(3/2))\"\n    y_as_x: []\n    :param d_grating: \"Grating period in metres\"\n    :param theta_incidence: \"Incidence angle in radians\"\n    :param wavelength: \"Center wavelength in metres\"\n    :param L_grating: \"Grating separation in metres\"\n    :return: \"Group delay dispersion in s^2\"\n    '''\n    m_order = wavelength / d_grating - np.sin(theta_incidence)\n    return -wavelength**3 * L_grating / (np.pi * c**2 * d_grating**2 * (1 - m_order**2)**1.5)"
+  },
+  {
+   "name": "fiber_dispersion_slope",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "derivative",
+   "problem": "S(lambda)=dD/dlambda is by definition a DERIVATIVE of the dispersion parameter D(lambda), but the function returns a pre-evaluated closed form. The honest computation differentiates D(lambda) (e.g. the Sellmeier-derived dispersion) numerically/symbolically at the operating wavelength.",
+   "proposed_math": "S(lambda) = dD/d lambda, with D(lambda) = -(lambda/c) d2 n/d lambda2 (material dispersion). Near lambda0 the three-term Sellmeier gives the quoted S0/4 (1+3 lambda0^4/lambda^4) form as a check.",
+   "proposed_signature": "def fiber_dispersion_slope(D_func, lam): # D_func: callable lambda -> dispersion D(lambda); differentiate at lam",
+   "computation_strategy": "numpy.gradient or scipy.misc/central-difference of D_func at lam (or sympy.diff of a symbolic D); returns dD/dlambda.",
+   "proposed_check": "lam=lam0=1.55e-6, with D(lambda) modeled so dD/dlambda(lam0)=S0 -> returns S0=0.09. Cross-check the closed form S0/4(1+3 lam0^4/lam^4) at lam=lam0 -> S0.",
+   "old_source": "def fiber_dispersion_slope(lam, lam0, S0):\n    '''\n    domain: ['Photonics & Laser Physics']\n    subdomain: ['Fiber Optics', 'Chromatic Dispersion']\n    function: \"dispersion slope near zero-dispersion wavelength S(lambda) = S0/4 * (1 + 3*lambda0^4/lambda^4)\"\n    y_as_x: []\n    :param lam: \"operating wavelength lambda (m)\"\n    :param lam0: \"zero-dispersion wavelength lambda0 (m)\"\n    :param S0: \"dispersion slope at lambda0 (s/m^3)\"\n    :return: \"dispersion slope S(lambda) = dD/dlambda (s/m^3)\"\n    '''\n    S = (S0 / 4.0) * (1.0 + 3.0 * lam0**4 / lam**4)\n    return S\n    # check: lam=lam0 -> S0/4*(1+3) = S0. e.g. lam=lam0=1.55e-6, S0=0.09 -> 0.09."
+  },
+  {
+   "name": "modulation_instability_gain",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "derivative",
+   "problem": "Returns the closed-form MI gain. The dispersion beta_2 it consumes is itself the second derivative d^2 k/d omega^2 of the propagation constant, and the gain is the imaginary part of the eigenvalue of the linearized NLSE perturbation matrix. Honest computation derives beta_2 = k''(omega) and the gain from the dispersion relation g(Omega)=|Omega| sqrt(... ), not from a memorized formula.",
+   "proposed_math": "Linearize NLSE: perturbation grows as exp(g z) with g(Omega) = |Omega| sqrt(-beta_2)(... ) for anomalous GVD; precisely g = sqrt( (gamma P)^2 - (beta_2 Omega^2/2 + gamma P)^2 )... ; beta_2 = d^2 k/d omega^2 evaluated at omega_0 (a derivative of the dispersion law n(omega)).",
+   "proposed_signature": "def modulation_instability_gain(k_of_omega, omega0, gamma_nl, P_pump, Omega): beta2=sympy/numpy 2nd-derivative of k_of_omega at omega0; return MI gain at modulation freq Omega",
+   "computation_strategy": "sympy.diff(k_expr, omega, 2).subs(omega, omega0) (or numpy.gradient twice) to get beta_2 from a supplied dispersion k(omega); then evaluate g(Omega). Cross-check against the analytic gain when beta_2<0.",
+   "proposed_check": "k(omega)=n(omega)*omega/c with n(omega)=1.45 - 0.01*(omega-omega0)^2 -> beta_2<0; gamma=1.3e-3 /W/m, P=1 W, peak gain at Omega_max=sqrt(2 gamma P/|beta_2|), g_peak=gamma*P. Cross-validate g(Omega>Omega_cut)=0.",
+   "old_source": "def modulation_instability_gain(gamma_nl, P_pump, beta_2, omega_mod):\n    '''\n    domain: ['Photonics & Laser Physics']\n    subdomain: ['Fiber Optics', 'Nonlinear']\n    function: \"MI gain: g = |beta_2*omega_mod|*sqrt((2*gamma*P/(|beta_2|*omega_mod^2))-1) for anomalous GVD\"\n    y_as_x: []\n    :param gamma_nl: \"Nonlinear coefficient in (W m)^-1\"\n    :param P_pump: \"Pump power in watts\"\n    :param beta_2: \"GVD in s^2/m (must be negative for MI)\"\n    :param omega_mod: \"Modulation angular frequency in rad/s\"\n    :return: \"MI gain in m^-1\"\n    '''\n    Omega_max = np.sqrt(2 * gamma_nl * P_pump / np.abs(beta_2))\n    if omega_mod > Omega_max:\n        return 0.0\n    return np.abs(beta_2) * omega_mod * np.sqrt(Omega_max**2 / omega_mod**2 - 1)"
+  }
+ ]
+}

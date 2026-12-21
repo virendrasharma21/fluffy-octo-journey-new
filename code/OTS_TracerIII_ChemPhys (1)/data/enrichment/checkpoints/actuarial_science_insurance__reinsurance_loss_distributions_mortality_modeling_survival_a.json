@@ -1,0 +1,555 @@
+[
+  {
+    "function_name": "stop_loss_premium",
+    "function_context": "Computes the stop-loss reinsurance premium Π(d) = E[(S − d)⁺] = ∫_d^∞ S̄(x) dx, where S̄(x) = 1 − F_S(x) is the survival function of the aggregate loss distribution S, using the well-known identity that the expected excess loss equals the integral of the survival function from the deductible to infinity.",
+    "params": {
+      "deductible": {
+        "precise_description": "The retention level d in a stop-loss reinsurance contract, representing the threshold above which the reinsurer begins to pay. All aggregate losses below this amount are retained by the ceding insurer. This is the lower limit of integration in the stop-loss premium formula Π(d) = ∫_d^∞ [1 − F_S(x)] dx.",
+        "canonical_names": [
+          "stop-loss retention",
+          "stop-loss deductible",
+          "aggregate deductible",
+          "attachment point"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not a per-occurrence deductible (which applies to individual claims, not aggregate losses)",
+          "not the excess-of-loss retention (which applies per individual loss, not to the aggregate)",
+          "not a probability threshold or quantile level",
+          "not the expected aggregate loss E[S]"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Non-negative monetary amount; zero means the reinsurer covers all aggregate losses (premium equals E[S])"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "At d=0 the stop-loss premium equals E[S]; at very large d the premium approaches zero"
+        },
+        "invalid_conditions": [
+          "Negative values are economically meaningless for a deductible"
+        ]
+      },
+      "loss_distribution": {
+        "precise_description": "A scipy.stats frozen (i.e., fully parameterized) distribution object representing the probability distribution of the aggregate loss random variable S. The function uses its survival function (.sf method) to compute the integral ∫_d^∞ S̄(x) dx. This distribution encapsulates both the frequency and severity components of aggregate losses, or any other model for total losses.",
+        "canonical_names": [
+          "aggregate loss distribution",
+          "compound distribution",
+          "collective risk model distribution"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "other",
+        "is_not": [
+          "not an individual claim severity distribution (it represents the sum of all claims)",
+          "not a frequency distribution alone (it is the distribution of the aggregate S = Σ X_i)",
+          "not an unfrozen/unparameterized distribution (it must have parameters already set)",
+          "not a discrete empirical sample array"
+        ],
+        "valid_range": {
+          "note": "Must be a valid scipy.stats frozen distribution with a callable .sf method; support should be on [0, ∞) for loss modeling"
+        },
+        "edge_range": {
+          "note": "Distributions with very heavy tails (e.g., Pareto with α ≤ 1) may cause the integral to diverge"
+        },
+        "invalid_conditions": [
+          "Object lacks a .sf method",
+          "Distribution has infinite mean (integral diverges)",
+          "Distribution support is entirely negative"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The stop-loss premium identity Π(d) = ∫_d^∞ [1 − F_S(x)] dx = E[(S − d)⁺] requires that E[S] \u003c ∞ (i.e., the aggregate loss distribution has a finite first moment). For distributions with infinite mean (e.g., Pareto with α ≤ 1), the integral diverges.",
+        "binding": "hard",
+        "variables_bound": [
+          "loss_distribution",
+          "deductible"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "At deductible = 0, the stop-loss premium equals E[S], the expected aggregate loss. As deductible → ∞, the stop-loss premium → 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "deductible",
+          "loss_distribution"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The stop-loss premium is a net premium (pure premium) without any risk loading or expense loading. In practice, reinsurers add a loading factor.",
+        "binding": "soft",
+        "variables_bound": [
+          "deductible",
+          "loss_distribution"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This applies to stop-loss (aggregate excess-of-loss) reinsurance, not per-occurrence excess-of-loss reinsurance. The distribution represents total aggregate losses, not individual claim sizes.",
+        "binding": "hard",
+        "variables_bound": [
+          "loss_distribution"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When deductible = 0, the result equals E[S], the mean of the aggregate loss distribution.",
+      "When deductible exceeds the maximum of the distribution's support (for bounded distributions), the result is 0.",
+      "For heavy-tailed distributions where E[S] is infinite, the numerical integration may fail or return inf.",
+      "For deductible very close to 0, numerical integration from 0 to ∞ of the survival function may be slow for distributions with very heavy tails.",
+      "If the distribution is discrete or mixed, the survival function may have jumps, but scipy.integrate.quad should still handle it approximately."
+    ]
+  },
+  {
+    "function_name": "force_of_mortality",
+    "function_context": "Computes the force of mortality (instantaneous hazard rate) μ_x at exact age x from a discrete life table, defined as μ_x = −d/dx [ln S(x)] = f(x)/S(x), where S(x) = l_x/l_0 is the survival function, using the actuarialmath library's LifeTable class which interpolates between discrete ages.",
+    "params": {
+      "life_table": {
+        "precise_description": "A dictionary containing two keys: 'ages' (an array of integer ages) and 'lx' (an array of corresponding number of survivors at each age from the life table radix). The lx column represents the expected number of lives surviving to exact age x out of an initial cohort (radix), typically l_0 = 100,000. This is the standard actuarial life table structure used in survival analysis and life contingencies.",
+        "canonical_names": [
+          "life table",
+          "mortality table",
+          "lx table",
+          "survival table"
+        ],
+        "source_type": "institutional",
+        "economic_type": "array",
+        "is_not": [
+          "not a hazard rate table (it contains survivor counts, not rates directly)",
+          "not a mortality rate q_x table (though q_x can be derived from lx)",
+          "not a single scalar value but a structured dictionary with arrays",
+          "not a continuous survival function (it is discrete, requiring interpolation)"
+        ],
+        "valid_range": {
+          "note": "lx values must be non-negative and non-increasing; ages must be non-negative integers in ascending order"
+        },
+        "edge_range": {
+          "note": "lx at the terminal age (omega) should be 0; lx at age 0 is the radix (commonly 100,000 or 1,000,000)"
+        },
+        "invalid_conditions": [
+          "lx contains negative values",
+          "ages are not in ascending order",
+          "lx is increasing at any point (would imply negative deaths)",
+          "Dictionary missing 'ages' or 'lx' keys",
+          "Arrays of different lengths"
+        ]
+      },
+      "x": {
+        "precise_description": "The exact age at which the force of mortality μ_x is to be computed. In actuarial notation, μ_x is the instantaneous rate of mortality at exact age x, representing the limiting probability of death in an infinitesimally small interval (x, x+dt) per unit time, conditional on survival to age x. The actuarialmath library interpolates the discrete life table to compute this continuous quantity.",
+        "canonical_names": [
+          "attained age",
+          "exact age x",
+          "age at evaluation"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the duration since policy issue (it is the absolute age of the individual)",
+          "not a fractional year of calendar time",
+          "not the age at policy inception (it is the current evaluation age)",
+          "not a mortality rate q_x (which is a one-year probability, not an instantaneous rate)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 130,
+          "note": "Must be within the range of ages provided in the life table; typical human ages range from 0 to about 120-130"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 130,
+          "note": "At age 0, infant mortality may produce a relatively high force of mortality; near the terminal age omega, μ_x approaches infinity as lx approaches 0"
+        },
+        "invalid_conditions": [
+          "Negative age",
+          "Age beyond the terminal age of the life table where lx = 0",
+          "Age not within the range of the life table's ages array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The force of mortality μ_x is always non-negative: μ_x ≥ 0 for all x. It is related to the survival function by S(x) = exp(−∫_0^x μ_t dt) and to the one-year mortality rate by q_x = 1 − exp(−∫_x^{x+1} μ_t dt).",
+        "binding": "hard",
+        "variables_bound": [
+          "x",
+          "life_table"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The actuarialmath LifeTable class uses a specific interpolation assumption (e.g., uniform distribution of deaths, constant force, or Balducci) between integer ages to compute μ_x at non-integer ages. The default assumption affects the computed value.",
+        "binding": "soft",
+        "variables_bound": [
+          "x",
+          "life_table"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The life table must have lx \u003e 0 at age x for μ_x to be defined. At the terminal age ω where l_ω = 0, the force of mortality is undefined (approaches infinity).",
+        "binding": "hard",
+        "variables_bound": [
+          "x",
+          "life_table"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Under the uniform distribution of deaths (UDD) assumption between integer ages, μ_{x+t} = q_x / (1 − t·q_x) for 0 ≤ t \u003c 1, which is not constant within the year. Under the constant force assumption, μ_{x+t} = −ln(1 − q_x) = −ln(p_x).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "x",
+          "life_table"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At the terminal age ω where l_ω = 0, the force of mortality is theoretically infinite and the computation may raise an error or return inf.",
+      "At age 0, the force of mortality reflects neonatal/infant mortality which can be relatively high.",
+      "For non-integer ages, the result depends on the interpolation assumption used by the LifeTable class.",
+      "If lx drops to 0 abruptly (e.g., from a positive value to 0 in one year), the force of mortality at the preceding age may be very large."
+    ]
+  },
+  {
+    "function_name": "mortality_rate",
+    "function_context": "Computes the one-year mortality rate q_x = d_x / l_x, which is the probability that a person alive at exact age x will die before reaching exact age x+1, directly from life table quantities d_x (deaths) and l_x (survivors).",
+    "params": {
+      "d_x": {
+        "precise_description": "The number of deaths occurring between exact age x and exact age x+1 in the life table cohort, denoted d_x in standard actuarial notation. It equals l_x − l_{x+1}, representing the expected number of individuals from the cohort who die during the year of age [x, x+1). This is a life table decrement, not an observed count from raw population data (though it may be derived from such data).",
+        "canonical_names": [
+          "number of deaths",
+          "d_x",
+          "life table deaths",
+          "decrement"
+        ],
+        "source_type": "institutional",
+        "economic_type": "count",
+        "is_not": [
+          "not the force of mortality μ_x (which is an instantaneous rate, not a count)",
+          "not the mortality rate q_x itself (which is the ratio d_x/l_x)",
+          "not the central death rate m_x (which uses exposure in the denominator)",
+          "not the number of survivors l_x"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Non-negative; cannot exceed l_x; upper bound depends on the life table radix"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "d_x = 0 implies no deaths in that year (q_x = 0); d_x = l_x implies certain death (q_x = 1, terminal age)"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "d_x \u003e l_x (more deaths than survivors)"
+        ]
+      },
+      "l_x": {
+        "precise_description": "The number of lives (survivors) at exact age x in the life table, denoted l_x in standard actuarial notation. It represents the expected number of individuals from the initial cohort (radix l_0) who survive to exact age x. The radix is conventionally set to a round number such as 100,000 or 1,000,000. l_x is a monotonically non-increasing function of age.",
+        "canonical_names": [
+          "number of survivors",
+          "l_x",
+          "life table survivors",
+          "survivorship"
+        ],
+        "source_type": "institutional",
+        "economic_type": "count",
+        "is_not": [
+          "not the survival probability S(x) = l_x/l_0 (which is a probability between 0 and 1, not a count)",
+          "not the number of deaths d_x",
+          "not the number of person-years lived (exposure) L_x",
+          "not the life expectancy e_x"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Must be strictly positive for q_x to be defined; typical radix values are 100,000 or 1,000,000"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "At the terminal age, l_x may be very small (e.g., 1) before reaching 0 at age ω"
+        },
+        "invalid_conditions": [
+          "l_x = 0 (division by zero)",
+          "l_x \u003c 0",
+          "l_x \u003c d_x"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "q_x = d_x / l_x must satisfy 0 ≤ q_x ≤ 1 since it is a probability. This requires 0 ≤ d_x ≤ l_x.",
+        "binding": "hard",
+        "variables_bound": [
+          "d_x",
+          "l_x"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The complement of q_x is the one-year survival probability p_x = 1 − q_x = (l_x − d_x) / l_x = l_{x+1} / l_x.",
+        "binding": "hard",
+        "variables_bound": [
+          "d_x",
+          "l_x"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "At the terminal age ω of the life table, q_ω = 1 (certain death), meaning d_ω = l_ω and l_{ω+1} = 0.",
+        "binding": "soft",
+        "variables_bound": [
+          "d_x",
+          "l_x"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The relationship between q_x and the force of mortality μ_x depends on the fractional age assumption: under constant force, q_x = 1 − exp(−μ_x); under UDD, μ_{x+t} = q_x/(1 − t·q_x).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "d_x",
+          "l_x"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If l_x = 0, division by zero occurs; this represents an age beyond the terminal age of the life table.",
+      "If d_x = 0, q_x = 0, meaning no deaths occur in that year (immortality for that year).",
+      "If d_x = l_x, q_x = 1, meaning certain death within the year (terminal age).",
+      "For very small l_x (e.g., l_x = 1), the mortality rate is either 0 or 1, losing granularity."
+    ]
+  },
+  {
+    "function_name": "aggregate_loss_distribution",
+    "function_context": "Simulates the aggregate loss distribution S = Σ_{i=1}^{N} X_i via Monte Carlo, where claim frequency N follows a Poisson distribution and individual claim severities X_i are iid lognormal, using the collective risk model (compound Poisson-lognormal model) commonly used in actuarial loss modeling and operational risk.",
+    "params": {
+      "frequency_mean": {
+        "precise_description": "The parameter λ (lambda) of the Poisson distribution governing the number of claims N in the collective risk model. It represents both the expected number of claims E[N] = λ and the variance Var(N) = λ. In the compound Poisson model, this is the intensity of the claim arrival process over the period being modeled.",
+        "canonical_names": [
+          "Poisson parameter",
+          "claim frequency mean",
+          "expected claim count",
+          "lambda",
+          "Poisson intensity"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the severity mean (which describes the size of individual claims, not their count)",
+          "not the aggregate loss mean E[S] = λ · E[X] (which combines frequency and severity)",
+          "not a probability (it can exceed 1)",
+          "not the variance of the severity distribution"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Strictly positive; typical values range from single digits for small portfolios to thousands for large portfolios"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Very small λ means most simulations have zero claims; very large λ approaches normal approximation for N"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Zero (degenerate case where no claims ever occur)"
+        ]
+      },
+      "n_simulations": {
+        "precise_description": "The number of independent Monte Carlo simulation trials used to approximate the aggregate loss distribution. Each trial generates one realization of the random variable S = Σ_{i=1}^{N} X_i. Higher values produce more accurate empirical distributions but require more computation time.",
+        "canonical_names": [
+          "number of simulations",
+          "Monte Carlo sample size",
+          "number of trials",
+          "simulation count"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of claims per simulation (that is the Poisson draw N)",
+          "not the number of severity draws per claim (each claim has exactly one severity draw)",
+          "not a financial quantity (it is a computational parameter)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "Minimum of ~1000 for meaningful statistics; default is 100,000; more simulations improve tail estimation"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "Very small values (e.g., 1) produce a single sample with no distributional information; very large values may exhaust memory"
+        },
+        "invalid_conditions": [
+          "Zero or negative values",
+          "Non-integer values"
+        ]
+      },
+      "seed": {
+        "precise_description": "The integer seed for the numpy random number generator (numpy.random.default_rng), ensuring reproducibility of the Monte Carlo simulation. The same seed produces identical sequences of Poisson frequency draws and lognormal severity draws across runs.",
+        "canonical_names": [
+          "random seed",
+          "RNG seed",
+          "pseudorandom seed"
+        ],
+        "source_type": "assumed",
+        "economic_type": "other",
+        "is_not": [
+          "not a financial parameter (it is purely computational)",
+          "not the Poisson frequency parameter",
+          "not related to the severity distribution parameters"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 4294967295,
+          "note": "Non-negative integer; numpy accepts any non-negative integer or None"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 4294967295,
+          "note": "Any non-negative integer is valid; None would produce non-reproducible results but the function requires an explicit value"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Non-integer values (though numpy may cast floats)"
+        ]
+      },
+      "severity_mean": {
+        "precise_description": "The mean E[X] of the lognormal severity distribution for individual claim sizes X_i. The implementation converts this to lognormal parameters via μ = ln(severity_mean) − 0.5·σ² and σ² = ln(1 + (severity_std/severity_mean)²), where μ and σ are the mean and standard deviation of ln(X). This is the arithmetic mean of the claim size distribution, not the log-space parameter μ.",
+        "canonical_names": [
+          "expected claim severity",
+          "mean loss size",
+          "average claim amount",
+          "severity mean"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the lognormal μ parameter (which is the mean of ln(X), not the mean of X itself)",
+          "not the median of the severity distribution (median = exp(μ) which is less than the mean for lognormal)",
+          "not the aggregate loss mean E[S] (which equals frequency_mean × severity_mean)",
+          "not the mode of the lognormal distribution"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Strictly positive monetary amount; scale depends on the currency and line of business"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000000,
+          "note": "Very small means represent minor claims; very large means represent catastrophic individual losses"
+        },
+        "invalid_conditions": [
+          "Zero (lognormal mean must be positive; also causes division by zero in σ² formula)",
+          "Negative values"
+        ]
+      },
+      "severity_std": {
+        "precise_description": "The standard deviation of the lognormal severity distribution for individual claim sizes X_i, expressed in the same monetary units as severity_mean. It is used to derive the lognormal log-space variance via σ² = ln(1 + (severity_std/severity_mean)²). A higher severity_std relative to severity_mean produces a more right-skewed, heavier-tailed severity distribution.",
+        "canonical_names": [
+          "severity standard deviation",
+          "claim size volatility",
+          "loss severity dispersion"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the lognormal σ parameter (which is the standard deviation of ln(X), not of X itself)",
+          "not the coefficient of variation (which is severity_std/severity_mean)",
+          "not the variance of the aggregate loss distribution",
+          "not the standard deviation of the frequency distribution"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Strictly positive; must be in the same units as severity_mean"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000000,
+          "note": "Very small values relative to the mean produce a nearly deterministic (low-variance) severity; very large values produce extremely heavy tails"
+        },
+        "invalid_conditions": [
+          "Zero (causes ln(1+0) = 0, meaning σ = 0, a degenerate lognormal)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The lognormal parameters are derived as σ² = ln(1 + (severity_std/severity_mean)²) and μ = ln(severity_mean) − 0.5·σ². This is the standard method-of-moments parameterization ensuring E[X] = severity_mean and Var(X) = severity_std². As noted in the Encyclopedia of Financial Models, if X is lognormal then ln(X) ~ N(μ, σ²).",
+        "binding": "hard",
+        "variables_bound": [
+          "severity_mean",
+          "severity_std"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The aggregate loss follows a compound Poisson-lognormal distribution: E[S] = frequency_mean × severity_mean, and Var(S) = frequency_mean × (severity_std² + severity_mean²) by the compound distribution variance formula.",
+        "binding": "hard",
+        "variables_bound": [
+          "frequency_mean",
+          "severity_mean",
+          "severity_std"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The Poisson frequency assumption implies that claims arrive independently and the number of claims in non-overlapping periods are independent. This is the standard collective risk model assumption in actuarial science.",
+        "binding": "hard",
+        "variables_bound": [
+          "frequency_mean"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The lognormal severity distribution is right-skewed and defined on (0, ∞), consistent with the requirement for loss distributions noted in the Encyclopedia of Financial Models that adequate loss distributions are 'right-skewed, possibly leptokurtic, and have support on the positive values.'",
+        "binding": "hard",
+        "variables_bound": [
+          "severity_mean",
+          "severity_std"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "severity_mean must be strictly positive to avoid division by zero in the coefficient of variation calculation (severity_std/severity_mean)².",
+        "binding": "hard",
+        "variables_bound": [
+          "severity_mean",
+          "severity_std"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The ratio severity_std/severity_mean (coefficient of variation) determines the shape of the lognormal distribution. When CV \u003e 1, the distribution is highly skewed; when CV \u003c 1, it is more concentrated.",
+        "binding": "soft",
+        "variables_bound": [
+          "severity_mean",
+          "severity_std"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When frequency_mean is very small (e.g., 0.001), most simulations will have N=0 claims and aggregate loss = 0, producing a distribution with a large point mass at zero.",
+      "When frequency_mean is very large, the Poisson distribution approaches a normal distribution and the aggregate loss distribution approaches normality by the central limit theorem.",
+      "When severity_std is very small relative to severity_mean, each claim is approximately equal to severity_mean, and the aggregate loss is approximately frequency_mean × severity_mean with low variance.",
+      "When severity_std is very large relative to severity_mean, the lognormal distribution has extremely heavy tails, and rare large claims dominate the aggregate loss, making tail estimation unreliable without very large n_simulations.",
+      "With n_simulations = 1, only a single aggregate loss realization is produced, providing no distributional information.",
+      "The total number of severity draws equals sum of all Poisson draws, which for large frequency_mean × n_simulations could be very large and consume significant memory."
+    ]
+  }
+]

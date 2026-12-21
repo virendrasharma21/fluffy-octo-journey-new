@@ -1,0 +1,989 @@
+[
+  {
+    "function_name": "sor_relaxation_step",
+    "function_context": "Computes the Successive Over-Relaxation (SOR) update at a single grid node as a weighted blend (1-omega)*phi_old + omega*phi_GS, extrapolating the Gauss-Seidel correction by the relaxation factor omega.",
+    "params": {
+      "omega_sor": {
+        "precise_description": "The dimensionless SOR relaxation/acceleration factor omega multiplying the Gauss-Seidel correction (phi_GS - phi_old). omega=1 is plain Gauss-Seidel, 0\u003comega\u003c1 is under-relaxation (damping), 1\u003comega\u003c2 is over-relaxation (acceleration). It is a pure tuning scalar, not a physical field quantity.",
+        "canonical_names": [
+          "relaxation factor omega",
+          "over-relaxation parameter omega_SOR"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the spectral radius rho of the iteration matrix (this is the chosen weight, not the resulting convergence rate)",
+          "not the Jacobi spectral radius rho_J that enters omega_opt = 2/(1+sqrt(1-rho_J^2))",
+          "not a relaxation time (this is dimensionless, not seconds)",
+          "not an angular frequency omega despite the symbol"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "convergence guaranteed for 0\u003comega\u003c2 on symmetric positive-definite A (Ostrowski-Reich)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1.99,
+          "note": "over-relaxation band; omega_opt typically near 2 for fine grids"
+        },
+        "invalid_conditions": [
+          "omega \u003c= 0 (no/negative correction)",
+          "omega \u003e= 2 (SOR diverges for SPD systems)"
+        ]
+      },
+      "phi": {
+        "precise_description": "The current (pre-update) value of the discretized field at the grid node being relaxed, the iterate from the previous sweep. It carries whatever physical units the relaxed field has (volts, kelvin, pascal, streamfunction m^2/s) and enters the blend with coefficient (1-omega).",
+        "canonical_names": [
+          "phi_old",
+          "previous iterate phi_n"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the converged exact solution (this is an intermediate iterate)",
+          "not the Gauss-Seidel value phi_GS (this is the pre-update value)",
+          "not the residual or correction (this is the field value itself)",
+          "not a neighbour value (this is the node's own value)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite real field value in the problem's units"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "very large transient values before convergence"
+        },
+        "invalid_conditions": [
+          "NaN or infinite values indicate diverged iteration"
+        ]
+      },
+      "phi_gs": {
+        "precise_description": "The value the standard Gauss-Seidel sweep would assign at this node, computed from the latest available neighbour values via the local stencil. It shares phi's physical units; SOR blends toward it with weight omega, and the raw GS correction is (phi_gs - phi).",
+        "canonical_names": [
+          "phi_GS",
+          "Gauss-Seidel update value"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the previous iterate phi_old (this is the freshly computed GS value)",
+          "not the over-relaxed result phi_new (this is the pre-extrapolation GS value)",
+          "not the source/RHS term (this is the GS-averaged field value)",
+          "not the residual (this is a candidate field value)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite real field value in same units as phi"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large transient values during early iterations"
+        },
+        "invalid_conditions": [
+          "NaN or infinite indicates diverged neighbour values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Convergence requires 0 \u003c omega \u003c 2 for symmetric positive-definite system matrices (Ostrowski-Reich theorem).",
+        "binding": "hard",
+        "variables_bound": [
+          "omega_sor"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c omega_sor \u003c 2",
+        "judge_rubric": "Is the relaxation factor omega strictly between 0 and 2? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "phi and phi_gs must carry identical physical units so the convex combination is dimensionally consistent.",
+        "binding": "hard",
+        "variables_bound": [
+          "phi",
+          "phi_gs"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do phi and phi_gs have the same physical units? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "phi_gs must be the genuine Gauss-Seidel stencil value at this node, not an arbitrary number, for the update to be a true SOR step.",
+        "binding": "soft",
+        "variables_bound": [
+          "phi_gs"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was phi_gs computed from the local Gauss-Seidel stencil using latest neighbour values? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "omega=0 returns phi unchanged (no update)",
+      "omega=1 returns phi_gs exactly (plain Gauss-Seidel)",
+      "omega=2 doubles the GS correction and is on the divergence boundary",
+      "phi_gs == phi gives phi_new == phi (already at fixed point, zero correction)",
+      "omega\u003e2 amplifies errors causing divergence"
+    ]
+  },
+  {
+    "function_name": "multigrid_v_cycle_residual",
+    "function_context": "Computes the discrete residual r = rho - L*phi for a 1D Poisson problem using a 3-point central-difference Laplacian, with endpoints left at r=rho (zero Laplacian contribution).",
+    "params": {
+      "dx": {
+        "precise_description": "Uniform grid spacing (cell width) of the 1D mesh in metres; must be strictly positive. It enters the second-difference stencil as 1/dx^2 setting the discretization scale and O(dx^2) truncation error; on coarse multigrid levels it is the typically doubled coarse-grid spacing.",
+        "canonical_names": [
+          "grid spacing dx",
+          "mesh width h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain length L (this is one cell width)",
+          "not the timestep dt (this is a spatial spacing)",
+          "not dx^2 (the code squares it internally)",
+          "not a coordinate position (this is a spacing)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive grid spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "extreme fine/coarse multigrid levels"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0 (nonphysical or division by zero in 1/dx^2)"
+        ]
+      },
+      "phi": {
+        "precise_description": "Current trial solution field sampled on a uniform 1D grid (array of length N) whose units U are set by the problem (volts, m^2/s^2, kelvin, etc.). Interior values feed the 3-point Laplacian stencil while phi[0] and phi[-1] act as fixed boundary values.",
+        "canonical_names": [
+          "trial potential phi",
+          "field iterate phi"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the exact solution (this is a current iterate)",
+          "not the error e = phi_exact - phi (this is the iterate itself)",
+          "not the source rho (this is the field being relaxed)",
+          "not the residual r (this is the input field)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite field array in units U"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large transient values during V-cycle"
+        },
+        "invalid_conditions": [
+          "array shorter than 3 elements (interior stencil empty)",
+          "NaN/inf entries"
+        ]
+      },
+      "rho": {
+        "precise_description": "Right-hand-side source array on the same grid (length N) in units U/L^2 (field units per length squared). It is the discretized source of the Poisson/Helmholtz equation; for electrostatics pass rho = -rho_charge/epsilon0, for self-gravity rho = 4*pi*G*rho_mass. The residual is rho minus the discrete Laplacian of phi.",
+        "canonical_names": [
+          "source term rho",
+          "right-hand side b"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the physical charge density (this is charge density scaled into Laplacian-form RHS)",
+          "not the field phi (this is its source)",
+          "not the residual r (this is the input forcing)",
+          "not the mass density (this is 4*pi*G*rho_mass for gravity)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite source array in units U/L^2"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large source values"
+        },
+        "invalid_conditions": [
+          "array length differing from phi",
+          "NaN/inf entries"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "rho must carry units of phi divided by length squared so that rho - L*phi is dimensionally consistent.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "phi",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does rho have units of phi per length squared (U/L^2)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "phi and rho arrays must have identical length N and at least 3 elements.",
+        "binding": "hard",
+        "variables_bound": [
+          "phi",
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do phi and rho have the same array length (\u003e=3)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Endpoints encode Dirichlet-style boundary handling: their Laplacian contribution is zero so r[0]=rho[0], r[-1]=rho[-1].",
+        "binding": "hard",
+        "variables_bound": [
+          "phi",
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the array endpoints treated as fixed boundaries (no interior stencil applied)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Second-order central-difference discretization with O(dx^2) truncation error, valid for sufficiently smooth phi resolved by the grid.",
+        "binding": "soft",
+        "variables_bound": [
+          "phi",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the field smooth enough to be resolved at O(dx^2) accuracy on this grid? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dx -\u003e 0 amplifies the Laplacian via 1/dx^2 causing large residuals and ill-conditioning",
+      "converged phi gives interior r -\u003e 0 (machine precision)",
+      "constant phi has zero Laplacian so interior r = rho",
+      "endpoint entries always equal rho regardless of phi",
+      "N \u003c 3 leaves the interior stencil slice empty"
+    ]
+  },
+  {
+    "function_name": "gauss_seidel_iteration",
+    "function_context": "Computes the relaxation update for one interior node (i,j) of the 2D five-point Poisson stencil: the average of four neighbours plus the dx^2-scaled local source, solving Laplacian(phi)=-rho.",
+    "params": {
+      "dx": {
+        "precise_description": "Uniform grid spacing of the square 2D mesh (assumes dy=dx), in metres or dimensionless grid units; must be positive. It sets O(dx^2) truncation error and scales the source loading via the dx^2 factor.",
+        "canonical_names": [
+          "grid spacing dx",
+          "mesh width h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the timestep dt (this is spatial spacing)",
+          "not dx^2 (the code squares it)",
+          "not a physical domain size (this is one cell width)",
+          "not separate dy (square mesh assumes dy=dx)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive grid spacing"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "very fine or coarse grids"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0 (nonphysical spacing)"
+        ]
+      },
+      "i": {
+        "precise_description": "Integer row (first-axis) grid index of the node being updated; must be an interior index 1\u003c=i\u003c=rows-2 so that phi_old[i+1,j] and phi_old[i-1,j] exist. It locates the x-direction position in the five-point stencil.",
+        "canonical_names": [
+          "row index i",
+          "x-grid index i"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical coordinate x (this is an integer array index)",
+          "not the column index j (this is the first axis)",
+          "not the imaginary unit",
+          "not a count of iterations"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "interior index 1\u003c=i\u003c=rows-2"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "very large grids"
+        },
+        "invalid_conditions": [
+          "i=0 or i=rows-1 (boundary, neighbour out of range)",
+          "non-integer index"
+        ]
+      },
+      "j": {
+        "precise_description": "Integer column (second-axis) grid index of the node being updated; must be an interior index 1\u003c=j\u003c=cols-2 so that phi_old[i,j+1] and phi_old[i,j-1] exist. It locates the y-direction position in the stencil.",
+        "canonical_names": [
+          "column index j",
+          "y-grid index j"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical coordinate y (this is an integer array index)",
+          "not the row index i (this is the second axis)",
+          "not the current density symbol",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "interior index 1\u003c=j\u003c=cols-2"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "very large grids"
+        },
+        "invalid_conditions": [
+          "j=0 or j=cols-1 (boundary)",
+          "non-integer index"
+        ]
+      },
+      "phi_old": {
+        "precise_description": "The current 2D solution array holding the discrete field at all grid nodes before this update; its four nearest neighbours of (i,j) supply the discrete Laplacian. Physical units are problem-dependent (volts, J/kg, kelvin, pascal, streamfunction). Reading all four from one array makes this a Jacobi-style kernel; in-place overwriting yields true Gauss-Seidel.",
+        "canonical_names": [
+          "solution array phi",
+          "field iterate phi_old"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the source term rho (this is the field array)",
+          "not the converged solution (this is a current iterate)",
+          "not a scalar node value (this is the full 2D array)",
+          "not the residual (this is the field itself)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite field values in problem units"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large transient values"
+        },
+        "invalid_conditions": [
+          "array smaller than 3x3 (no interior node)",
+          "NaN/inf entries"
+        ]
+      },
+      "phi_source": {
+        "precise_description": "The scalar source/forcing rho[i,j] at the centre node, carrying +rho for Laplacian(phi)=-rho (charge density over epsilon0 in SI, or 4*pi*charge_density in Gaussian units); for Laplacian(phi)=f pass -f. Its units are (units of phi)/length^2 so dx^2*phi_source matches phi.",
+        "canonical_names": [
+          "source term rho_ij",
+          "forcing f at node"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the physical charge density (this is charge density over epsilon0 with sign convention)",
+          "not the field phi (this is its source)",
+          "not a full source array (this is a single scalar at one node)",
+          "not the negative-Laplacian operator output"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite source in units of phi per length squared"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large source values"
+        },
+        "invalid_conditions": [
+          "NaN/inf",
+          "wrong sign convention silently flips the solution"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "dx^2*phi_source must carry the same units as phi for dimensional consistency of the update.",
+        "binding": "hard",
+        "variables_bound": [
+          "dx",
+          "phi_source",
+          "phi_old"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does dx^2 times phi_source have the same units as phi? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "(i,j) must be interior so all four neighbours exist (1\u003c=i\u003c=rows-2, 1\u003c=j\u003c=cols-2).",
+        "binding": "hard",
+        "variables_bound": [
+          "i",
+          "j",
+          "phi_old"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are i and j strictly interior indices with all four neighbours in-array? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes a square uniform grid (dy=dx), constant coefficient (isotropic homogeneous medium), second-order accuracy; boundaries handled separately.",
+        "binding": "soft",
+        "variables_bound": [
+          "dx",
+          "phi_old"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the medium isotropic and the grid square-uniform with dy=dx? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "phi_source=0 reduces to the discrete mean-value property: node = average of four neighbours",
+      "boundary indices i=0 or rows-1 raise index errors or wrap around",
+      "at convergence the returned value equals phi_old[i,j] (fixed point)",
+      "very large dx amplifies the source loading dominating the average"
+    ]
+  },
+  {
+    "function_name": "velocity_verlet_step",
+    "function_context": "Advances one velocity-Verlet symplectic time step for d2x/dt2=a(x): drift-plus-half-kick position update then trapezoidal-average velocity update, returning synchronized (x_new, v_new).",
+    "params": {
+      "a_func": {
+        "precise_description": "Callable a_func(x) returning acceleration a=F(x)/m as a function of position only, in m/s^2; evaluated at x and at x_new. For energy conservation it must derive from a single-valued potential, a(x)=-(1/m)dU/dx; velocity dependence breaks the scheme.",
+        "canonical_names": [
+          "acceleration field a(x)",
+          "force-per-mass function"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a velocity-dependent force (drag/Lorentz break symplecticity)",
+          "not the force F itself (this is F/m)",
+          "not the potential U (this is its negative gradient over m)",
+          "not a constant scalar (this is a callable field)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite acceleration in m/s^2"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "near-singular force regions"
+        },
+        "invalid_conditions": [
+          "returns NaN/inf (singular potential)",
+          "depends on velocity or explicit time"
+        ]
+      },
+      "dt": {
+        "precise_description": "Integration time step (step size h) in seconds; controls accuracy (local error O(dt^3), global O(dt^2)) and stability (dt \u003c 2/omega for a harmonic oscillator). The symplectic structure keeps long-term energy error bounded for any stable dt.",
+        "canonical_names": [
+          "timestep dt",
+          "step size h"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total integration time (this is one step)",
+          "not a spatial spacing dx (this is time)",
+          "not a period (this is a step interval)",
+          "not dt^2 (the code squares it where needed)"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000000,
+          "note": "positive timestep; must satisfy omega*dt\u003c2 for stable modes"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000,
+          "note": "stiff systems or astronomical timescales"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0 (no advance or time-reversal)",
+          "dt \u003e= 2/omega_max (instability)"
+        ]
+      },
+      "v": {
+        "precise_description": "Current velocity v_n=dx/dt at integer step n, synchronized with x at the same time level, in m/s. Advanced to v_{n+1} via the trapezoidal mean of old and new accelerations; with x it constitutes the phase-space point the symplectic map evolves.",
+        "canonical_names": [
+          "velocity v_n",
+          "synchronized velocity"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a half-step staggered velocity (this is synchronized with x, unlike leapfrog)",
+          "not momentum p=mv (this is velocity)",
+          "not the speed (this is a signed vector component)",
+          "not the acceleration"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite velocity in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "non-relativistic; should stay \u003c\u003c c"
+        },
+        "invalid_conditions": [
+          "NaN/inf indicates diverged trajectory"
+        ]
+      },
+      "x": {
+        "precise_description": "Current position x_n at integer step n (scalar or vector of generalized coordinates) in metres or reduced length units; the argument to a_func and advanced by drift-plus-half-kick to x_{n+1}.",
+        "canonical_names": [
+          "position x_n",
+          "configuration coordinate"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the velocity (this is position)",
+          "not the previous position x_{n-1} (this is the current level)",
+          "not an array index (this is a physical coordinate)",
+          "not the equilibrium position"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite position in metres"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large-scale astronomical coordinates"
+        },
+        "invalid_conditions": [
+          "NaN/inf indicates diverged trajectory"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Acceleration must depend on position only (autonomous, velocity-independent) for the scheme to remain symplectic and energy-bounded.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does a_func depend on position only (no velocity or explicit time dependence)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Conditional stability: omega*dt \u003c 2 for the fastest oscillation mode of angular frequency omega.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the timestep satisfy omega*dt \u003c 2 for the fastest mode? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Conserves a nearby shadow Hamiltonian, so total energy oscillates with bounded amplitude and no secular drift.",
+        "binding": "soft",
+        "variables_bound": [
+          "x",
+          "v",
+          "a_func",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the system Hamiltonian/conservative so that energy boundedness applies? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic Newtonian dynamics: speeds must remain well below the speed of light.",
+        "binding": "soft",
+        "variables_bound": [
+          "v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(v) \u003c 3e8",
+        "judge_rubric": "Is the velocity magnitude much less than the speed of light? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dt-\u003e0 returns essentially (x, v) unchanged",
+      "a_func returning 0 gives free-particle straight-line motion x_new=x+v*dt",
+      "dt\u003e2/omega causes exponential energy growth (instability)",
+      "singular force (e.g. close gravitational encounter) returns huge accelerations and may overflow"
+    ]
+  },
+  {
+    "function_name": "leapfrog_step",
+    "function_context": "Advances one staggered kick-drift leapfrog step: kicks the half-step velocity v_{n+1/2}=v_{n-1/2}+a(x_n)*dt then drifts the position x_{n+1}=x_n+v_{n+1/2}*dt, returning (x_new, v_half).",
+    "params": {
+      "a_func": {
+        "precise_description": "Callable a(x) returning acceleration (force per unit mass) as a function of position only, a=-grad(Phi)=F(x)/m, in m/s^2; evaluated once per step at x_n. Position-only dependence is required to keep the staggered leapfrog symplectic.",
+        "canonical_names": [
+          "acceleration field a(x)",
+          "force-per-mass function"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a velocity-dependent force (would need Boris/splitting variant)",
+          "not the force F (this is F/m)",
+          "not the potential Phi (this is its negative gradient over m)",
+          "not a constant"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite acceleration in m/s^2"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "near-singular force regions"
+        },
+        "invalid_conditions": [
+          "returns NaN/inf",
+          "velocity- or time-dependent acceleration"
+        ]
+      },
+      "dt": {
+        "precise_description": "Fixed time-step size in seconds between successive levels; controls global error O(dt^2) and stability (omega*dt\u003c2). Must stay constant across steps to preserve symplecticity and energy boundedness.",
+        "canonical_names": [
+          "timestep dt",
+          "step size h"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a half-step interval (full dt is applied to both kick and drift)",
+          "not a spatial spacing (this is time)",
+          "not the total simulation time",
+          "not a period"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000000,
+          "note": "positive constant timestep; omega*dt\u003c2 for stability"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000,
+          "note": "stiff or astronomical timescales"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "varying dt between steps (breaks symplecticity)",
+          "dt \u003e= 2/omega_max"
+        ]
+      },
+      "v": {
+        "precise_description": "Velocity v_{n-1/2} defined at the PREVIOUS half-integer time level n-1/2 (staggered, not synchronized to x), in m/s. The half-step staggering gives the scheme its symplectic, time-reversible character; supplying an integer-step velocity silently loses second-order accuracy.",
+        "canonical_names": [
+          "half-step velocity v_{n-1/2}",
+          "staggered velocity"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a synchronized integer-step velocity v_n (this is offset by half a step)",
+          "not momentum (this is velocity)",
+          "not the new half velocity v_{n+1/2} (this is the input previous one)",
+          "not the speed magnitude"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite velocity in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "non-relativistic, should stay \u003c\u003c c"
+        },
+        "invalid_conditions": [
+          "NaN/inf indicates divergence"
+        ]
+      },
+      "x": {
+        "precise_description": "Position x_n at the integer (whole) time level n, the configuration coordinate (scalar or vector) at which acceleration is evaluated, in metres. It is the drift variable advanced to x_{n+1}.",
+        "canonical_names": [
+          "position x_n",
+          "integer-level coordinate"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not a half-step quantity (position lives on integer levels)",
+          "not the velocity",
+          "not the previous position x_{n-1}",
+          "not an array index"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite position in metres"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "astronomical coordinates"
+        },
+        "invalid_conditions": [
+          "NaN/inf indicates divergence"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Acceleration must depend on position only for the staggered leapfrog to remain symplectic.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does a_func depend on position only (no velocity dependence)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The supplied velocity must be the half-step staggered value v_{n-1/2}, not an integer-step velocity.",
+        "binding": "soft",
+        "variables_bound": [
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the input velocity defined at the half-integer time level n-1/2? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Conditional stability omega*dt\u003c2; dt must remain constant across steps to preserve the symplectic structure.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is dt constant and satisfying omega*dt\u003c2 for the fastest mode? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic Newtonian dynamics; speeds well below c.",
+        "binding": "soft",
+        "variables_bound": [
+          "v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(v) \u003c 3e8",
+        "judge_rubric": "Is the velocity magnitude much less than the speed of light? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dt-\u003e0 returns nearly unchanged (x, v)",
+      "a=0 gives uniform drift x_new=x+v*dt",
+      "dt\u003e2/omega causes instability and unbounded energy",
+      "first call requires v staggered to n-1/2; using v_0 introduces a half-step error"
+    ]
+  },
+  {
+    "function_name": "stormer_verlet_step",
+    "function_context": "Advances one position-Verlet step via the three-term recurrence x_{n+1}=2*x_n - x_{n-1} + a(x_n)*dt^2, the central second-difference discretization of x''=a(x) with velocity implicit.",
+    "params": {
+      "a_func": {
+        "precise_description": "Callable a(x) returning the acceleration field as a function of position only, a=F(x)/m=-grad(V)/m; evaluated exactly once per step at the current position x. Must be autonomous and velocity-independent for the symplectic/energy-conserving guarantees; returns units of length/time^2.",
+        "canonical_names": [
+          "acceleration field a(x)",
+          "force-per-mass function"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a velocity-dependent force (friction/Lorentz degrade order)",
+          "not the force F (this is F/m)",
+          "not the potential V (this is its negative gradient over m)",
+          "not a constant scalar"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite acceleration in m/s^2"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "near-singular force regions"
+        },
+        "invalid_conditions": [
+          "returns NaN/inf",
+          "velocity- or explicit-time-dependent acceleration"
+        ]
+      },
+      "dt": {
+        "precise_description": "Fixed integration time step dt=t_{n+1}-t_n in seconds; must be constant for the symmetric Verlet to stay time-reversible and symplectic. It appears squared multiplying acceleration, so the displacement contribution scales as dt^2; stability demands omega*dt\u003c2.",
+        "canonical_names": [
+          "timestep dt",
+          "step size h"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a spatial spacing dx (this is time)",
+          "not dt^2 (the code squares it)",
+          "not the total simulation time",
+          "not a period"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000000,
+          "note": "positive constant timestep; omega*dt\u003c2 for stability"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000,
+          "note": "stiff or astronomical timescales"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "varying dt between steps (breaks reversibility)",
+          "dt \u003e= 2/omega_max"
+        ]
+      },
+      "x": {
+        "precise_description": "Current position x_n at time t_n (scalar or vector length-dimension coordinate); enters the recurrence with coefficient +2 and is the argument at which acceleration is sampled, a(x_n). Units of length, consistent with x_prev and the output.",
+        "canonical_names": [
+          "current position x_n"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the previous position x_{n-1} (this is the current level x_n)",
+          "not the velocity (Verlet has implicit velocity)",
+          "not the next position x_{n+1} (this is the input)",
+          "not an array index"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite position in metres"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "astronomical coordinates"
+        },
+        "invalid_conditions": [
+          "NaN/inf indicates divergence"
+        ]
+      },
+      "x_prev": {
+        "precise_description": "Previous position x_{n-1} at time t_{n-1}=t_n-dt, the second state piece making Verlet a two-step method and encoding implicit velocity (x_n - x_prev is proportional to the central-difference velocity). Enters with coefficient -1. Bootstrapping the first step requires x_prev = x_0 - v_0*dt + 0.5*a(x_0)*dt^2.",
+        "canonical_names": [
+          "previous position x_{n-1}"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the current position x_n (this is one step earlier)",
+          "not the velocity (it encodes velocity implicitly via x_n - x_prev)",
+          "not the next position",
+          "not a fixed initial condition for all steps"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "finite position in metres"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "astronomical coordinates"
+        },
+        "invalid_conditions": [
+          "NaN/inf indicates divergence",
+          "incorrect bootstrap value introduces first-step error"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Acceleration must depend on position only (autonomous, velocity-independent) for symplectic/energy-conserving behaviour; velocity dependence degrades to first order.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does a_func depend on position only with no velocity or explicit time dependence? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "x and x_prev must be consecutive positions separated by exactly dt (x_prev at t_n - dt); first step requires the standard bootstrap.",
+        "binding": "hard",
+        "variables_bound": [
+          "x",
+          "x_prev",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are x and x_prev consecutive positions separated by one timestep dt? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Conditional stability omega*dt\u003c2; dt must remain constant to preserve time-reversibility and symplecticity.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is dt constant and satisfying omega*dt\u003c2 for the fastest mode? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "a_func(x)*dt^2 must carry length units consistent with x and x_prev.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_func",
+          "dt",
+          "x",
+          "x_prev"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does acceleration times dt squared have length units matching x? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "a=0 gives uniform motion x_new=2*x-x_prev (constant velocity)",
+      "dt-\u003e0 returns x_new-\u003ex (no advance)",
+      "dt\u003e2/omega causes numerical instability with growing oscillations",
+      "incorrect x_prev bootstrap yields an O(dt) error in the first step",
+      "central-difference velocity recovered as (x_new - x_prev)/(2*dt)"
+    ]
+  }
+]

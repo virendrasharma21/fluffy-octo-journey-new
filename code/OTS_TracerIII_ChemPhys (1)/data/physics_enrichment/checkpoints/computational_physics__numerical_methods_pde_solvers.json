@@ -1,0 +1,854 @@
+[
+  {
+    "function_name": "cfl_condition_advection",
+    "function_context": "Computes the marginal (Courant-number-one) maximum stable explicit time step dt_max = dx / v_max for the linear advection/transport hyperbolic PDE.",
+    "params": {
+      "dx": {
+        "precise_description": "Uniform spatial grid spacing (cell width) of the finite-difference/finite-volume mesh, in metres. It sets the numerical domain of dependence per step and appears linearly in the numerator, so coarser grids permit larger stable steps.",
+        "canonical_names": [
+          "grid spacing dx",
+          "cell width Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale of the system (it is a mesh discretization length)",
+          "not the total domain length L",
+          "not the diffusion-stability dx that enters squared",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive mesh spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "extreme sub-nm to astrophysical mesh scales"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      },
+      "v_max": {
+        "precise_description": "Maximum advection/signal (characteristic) speed over the entire grid, in m/s, e.g. the flow speed |v| for pure advection or the fastest flux-Jacobian eigenvalue |u|+c for wave/compressible systems. It caps how far information travels per step and appears in the denominator, so faster signals force smaller stable steps.",
+        "canonical_names": [
+          "maximum signal speed v_max",
+          "fastest characteristic speed"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a single-point velocity (it is the global maximum over the grid)",
+          "not the phase or group velocity of one mode (it is the fastest characteristic)",
+          "not the sound speed alone (for compressible flow it is |u|+c)",
+          "not a signed velocity (a positive magnitude is required)"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 300000000,
+          "note": "positive speed magnitude in m/s up to the speed of light"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 300000000,
+          "note": "very slow creeping flows to relativistic signal speeds"
+        },
+        "invalid_conditions": [
+          "v_max \u003c= 0",
+          "v_max not finite",
+          "v_max \u003e c for physical signals"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Applies to explicit, conditionally-stable discretizations of hyperbolic (advective) PDEs; implicit schemes are unconditionally stable and not bounded by this.",
+        "binding": "soft",
+        "variables_bound": [
+          "dx",
+          "v_max"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the time step being applied to an explicit hyperbolic scheme with Courant number C\u003c=1? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Returns the marginal C=1 bound; practical solvers must apply a safety factor \u003c 1 against nonlinearity and variable coefficients.",
+        "binding": "soft",
+        "variables_bound": [
+          "dx",
+          "v_max"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as an upper bound requiring a safety factor rather than the actual step? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "v_max must be the global maximum signal speed over the whole grid for the bound to hold everywhere.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_max"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v_max \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "v_max -\u003e 0 gives dt_max -\u003e infinity (degenerate: no advection, no step constraint)",
+      "dx -\u003e 0 gives dt_max -\u003e 0 (vanishing stable step on infinitely fine grid)",
+      "v_max -\u003e infinity gives dt_max -\u003e 0",
+      "division by zero if v_max = 0"
+    ]
+  },
+  {
+    "function_name": "cfl_condition_diffusion",
+    "function_context": "Computes the maximum stable FTCS explicit time step dt_max = dx^2 / (2 D) for the 1D parabolic diffusion/heat equation at von Neumann diffusion number r = 1/2.",
+    "params": {
+      "D_coeff": {
+        "precise_description": "Diffusion coefficient (diffusivity) of the governing parabolic equation, in m^2/s, mapping to thermal diffusivity alpha, kinematic viscosity nu, magnetic diffusivity eta, or mass diffusivity. Larger D smears the field faster and shrinks the stable step inversely (dt_max ~ 1/D).",
+        "canonical_names": [
+          "diffusivity D",
+          "diffusion coefficient",
+          "mesh Fourier diffusivity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a velocity (units are m^2/s, not m/s)",
+          "not a wave speed",
+          "not a dimensionless Fourier/diffusion number r",
+          "not a rate constant (1/s)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000,
+          "note": "positive diffusivity in m^2/s (typical thermal/viscous values)"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000,
+          "note": "molecular diffusivities to large magnetic/turbulent diffusivities"
+        },
+        "invalid_conditions": [
+          "D_coeff \u003c= 0",
+          "non-finite D_coeff"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform spatial grid spacing (cell size) of the 1D finite-difference mesh, in metres. It enters squared in the numerator so dt_max scales as dx^2, making fine grids extremely punishing for explicit diffusion.",
+        "canonical_names": [
+          "grid spacing dx",
+          "cell size Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical diffusion length",
+          "not the domain size",
+          "not the advective dx that enters linearly",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive mesh spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000,
+          "note": "nm-scale meshes to geophysical-scale cells"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid for the explicit FTCS discretization in one spatial dimension; in d dimensions the limit becomes dx^2/(2 d D) and implicit schemes are unconditionally stable.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_coeff",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the bound being applied to a 1D explicit FTCS diffusion scheme (factor 2 specific to 1D)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Corresponds to von Neumann diffusion number r = D dt/dx^2 = 1/2; physical fields must be smooth enough for Fourier stability analysis to apply.",
+        "binding": "soft",
+        "variables_bound": [
+          "D_coeff",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat r=1/2 as the marginal stability bound? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Diffusion coefficient must be strictly positive for a dissipative parabolic equation.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_coeff"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "D_coeff \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "D_coeff -\u003e 0 gives dt_max -\u003e infinity (no diffusion, no constraint)",
+      "dx -\u003e 0 gives dt_max -\u003e 0 quadratically (severe step shrinkage)",
+      "D_coeff -\u003e infinity gives dt_max -\u003e 0",
+      "division by zero if D_coeff = 0"
+    ]
+  },
+  {
+    "function_name": "cfl_condition_wave",
+    "function_context": "Computes the marginal (Courant-number-one) maximum stable explicit time step dt_max = dx / c for the second-order hyperbolic wave equation u_tt = c^2 u_xx in 1D.",
+    "params": {
+      "c_wave": {
+        "precise_description": "Physical wave (signal/characteristic) propagation speed of the fastest mode in the medium, in m/s, e.g. elastic/string speed, sound speed, speed of light for EM, or sqrt(g H) for shallow water. It appears in the denominator so faster signals force smaller stable steps.",
+        "canonical_names": [
+          "wave speed c",
+          "signal/characteristic speed",
+          "phase speed c"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the advection flow speed (this is the medium wave speed in u_tt=c^2 u_xx)",
+          "not the group velocity (this is the fastest characteristic speed)",
+          "not a diffusivity (m^2/s)",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 300000000,
+          "note": "positive wave speed in m/s up to the speed of light"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 300000000,
+          "note": "slow elastic/shallow-water waves to EM light speed"
+        },
+        "invalid_conditions": [
+          "c_wave \u003c= 0",
+          "c_wave not finite",
+          "c_wave \u003e c for physical EM signals"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform spatial grid spacing (cell size) of the finite-difference mesh, in metres, setting the numerical domain of dependence (one cell traversed per step at the limit). The stable step is directly proportional to dx.",
+        "canonical_names": [
+          "grid spacing dx",
+          "cell size Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the wavelength of the propagating wave",
+          "not the domain length",
+          "not a physical length scale of the medium",
+          "not the diffusive dx (enters linearly here)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive mesh spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "sub-nm photonics meshes to astrophysical cells"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid for explicit conditionally-stable 1D wave-equation schemes (e.g. leapfrog) on a uniform Cartesian grid with constant c; in d dimensions the limit tightens to dx/(c sqrt(d)).",
+        "binding": "hard",
+        "variables_bound": [
+          "c_wave",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the bound applied to a 1D explicit wave scheme (no sqrt(d) dimensional reduction needed)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Returns the marginal Courant-number nu=1 step (exact 'magic' step in 1D); practical solvers run at nu\u003c1 below this ceiling.",
+        "binding": "soft",
+        "variables_bound": [
+          "c_wave",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as an upper bound (nu=1) rather than the operational step? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Wave speed must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "c_wave"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "c_wave \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "c_wave -\u003e 0 gives dt_max -\u003e infinity (no propagation)",
+      "dx -\u003e 0 gives dt_max -\u003e 0 linearly",
+      "c_wave -\u003e infinity gives dt_max -\u003e 0",
+      "division by zero if c_wave = 0"
+    ]
+  },
+  {
+    "function_name": "finite_difference_laplacian_2d",
+    "function_context": "Computes the second-order five-point central-difference approximation of the 2D Laplacian of a scalar field at interior node (i,j) on a structured Cartesian mesh.",
+    "params": {
+      "dx": {
+        "precise_description": "Physical grid spacing along the x-direction (first index i), in metres, appearing as dx^2 in the denominator of the x-axis second difference. It sets x-resolution and the O(dx^2) truncation error.",
+        "canonical_names": [
+          "x grid spacing dx",
+          "Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the y-spacing dy",
+          "not a physical feature size of the field",
+          "not the domain width",
+          "not equal to dy unless the mesh is isotropic"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive x mesh spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "nm to astrophysical mesh scales"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      },
+      "dy": {
+        "precise_description": "Physical grid spacing along the y-direction (second index j), in metres, appearing as dy^2 in the denominator of the y-axis second difference. When dy=dx the stencil reduces to the standard (sum of 4 neighbours - 4 centre)/h^2 form.",
+        "canonical_names": [
+          "y grid spacing dy",
+          "Delta y"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the x-spacing dx",
+          "not the domain height",
+          "not a physical length scale",
+          "not necessarily equal to dx (anisotropic mesh allowed)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive y mesh spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "nm to astrophysical mesh scales"
+        },
+        "invalid_conditions": [
+          "dy \u003c= 0",
+          "non-finite dy"
+        ]
+      },
+      "i": {
+        "precise_description": "Integer grid index along the x-direction selecting the node where the Laplacian is evaluated; the stencil reads neighbours i-1 and i+1, so it must be an interior index 1 \u003c= i \u003c= Nx-2.",
+        "canonical_names": [
+          "x grid index i"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical x coordinate (it is an integer array index)",
+          "not the y index j",
+          "not a boundary index (must be interior)",
+          "not a count of nodes"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "interior index 1 \u003c= i \u003c= Nx-2"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "very large meshes"
+        },
+        "invalid_conditions": [
+          "i \u003c 1",
+          "i \u003e= Nx-1 (boundary or out-of-range)",
+          "non-integer i"
+        ]
+      },
+      "j": {
+        "precise_description": "Integer grid index along the y-direction selecting the node where the Laplacian is evaluated; the stencil reads neighbours j-1 and j+1, so it must be an interior index 1 \u003c= j \u003c= Ny-2. Together (i,j) is the centre of the five-point cross.",
+        "canonical_names": [
+          "y grid index j"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical y coordinate",
+          "not the x index i",
+          "not a boundary index",
+          "not a node count"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "interior index 1 \u003c= j \u003c= Ny-2"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "very large meshes"
+        },
+        "invalid_conditions": [
+          "j \u003c 1",
+          "j \u003e= Ny-1",
+          "non-integer j"
+        ]
+      },
+      "phi": {
+        "precise_description": "Two-dimensional array holding the sampled scalar field phi[i,j] (e.g. potential, temperature, concentration, pressure, wavefunction) on the structured Cartesian grid. Its physical units determine the result units (phi per length squared); must be indexable at i+/-1 and j+/-1.",
+        "canonical_names": [
+          "scalar field phi",
+          "potential field array"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the Laplacian itself (this is the input field)",
+          "not a flux or gradient field",
+          "not a 1D array (must be 2D structured)",
+          "not a vector field"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite field values in their native units"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "extreme but representable values"
+        },
+        "invalid_conditions": [
+          "array contains NaN/Inf at stencil nodes",
+          "array not 2D-indexable at i+/-1, j+/-1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "(i,j) must be an interior node so all four neighbours exist; boundary nodes require ghost cells or one-sided stencils.",
+        "binding": "hard",
+        "variables_bound": [
+          "i",
+          "j",
+          "phi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is (i,j) strictly interior with all four neighbours present in phi? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Second-order O(h^2) accuracy requires the field be sufficiently smooth (at least C^4); near singular sources or discontinuities accuracy degrades.",
+        "binding": "soft",
+        "variables_bound": [
+          "phi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the field smooth (C^4) over the stencil so the O(h^2) order holds? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Grid spacings must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "dx",
+          "dy"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "dx \u003e 0 and dy \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "dx -\u003e 0 or dy -\u003e 0 causes division-by-zero blow-up of the corresponding axial term",
+      "constant (harmonic) field returns ~0 up to round-off",
+      "indexing at i=0 or boundary raises out-of-bounds or wraps incorrectly",
+      "NaN/Inf in neighbours propagates to result"
+    ]
+  },
+  {
+    "function_name": "lax_friedrichs_step",
+    "function_context": "Advances a 1D scalar hyperbolic conservation law one time step using the conservative, first-order Lax-Friedrichs update (neighbour-averaged FTCS with centered flux differencing).",
+    "params": {
+      "F_flux": {
+        "precise_description": "Precomputed physical flux array F_j = F(u_j^n) at the current time level, carrying units of the conserved quantity times velocity. For linear advection F=a*u, for Burgers F=u^2/2; it is centrally differenced (F[j+1]-F[j-1]) to approximate dF/dx.",
+        "canonical_names": [
+          "flux array F",
+          "F(u) flux function"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the conserved variable u itself",
+          "not the flux derivative dF/dx (it is F, differenced inside)",
+          "not the numerical/Riemann flux at cell faces (it is the pointwise physical flux)",
+          "not a velocity alone"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite flux values in native units"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "extreme representable values"
+        },
+        "invalid_conditions": [
+          "contains NaN/Inf",
+          "length mismatch with u"
+        ]
+      },
+      "dt": {
+        "precise_description": "Time-step size advancing the solution from level n to n+1, in seconds. With dx it sets the Courant number nu=|a|dt/dx (must satisfy nu\u003c=1) and controls the implicit numerical diffusion (dx^2/(2 dt)), so excessively small dt increases smearing.",
+        "canonical_names": [
+          "time step dt",
+          "Delta t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total simulation time",
+          "not a CFL-derived dt_max (it is the chosen step)",
+          "not a frequency",
+          "not the spatial step dx"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000000,
+          "note": "positive time step in seconds satisfying CFL"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000000,
+          "note": "very small to very large steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt violates CFL nu\u003e1",
+          "non-finite dt"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform spatial grid spacing between adjacent nodes, in metres. It appears in the flux gradient (F[j+1]-F[j-1])/(2 dx) and combines with dt in the Courant number nu=|a|dt/dx governing stability.",
+        "canonical_names": [
+          "grid spacing dx",
+          "Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain length",
+          "not a physical feature scale",
+          "not the time step dt",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive mesh spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "nm to astrophysical cell sizes"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      },
+      "u": {
+        "precise_description": "Conserved-variable solution array u_j^n sampled at grid nodes at the current time level n (e.g. tracer concentration, density, water height, traffic density). The update reads neighbours u[j+1] and u[j-1] to form the spatially averaged, flux-corrected next-level value.",
+        "canonical_names": [
+          "conserved variable u",
+          "state array u^n"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the flux F(u) (this is the primitive conserved quantity)",
+          "not the next-level u^{n+1} (this is the input level n)",
+          "not a velocity field",
+          "not a 2D field"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite conserved-quantity values"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "extreme representable values"
+        },
+        "invalid_conditions": [
+          "contains NaN/Inf",
+          "length \u003c 3 (no interior nodes)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Conditionally stable under the CFL condition nu=|a|dt/dx\u003c=1 with a=max|F'(u)|.",
+        "binding": "hard",
+        "variables_bound": [
+          "dt",
+          "dx",
+          "F_flux",
+          "u"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the chosen dt satisfy the CFL number |a|dt/dx \u003c= 1 for the maximum wave speed a=max|F'(u)|? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "The conservative flux-difference form preserves the integral of u (total mass) up to boundary fluxes.",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "F_flux"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the discrete conservation of the integral of u maintained (conservative form respected)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Endpoints are copied unchanged; the caller must apply boundary conditions separately.",
+        "binding": "hard",
+        "variables_bound": [
+          "u"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for the two endpoints being held at their input values and boundary conditions applied externally? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "F_flux and u arrays must have equal length and consistent grid indexing.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_flux",
+          "u"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(F_flux) == len(u)"
+      }
+    ],
+    "edge_case_behavior": [
+      "dt -\u003e 0 leaves interior at neighbour average (max numerical diffusion); field smears",
+      "nu \u003e 1 causes exponential instability/blow-up",
+      "dx -\u003e 0 amplifies flux-gradient term and destabilizes",
+      "arrays of length \u003c 3 leave all values as copied endpoints (no update)",
+      "division by zero if dx = 0"
+    ]
+  },
+  {
+    "function_name": "upwind_scheme_step",
+    "function_context": "Advances the 1D linear constant-coefficient advection equation one time step using the first-order upwind (donor-cell) scheme, biasing the spatial stencil into the incoming wind by the sign of the wave speed.",
+    "params": {
+      "a_velocity": {
+        "precise_description": "Constant advection wave speed a in du/dt + a du/dx = 0, in m/s. Its sign selects the upwind direction (a\u003e=0 -\u003e backward/left-biased stencil; a\u003c0 -\u003e forward/right-biased stencil) and its magnitude scales the Courant number C=a*dt/dx.",
+        "canonical_names": [
+          "advection speed a",
+          "transport velocity a"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a wave/characteristic eigenvalue of a nonlinear flux (this is a constant linear speed)",
+          "not a diffusivity",
+          "not a speed magnitude only (its sign matters)",
+          "not the grid speed dx/dt"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "signed advection speed in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "up to light speed in magnitude"
+        },
+        "invalid_conditions": [
+          "non-finite a",
+          "|a| \u003e c for physical signals"
+        ]
+      },
+      "dt": {
+        "precise_description": "Time-step size advancing the solution from level n to n+1, in seconds. With dx it sets the Courant number C=a*dt/dx and must satisfy the CFL limit |a|dt/dx\u003c=1, i.e. dt \u003c= dx/|a|.",
+        "canonical_names": [
+          "time step dt",
+          "Delta t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total simulation time",
+          "not a CFL-derived dt_max (it is the chosen step)",
+          "not a frequency",
+          "not the spatial step dx"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000000,
+          "note": "positive time step in seconds satisfying CFL"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000000,
+          "note": "very small to very large steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt \u003e dx/|a| (CFL violation)",
+          "non-finite dt"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform grid spacing between adjacent samples u_j, in metres. It appears in the denominator of the Courant number C=a*dt/dx and controls accuracy (O(dx) truncation) and the implicit numerical diffusion D_num=(1/2)|a|dx(1-|C|).",
+        "canonical_names": [
+          "grid spacing dx",
+          "Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain length",
+          "not a physical feature scale",
+          "not the time step dt",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive mesh spacing in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "nm to astrophysical cell sizes"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      },
+      "u": {
+        "precise_description": "Discrete solution array u_j sampling the transported field on a uniform 1D grid at level n, carrying the advected quantity's units (e.g. concentration, density, temperature, mixing ratio). The inflow boundary cell is held fixed and interior values supply the upwind differences.",
+        "canonical_names": [
+          "transported field u",
+          "state array u^n"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the flux a*u (this is the primitive field)",
+          "not the next-level u^{n+1} (this is level n input)",
+          "not the velocity field",
+          "not a 2D field"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite field values in native units"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "extreme representable values"
+        },
+        "invalid_conditions": [
+          "contains NaN/Inf",
+          "length \u003c 2 (no upwind difference possible)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Conditionally stable, monotone and TVD only under the CFL condition |C|=|a|dt/dx\u003c=1.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_velocity",
+          "dt",
+          "dx"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(a_velocity) * dt / dx \u003c= 1"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Applies to the linear constant-coefficient advection equation; for nonlinear or variable-coefficient flux a local upwind/Riemann generalization is required.",
+        "binding": "soft",
+        "variables_bound": [
+          "a_velocity",
+          "u"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the transport equation linear with constant advection speed a? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "The inflow boundary cell (left for a\u003e=0, right for a\u003c0) is held at its input value; outflow/inflow BCs must be supplied by the caller.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_velocity",
+          "u"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for the inflow boundary cell being held fixed according to the sign of a? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "C=1 reproduces exact translation (no numerical diffusion)",
+      "|C|\u003e1 causes exponential instability/blow-up",
+      "a=0 leaves field unchanged (no transport)",
+      "C between 0 and 1 introduces strong numerical diffusion D_num=(1/2)|a|dx(1-|C|) smearing fronts",
+      "division by zero if dx=0",
+      "arrays of length \u003c 2 leave field essentially unchanged"
+    ]
+  }
+]

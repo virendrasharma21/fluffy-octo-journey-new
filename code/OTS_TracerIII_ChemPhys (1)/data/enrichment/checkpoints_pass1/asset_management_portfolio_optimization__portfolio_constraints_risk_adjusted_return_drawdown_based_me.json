@@ -1,0 +1,860 @@
+[
+  {
+    "function_name": "leverage_constraint",
+    "function_context": "Checks whether a portfolio's gross leverage (sum of absolute weights) satisfies a maximum leverage constraint, returning feasibility status and the computed gross leverage.",
+    "params": {
+      "max_leverage": {
+        "precise_description": "The maximum allowable gross leverage for the portfolio, defined as the upper bound on the sum of absolute portfolio weights. A value of 1.0 corresponds to an unlevered long-only or long-short portfolio with no net borrowing beyond capital; a value of 2.0 (the default) permits 130/30-style strategies. This is a constraint parameter, not an observed quantity.",
+        "canonical_names": [
+          "maximum gross leverage",
+          "gross leverage limit",
+          "L_max"
+        ],
+        "source_type": "institutional",
+        "economic_type": "ratio",
+        "is_not": [
+          "not net leverage (long minus short exposure)",
+          "not financial leverage (debt-to-equity ratio)",
+          "not margin requirement",
+          "not the actual computed gross leverage of the portfolio"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "Typical institutional constraints range from 1.0 (no leverage) to 3.0-4.0 for hedge funds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Extreme leverage limits for certain derivative-heavy or futures-based strategies"
+        },
+        "invalid_conditions": [
+          "Negative values are economically meaningless as gross leverage is always non-negative"
+        ]
+      },
+      "weights": {
+        "precise_description": "A vector of portfolio weights where each element represents the fraction of portfolio capital allocated to the corresponding asset. Positive values denote long positions and negative values denote short positions. The weights need not sum to 1.0 (e.g., leveraged portfolios).",
+        "canonical_names": [
+          "portfolio weight vector",
+          "asset allocation weights",
+          "w"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the number of shares held",
+          "not dollar amounts invested",
+          "not market capitalization weights",
+          "not beta-adjusted weights"
+        ],
+        "valid_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Individual weights typically between -1 and 1 for standard portfolios"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "Extreme weights possible in unconstrained optimization or highly leveraged strategies"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Gross leverage is defined as sum(|w_i|) for all assets i. This is always non-negative.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A fully invested long-only portfolio (weights summing to 1, all non-negative) has gross leverage of exactly 1.0.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights",
+          "max_leverage"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This constraint applies to portfolio weights expressed as fractions of NAV. For futures or derivatives, notional exposure conventions may differ from this simple absolute-weight sum.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all weights are zero, gross_leverage = 0, which is always feasible for any non-negative max_leverage.",
+      "If max_leverage = 0, only the zero-weight portfolio is feasible.",
+      "Comparison uses \u003c= so gross_leverage exactly equal to max_leverage is feasible."
+    ]
+  },
+  {
+    "function_name": "long_only_constraint",
+    "function_context": "Checks whether all portfolio weights are non-negative (long-only constraint), returning feasibility status and the minimum weight in the portfolio.",
+    "params": {
+      "weights": {
+        "precise_description": "A vector of portfolio weights where each element represents the fraction of portfolio capital allocated to the corresponding asset. For the long-only constraint, every element must be \u003e= 0, meaning no short selling is permitted. This is the standard non-negativity constraint w_i \u003e= 0 for all i used in constrained mean-variance optimization.",
+        "canonical_names": [
+          "portfolio weight vector",
+          "asset allocation weights",
+          "w"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not dollar-denominated position sizes",
+          "not the number of shares",
+          "not beta-adjusted or risk-weighted positions",
+          "not market capitalization weights"
+        ],
+        "valid_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Input can contain any real values; the function checks whether all are non-negative"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "Extreme negative weights from unconstrained optimization would fail this constraint"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The long-only constraint (w_i \u003e= 0 for all i) prohibits short selling. This is a standard constraint in mutual fund and pension fund portfolio optimization per CFA curriculum and Markowitz framework extensions.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The function checks non-negativity using \u003e= 0 (not strictly \u003e 0), so zero-weight (excluded) assets are considered feasible.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all weights are exactly zero, is_feasible = True and min_weight = 0.0.",
+      "A single negative weight (even very small, e.g., -1e-15 from floating point) will cause is_feasible = False.",
+      "For a single-asset portfolio with weight 1.0, is_feasible = True and min_weight = 1.0."
+    ]
+  },
+  {
+    "function_name": "market_neutral_constraint",
+    "function_context": "Checks whether a portfolio is market-neutral by verifying that the sum of beta-weighted positions (portfolio beta) is approximately zero within a tolerance of 1e-8.",
+    "params": {
+      "betas": {
+        "precise_description": "A vector of asset-level CAPM betas, where each element beta_i measures the sensitivity of asset i's return to the market portfolio return. These are typically estimated via regression of asset excess returns on market excess returns, as defined in the Capital Asset Pricing Model (Sharpe, 1964). Each beta_i corresponds to the same asset as weights[i].",
+        "canonical_names": [
+          "asset beta",
+          "CAPM beta",
+          "market beta",
+          "systematic risk coefficient"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not portfolio beta (which is the weighted sum this function computes)",
+          "not factor loadings on non-market factors",
+          "not correlation coefficients",
+          "not alpha estimates"
+        ],
+        "valid_range": {
+          "min": -2,
+          "max": 4,
+          "note": "Most equity betas range from 0.5 to 2.0; negative betas are rare but possible (e.g., gold)"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 10,
+          "note": "Leveraged instruments or highly cyclical assets may have extreme betas"
+        },
+        "invalid_conditions": [
+          "Length mismatch with weights array",
+          "Non-numeric values"
+        ]
+      },
+      "weights": {
+        "precise_description": "A vector of portfolio weights where each element represents the fraction of portfolio capital allocated to the corresponding asset. Positive values are long positions and negative values are short positions. For a market-neutral portfolio, the beta-weighted sum of these weights should equal zero.",
+        "canonical_names": [
+          "portfolio weight vector",
+          "asset allocation weights",
+          "w"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not dollar-denominated notional amounts",
+          "not the number of shares",
+          "not market capitalization weights",
+          "not risk parity weights"
+        ],
+        "valid_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Long-short portfolios typically have weights in [-1, 1] range"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "Highly leveraged long-short strategies may have extreme weights"
+        },
+        "invalid_conditions": [
+          "Length mismatch with betas array",
+          "Non-numeric values",
+          "Empty array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Portfolio beta is computed as sum(beta_i * w_i). Market neutrality requires this to be zero. The implementation uses a hard tolerance of |portfolio_beta| \u003c 1e-8.",
+        "binding": "hard",
+        "variables_bound": [
+          "betas",
+          "weights"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The betas and weights arrays must have the same length N, where N is the number of assets in the portfolio.",
+        "binding": "hard",
+        "variables_bound": [
+          "betas",
+          "weights"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Market neutrality here is defined as beta-neutrality (zero systematic risk exposure to the market factor), not dollar-neutrality (equal long and short dollar amounts). These are distinct concepts in hedge fund portfolio construction.",
+        "binding": "hard",
+        "variables_bound": [
+          "betas",
+          "weights"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all weights are zero, portfolio_beta = 0 and is_neutral = True regardless of betas.",
+      "If all betas are zero (e.g., cash-like instruments), portfolio_beta = 0 and is_neutral = True regardless of weights.",
+      "The tolerance of 1e-8 means portfolios with very small but nonzero beta (e.g., 1e-9) are considered neutral.",
+      "Floating-point arithmetic may cause near-zero portfolio betas to exceed the 1e-8 threshold unexpectedly."
+    ]
+  },
+  {
+    "function_name": "burke_ratio",
+    "function_context": "Computes the Burke ratio, a drawdown-based risk-adjusted performance measure defined as the annualized excess return divided by the square root of the sum of squared percentage drawdowns from the cumulative return series.",
+    "params": {
+      "returns": {
+        "precise_description": "A Pandas Series of periodic (e.g., daily, weekly, monthly) simple returns for the portfolio or asset. Each element r_t represents the simple return for period t such that the cumulative wealth index is computed as prod(1 + r_t). Drawdowns are computed from the running maximum of this cumulative wealth series. The series should be in chronological order.",
+        "canonical_names": [
+          "periodic returns",
+          "simple returns",
+          "arithmetic returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not log returns (continuously compounded returns)",
+          "not cumulative returns",
+          "not excess returns (risk-free rate is subtracted separately)",
+          "not annualized returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Simple returns bounded below by -1 (total loss); upper bound depends on asset class and frequency"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 50,
+          "note": "Extreme positive returns possible for highly volatile assets at high frequency"
+        },
+        "invalid_conditions": [
+          "Returns \u003c= -1 would make cumulative product zero or negative",
+          "Empty series",
+          "Non-numeric values",
+          "NaN values"
+        ]
+      },
+      "risk_free_rate": {
+        "precise_description": "The risk-free rate expressed as a total return over the entire sample period of the returns series, not a per-period rate. The implementation computes excess return as (mean_return * T) - risk_free_rate, where T is the number of periods, so risk_free_rate should match the total cumulative risk-free return over the full horizon. Default is 0.",
+        "canonical_names": [
+          "risk-free rate",
+          "risk-free return",
+          "Rf"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a per-period risk-free rate (it is the total period risk-free return)",
+          "not an annualized risk-free rate",
+          "not a continuously compounded rate",
+          "not a spread or premium"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Total risk-free return over the sample period; for a 1-year daily series at 5% annual, this would be approximately 0.05"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 5,
+          "note": "Long sample periods or high-rate environments could produce larger total risk-free returns"
+        },
+        "invalid_conditions": [
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Drawdowns are computed as percentage drawdowns: (cumulative - running_max) / running_max, which are always \u003c= 0. The sum of squared drawdowns is always \u003e= 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Excess return is computed as returns.mean() * len(returns) - risk_free_rate, which is effectively the total arithmetic return minus the risk-free rate. This is not a geometric (CAGR) excess return.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "risk_free_rate"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "If there are no drawdowns (monotonically increasing cumulative returns), all drawdown values are zero and the function returns np.inf.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is the 'modified' Burke ratio that uses all drawdowns in the series, not just the N largest drawdowns as in some formulations. The original Burke (1994) ratio may use only the top N drawdowns.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If cumulative returns are monotonically increasing, all drawdowns are zero, drawdown_sq_sum = 0, and the function returns np.inf.",
+      "If excess_return is negative and drawdowns exist, the Burke ratio will be negative, indicating underperformance.",
+      "A single-period return series will have zero drawdown (first period starts at running max), returning np.inf.",
+      "If all returns are zero, cumulative is constant at 1.0, drawdowns are all zero, and the function returns np.inf."
+    ]
+  },
+  {
+    "function_name": "calmar_ratio",
+    "function_context": "Computes the Calmar ratio, defined as the annualized compound annual growth rate (CAGR) divided by the absolute value of the maximum drawdown, using the empyrical library's implementation.",
+    "params": {
+      "period": {
+        "precise_description": "A string specifying the frequency of the input return series, used to determine the annualization factor for computing CAGR. Accepted values are 'daily' (assumes ~252 trading days), 'monthly' (assumes 12 months), or 'yearly' (no annualization needed). This follows the empyrical library's convention for annualization.",
+        "canonical_names": [
+          "return frequency",
+          "periodicity",
+          "return period"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "other",
+        "is_not": [
+          "not the lookback period for drawdown calculation",
+          "not the holding period of the investment",
+          "not a numeric annualization factor"
+        ],
+        "valid_range": {
+          "note": "Must be one of 'daily', 'monthly', or 'yearly'"
+        },
+        "edge_range": {
+          "note": "empyrical may also accept 'weekly' depending on version"
+        },
+        "invalid_conditions": [
+          "Values other than recognized frequency strings",
+          "Numeric inputs"
+        ]
+      },
+      "returns": {
+        "precise_description": "A Pandas Series of periodic simple returns at the frequency specified by the 'period' parameter. Each element r_t is the simple return for one period. The empyrical library computes CAGR from the cumulative product and maximum drawdown from the peak-to-trough decline in the cumulative wealth index.",
+        "canonical_names": [
+          "periodic returns",
+          "simple returns",
+          "arithmetic returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not log returns",
+          "not annualized returns",
+          "not excess returns (no risk-free subtraction)",
+          "not cumulative returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Simple returns bounded below by -1; typical daily returns are much smaller in magnitude"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 50,
+          "note": "Extreme returns possible for volatile assets"
+        },
+        "invalid_conditions": [
+          "Returns \u003c= -1 would produce zero or negative cumulative wealth",
+          "Empty series",
+          "NaN values",
+          "Mismatch between actual data frequency and specified period"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Calmar ratio is CAGR / |Max Drawdown|. If maximum drawdown is zero (no peak-to-trough decline), the ratio is undefined or infinite.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The original Calmar ratio (Young, 1991) uses a 36-month lookback period. The empyrical implementation uses the full return series provided, which may differ from the original 3-year convention.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Annualization of CAGR depends on the period parameter: daily uses approximately 252 trading days per year, monthly uses 12 periods per year.",
+        "binding": "hard",
+        "variables_bound": [
+          "period",
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If maximum drawdown is zero (monotonically increasing returns), the Calmar ratio is infinite or NaN depending on empyrical's handling.",
+      "If CAGR is negative, the Calmar ratio will be negative.",
+      "Very short return series (e.g., 1-2 periods) may produce unreliable annualized CAGR estimates.",
+      "If all returns are zero, CAGR = 0 and max drawdown = 0, resulting in undefined ratio."
+    ]
+  },
+  {
+    "function_name": "black_litterman_implied_equilibrium_returns",
+    "function_context": "Computes the Black-Litterman implied equilibrium excess returns (Pi) as the product of the risk aversion coefficient, the asset return covariance matrix, and the market capitalization weight vector: Pi = delta * Sigma * w_mkt.",
+    "params": {
+      "cov_matrix": {
+        "precise_description": "The N x N covariance matrix of asset returns (Sigma), where N is the number of assets. This is typically estimated from historical returns or a factor model. In the Black-Litterman framework (Black \u0026 Litterman, 1992), this matrix represents the variance-covariance structure of asset returns used to reverse-optimize equilibrium expected returns from observed market weights.",
+        "canonical_names": [
+          "covariance matrix",
+          "Sigma",
+          "variance-covariance matrix",
+          "asset return covariance matrix"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the correlation matrix (which is standardized to unit diagonals)",
+          "not the posterior covariance matrix of the Black-Litterman model",
+          "not tau*Sigma (the uncertainty-scaled covariance)",
+          "not the view uncertainty matrix Omega"
+        ],
+        "valid_range": {
+          "note": "Must be symmetric positive semi-definite; diagonal elements (variances) must be non-negative"
+        },
+        "edge_range": {
+          "note": "Near-singular matrices may cause numerical instability in downstream computations"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Asymmetric matrix",
+          "Not positive semi-definite",
+          "Dimension mismatch with market_weights"
+        ]
+      },
+      "market_weights": {
+        "precise_description": "An N-dimensional vector of market capitalization weights (w_mkt), where each element represents the proportion of total market capitalization attributable to asset i. These weights are derived from observed market capitalizations and typically sum to 1.0. In the Black-Litterman framework, these are the equilibrium portfolio weights that, combined with the covariance matrix and risk aversion, imply the equilibrium expected excess returns.",
+        "canonical_names": [
+          "market capitalization weights",
+          "market portfolio weights",
+          "w_mkt",
+          "equilibrium weights"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not equal-weighted portfolio weights",
+          "not optimized portfolio weights from mean-variance optimization",
+          "not the investor's current portfolio weights",
+          "not the posterior optimal weights from Black-Litterman"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Market cap weights are non-negative and typically sum to 1.0"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Very small weights possible for micro-cap assets in a broad universe"
+        },
+        "invalid_conditions": [
+          "Negative weights",
+          "Length mismatch with cov_matrix dimensions",
+          "All zeros"
+        ]
+      },
+      "risk_aversion": {
+        "precise_description": "The risk aversion coefficient (delta) of the representative investor in the Black-Litterman framework. It scales the relationship between the covariance structure and equilibrium expected returns via Pi = delta * Sigma * w_mkt. Commonly estimated as delta = (E[R_m] - R_f) / sigma_m^2, where E[R_m] - R_f is the market excess return and sigma_m^2 is the market variance. Typical values range from 1 to 5.",
+        "canonical_names": [
+          "risk aversion coefficient",
+          "delta",
+          "Arrow-Pratt risk aversion",
+          "implied risk aversion"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the scalar uncertainty parameter tau",
+          "not the Sharpe ratio of the market",
+          "not a volatility measure",
+          "not the risk premium itself"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 10,
+          "note": "Typical values 1-5; He \u0026 Litterman (1999) use delta ≈ 2.5"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Extreme risk aversion values are theoretically possible but unusual"
+        },
+        "invalid_conditions": [
+          "Zero (would imply zero equilibrium returns)",
+          "Negative values (would imply risk-seeking behavior, inconsistent with equilibrium framework)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The implied equilibrium returns Pi = delta * Sigma * w_mkt are derived by reverse-optimizing the mean-variance first-order condition: w_mkt = (delta * Sigma)^{-1} * Pi, solving for Pi.",
+        "binding": "hard",
+        "variables_bound": [
+          "risk_aversion",
+          "cov_matrix",
+          "market_weights"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The resulting Pi vector represents excess returns above the risk-free rate, not total expected returns. To obtain total expected returns, the risk-free rate must be added separately.",
+        "binding": "hard",
+        "variables_bound": [
+          "risk_aversion",
+          "cov_matrix",
+          "market_weights"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The covariance matrix must be N x N and market_weights must be length N, where N is the number of assets.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix",
+          "market_weights"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This assumes a CAPM-like equilibrium where the market portfolio is mean-variance efficient and all investors share the same covariance beliefs (homogeneous expectations).",
+        "binding": "soft",
+        "variables_bound": [
+          "cov_matrix",
+          "market_weights",
+          "risk_aversion"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If risk_aversion = 0, all implied equilibrium returns are zero.",
+      "If market_weights are all zero, all implied returns are zero.",
+      "If the covariance matrix is diagonal, each asset's implied return depends only on its own variance and weight, scaled by delta.",
+      "A singular covariance matrix does not cause an error here (only matrix multiplication is performed), but would cause issues in downstream Black-Litterman posterior computations requiring inversion."
+    ]
+  },
+  {
+    "function_name": "black_litterman_posterior_mean",
+    "function_context": "Computes the Black-Litterman posterior expected returns by combining the prior equilibrium returns with investor views through Bayesian updating: mu_BL = [(tau*Sigma)^{-1} + P'*Omega^{-1}*P]^{-1} * [(tau*Sigma)^{-1}*pi + P'*Omega^{-1}*Q].",
+    "params": {
+      "P": {
+        "precise_description": "The K x N pick matrix that maps K investor views to N assets. Each row corresponds to one view and specifies which assets are involved. For an absolute view on asset j, row k has a 1 in column j and zeros elsewhere. For a relative view (e.g., asset j outperforms asset k by some amount), row k has +1 in column j and -1 in column k. As defined in Black \u0026 Litterman (1992) and He \u0026 Litterman (1999).",
+        "canonical_names": [
+          "pick matrix",
+          "view selection matrix",
+          "P matrix",
+          "linking matrix"
+        ],
+        "source_type": "assumed",
+        "economic_type": "array",
+        "is_not": [
+          "not the covariance matrix",
+          "not the identity matrix (unless all views are absolute on individual assets)",
+          "not the view uncertainty matrix Omega",
+          "not a probability matrix"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Elements are typically -1, 0, or +1 for standard absolute and relative views"
+        },
+        "edge_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Non-standard pick matrices with fractional weights are possible for portfolio-level views"
+        },
+        "invalid_conditions": [
+          "Number of columns must equal N (number of assets matching cov_matrix dimension)",
+          "Number of rows must equal K (matching Q and omega dimensions)",
+          "All-zero rows (undefined view)"
+        ]
+      },
+      "Q": {
+        "precise_description": "A K-dimensional vector of expected returns (or return differentials) corresponding to each of the K investor views. For an absolute view, Q_k is the expected return of the asset. For a relative view, Q_k is the expected outperformance of one asset (or portfolio) over another. These are excess return views consistent with the units of pi.",
+        "canonical_names": [
+          "view vector",
+          "view return vector",
+          "Q vector",
+          "expected view returns"
+        ],
+        "source_type": "assumed",
+        "economic_type": "array",
+        "is_not": [
+          "not the prior equilibrium returns pi",
+          "not the posterior returns mu_BL",
+          "not confidence levels in the views",
+          "not the pick matrix P"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical annual excess return views range from -20% to +30%"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Extreme views for distressed or high-growth assets"
+        },
+        "invalid_conditions": [
+          "Length mismatch with number of rows in P",
+          "Length mismatch with omega dimensions"
+        ]
+      },
+      "cov_matrix": {
+        "precise_description": "The N x N covariance matrix of asset returns (Sigma). In the Black-Litterman posterior formula, it is scaled by tau to form the prior uncertainty: tau*Sigma represents the uncertainty in the equilibrium mean returns. This is the same covariance matrix used to compute the prior equilibrium returns Pi = delta * Sigma * w_mkt.",
+        "canonical_names": [
+          "covariance matrix",
+          "Sigma",
+          "variance-covariance matrix",
+          "asset return covariance matrix"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not tau*Sigma (the scaled prior covariance, which is computed internally)",
+          "not the posterior covariance matrix",
+          "not the view uncertainty matrix Omega",
+          "not the correlation matrix"
+        ],
+        "valid_range": {
+          "note": "Must be symmetric positive definite (invertibility required for tau*Sigma inversion)"
+        },
+        "edge_range": {
+          "note": "Near-singular matrices will cause numerical instability in the matrix inversion"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Singular matrix (inversion of tau*Sigma will fail)",
+          "Dimension mismatch with pi or P columns"
+        ]
+      },
+      "omega": {
+        "precise_description": "The K x K view uncertainty matrix (Omega), typically diagonal, where each diagonal element Omega_kk represents the variance (uncertainty) of view k. Larger values indicate less confidence in the corresponding view. A common calibration is Omega = diag(P * tau * Sigma * P'), known as the proportional-to-prior method (Idzorek, 2005). The matrix must be invertible.",
+        "canonical_names": [
+          "view uncertainty matrix",
+          "Omega",
+          "view covariance matrix",
+          "view error covariance"
+        ],
+        "source_type": "assumed",
+        "economic_type": "array",
+        "is_not": [
+          "not the asset return covariance matrix Sigma",
+          "not tau*Sigma",
+          "not the posterior covariance matrix",
+          "not a scalar confidence parameter"
+        ],
+        "valid_range": {
+          "note": "Must be symmetric positive definite; diagonal elements must be strictly positive"
+        },
+        "edge_range": {
+          "note": "Very small diagonal values imply near-certainty in views, pulling posterior strongly toward Q; very large values make views nearly irrelevant"
+        },
+        "invalid_conditions": [
+          "Singular matrix",
+          "Non-square matrix",
+          "Dimension mismatch with K (number of views)",
+          "Zero or negative diagonal elements"
+        ]
+      },
+      "pi": {
+        "precise_description": "The N-dimensional vector of prior equilibrium excess returns (Pi), typically computed as Pi = delta * Sigma * w_mkt from the black_litterman_implied_equilibrium_returns function. These represent the market-implied expected excess returns before incorporating investor views. In the posterior formula, they serve as the prior mean.",
+        "canonical_names": [
+          "implied equilibrium returns",
+          "prior returns",
+          "Pi",
+          "equilibrium excess returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the posterior returns mu_BL (which this function computes)",
+          "not the view returns Q",
+          "not total expected returns (these are excess returns above risk-free)",
+          "not historical average returns"
+        ],
+        "valid_range": {
+          "min": -0.3,
+          "max": 0.5,
+          "note": "Typical annual implied excess returns for major asset classes"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Extreme values for emerging markets or distressed assets"
+        },
+        "invalid_conditions": [
+          "Length mismatch with cov_matrix dimensions",
+          "Non-numeric values"
+        ]
+      },
+      "tau": {
+        "precise_description": "A scalar uncertainty parameter that scales the covariance matrix to represent uncertainty in the equilibrium mean returns. In the Black-Litterman framework, tau*Sigma is the covariance of the prior distribution of expected returns around the equilibrium Pi. Smaller tau implies greater confidence in the equilibrium returns. Common values are in the range 0.01 to 0.05, with some practitioners using 1/T where T is the number of observations used to estimate Sigma.",
+        "canonical_names": [
+          "tau",
+          "scalar uncertainty parameter",
+          "prior scaling factor"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the risk aversion coefficient delta",
+          "not a time parameter",
+          "not a confidence level in views (that is captured by Omega)",
+          "not a volatility measure"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Typical values 0.01-0.05; He \u0026 Litterman (1999) suggest values close to 0"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 5,
+          "note": "Very small tau makes prior very tight; very large tau makes prior very diffuse, giving more weight to views"
+        },
+        "invalid_conditions": [
+          "Zero (would make tau*Sigma singular with zero matrix)",
+          "Negative values (covariance matrix must remain positive definite)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The posterior mean is the Bayesian update: mu_BL = [(tau*Sigma)^{-1} + P'*Omega^{-1}*P]^{-1} * [(tau*Sigma)^{-1}*pi + P'*Omega^{-1}*Q]. This requires tau*Sigma and Omega to be invertible, and the posterior precision matrix [(tau*Sigma)^{-1} + P'*Omega^{-1}*P] to be invertible.",
+        "binding": "hard",
+        "variables_bound": [
+          "tau",
+          "cov_matrix",
+          "P",
+          "omega",
+          "pi",
+          "Q"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Dimensional consistency: cov_matrix is N x N, pi is N x 1, P is K x N, Q is K x 1, omega is K x K, where N = number of assets and K = number of views.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix",
+          "pi",
+          "P",
+          "Q",
+          "omega"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "As tau approaches zero, the posterior converges to the prior equilibrium returns pi (infinite confidence in equilibrium). As Omega diagonal elements approach zero, the posterior converges to the view-implied returns.",
+        "binding": "soft",
+        "variables_bound": [
+          "tau",
+          "omega"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The covariance matrix Sigma must be positive definite (not just positive semi-definite) because the implementation requires inversion of tau*Sigma.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix",
+          "tau"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The Black-Litterman model assumes normally distributed returns and views, and that the prior and likelihood are conjugate (both Gaussian), yielding a Gaussian posterior.",
+        "binding": "soft",
+        "variables_bound": [
+          "pi",
+          "Q",
+          "cov_matrix",
+          "omega"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If tau is very small (near zero), (tau*Sigma)^{-1} dominates and posterior approaches pi (prior equilibrium).",
+      "If Omega diagonal elements are very small (near zero), P'*Omega^{-1}*P dominates and posterior is pulled strongly toward view-implied returns.",
+      "If K = 0 (no views), P is empty and the formula reduces to mu_BL = pi (prior equilibrium returns). However, the implementation would fail on empty matrix operations.",
+      "If Sigma is near-singular, np.linalg.inv(tau * Sigma) will produce numerically unstable results or raise LinAlgError.",
+      "If tau = 1, the prior uncertainty equals the return covariance itself, which is a common simplifying assumption but implies high uncertainty in equilibrium returns."
+    ]
+  }
+]

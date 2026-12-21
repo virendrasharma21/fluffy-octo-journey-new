@@ -1,0 +1,858 @@
+[
+  {
+    "function_name": "water_hammer_pressure",
+    "function_context": "Computes the Joukowsky water-hammer gauge pressure surge magnitude Delta_p = rho*c*Delta_v for a sudden (rapid) change in mean flow velocity of a confined slightly-compressible liquid.",
+    "params": {
+      "c_wave": {
+        "precise_description": "Acoustic surge (pressure-wave) propagation speed in the fluid-filled elastic pipe, in m/s, set by the Korteweg-Lamb formula combining fluid bulk modulus and density with pipe-wall compliance. It is at or below the free-fluid sound speed sqrt(K/rho) and scales the surge linearly.",
+        "canonical_names": [
+          "wave speed a",
+          "surge celerity c",
+          "acoustic wave speed"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the bulk-modulus free-fluid sound speed sqrt(K/rho) (this is reduced by pipe-wall elasticity)",
+          "not the mean flow velocity of the liquid",
+          "not the velocity change Delta_v",
+          "not the shock-wave speed of a supersonic gas"
+        ],
+        "valid_range": {
+          "min": 200,
+          "max": 1500,
+          "note": "typical ~1000-1400 m/s in steel water pipes; lower for compliant pipes or gas-laden liquids"
+        },
+        "edge_range": {
+          "min": 50,
+          "max": 1480,
+          "note": "very compliant (plastic) pipes or two-phase mixtures lower celerity; upper bound near free-water sound speed ~1480 m/s"
+        },
+        "invalid_conditions": [
+          "c_wave \u003c= 0",
+          "c_wave exceeding the free-fluid sound speed sqrt(K/rho)"
+        ]
+      },
+      "delta_v": {
+        "precise_description": "Magnitude of the abrupt change in mean (cross-sectional-average) flow velocity between initial and final steady states across the wavefront, in m/s. A full instantaneous stop equals the initial flow speed; deceleration gives overpressure, acceleration the equal-magnitude downsurge.",
+        "canonical_names": [
+          "velocity change Delta_v",
+          "Delta_V"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the wave celerity c_wave",
+          "not the absolute flow velocity (this is the change between two states)",
+          "not the speed of sound",
+          "not a signed quantity here (magnitude is used)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "typical pipeline flow speeds 0.5-5 m/s; Delta_v up to the full initial flow speed"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 20,
+          "note": "high-velocity penstock or pumped systems"
+        },
+        "invalid_conditions": [
+          "delta_v \u003c 0 (magnitude expected non-negative)"
+        ]
+      },
+      "rho": {
+        "precise_description": "Mass density of the confined liquid, in kg/m^3 (water near 1000). Enters the acoustic characteristic impedance Z = rho*c and scales the surge linearly.",
+        "canonical_names": [
+          "fluid density rho",
+          "liquid mass density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the pipe-wall material density",
+          "not the gas/vapor density",
+          "not a relative/specific gravity (this is absolute SI density)"
+        ],
+        "valid_range": {
+          "min": 600,
+          "max": 1400,
+          "note": "typical liquids; water ~1000, oils ~700-950, brines \u003e1100"
+        },
+        "edge_range": {
+          "min": 500,
+          "max": 2000,
+          "note": "light hydrocarbons to dense brines/slurries"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valve closure / pump-trip time must be shorter than the pipe period 2L/a (rapid/instantaneous maneuver) for the full Joukowsky surge to be realized; slower closure reduces the surge per Michaud/Allievi.",
+        "binding": "soft",
+        "variables_bound": [
+          "c_wave",
+          "delta_v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a rapid maneuver (closure time \u003c pipe period 2L/a) so the full Joukowsky surge applies? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Liquid is slightly compressible and the pipe behaves elastically; the relation is the 1D acoustic impedance result Delta_p = rho*c*Delta_v from mass and momentum conservation across the wavefront.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "c_wave",
+          "delta_v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the surge treated as a one-dimensional elastic water-column transient (not steady or fully incompressible/rigid)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All inputs are positive physical quantities.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "c_wave",
+          "delta_v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0 and c_wave \u003e 0 and delta_v \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "Delta_v = 0 yields zero surge (no maneuver)",
+      "as Delta_v approaches the initial flow speed the surge is maximal (full stop)",
+      "downsurge can drive pressure below vapor pressure triggering column separation/cavitation (not captured by this linear magnitude)",
+      "very large c_wave (rigid pipe limit) gives large surge"
+    ]
+  },
+  {
+    "function_name": "streamline_trajectory",
+    "function_context": "Numerically integrates the kinematic ODE dr/dt = v(r,t) from a seed point with adaptive Runge-Kutta to trace a streamline (steady) or pathline (unsteady) of a velocity field.",
+    "params": {
+      "n_eval": {
+        "precise_description": "Number of equally spaced output sample points along the integrated curve over the interval [t0,t1] (default 200). Controls only the density/resolution of the returned trajectory, not the internal adaptive integration accuracy.",
+        "canonical_names": [
+          "number of output samples",
+          "n_eval"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of internal integrator steps (those are adaptive)",
+          "not the spatial dimension",
+          "not an integration tolerance"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 100000,
+          "note": "integer count of output points"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 1000000,
+          "note": "very high resolution for fine plotting"
+        },
+        "invalid_conditions": [
+          "n_eval \u003c 2",
+          "non-integer or negative values"
+        ]
+      },
+      "r0": {
+        "precise_description": "Seed (launch) position (x0,y0[,z0]) in metres from which the integral curve starts; its length sets the spatial dimension (2D or 3D) and selects which member of the streamline/pathline family is traced.",
+        "canonical_names": [
+          "seed position r0",
+          "initial position"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity",
+          "not the integration time interval",
+          "not the final endpoint (this is the start)"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any point in the flow domain, in metres"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "large domains; seeding exactly at a stagnation point yields a degenerate fixed point"
+        },
+        "invalid_conditions": [
+          "seed outside the domain where velocity_field is defined",
+          "dimension mismatch with velocity_field output"
+        ]
+      },
+      "t_span": {
+        "precise_description": "Tuple (t0,t1) giving the integration interval in seconds. For unsteady flow these are physical start/end times of the parcel trajectory; for steady flow t is merely a curve parameter (curve advances at local flow speed). Reverse (t1\u003ct0) integrates upstream/back in time.",
+        "canonical_names": [
+          "integration interval (t0,t1)",
+          "time span"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not arc length (only equals arc length when speed is unity)",
+          "not a single time value (it is an interval)",
+          "not always physical time (curve parameter for steady flow)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any ordered or reversed pair of times in seconds"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "long backward trajectories"
+        },
+        "invalid_conditions": [
+          "t0 == t1 yields a degenerate single-point curve"
+        ]
+      },
+      "velocity_field": {
+        "precise_description": "Callable Eulerian velocity field mapping current position components to velocity components (x,y[,z]) -\u003e (u,v[,w]) in m/s; the right-hand side of dr/dt = v(r). Must return the same number of components as r0 has dimensions.",
+        "canonical_names": [
+          "velocity field v(r)",
+          "Eulerian velocity"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the Lagrangian trajectory itself (this is the field that generates it)",
+          "not an acceleration field",
+          "not the stream function (psi=const lines are streamlines but psi is scalar)"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "velocity components in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "physically capped by relevant flow speeds; mathematically unbounded"
+        },
+        "invalid_conditions": [
+          "returns wrong number of components for r0 dimension",
+          "returns NaN/Inf at integration points"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "For steady (time-independent) fields streamlines, pathlines and streaklines coincide and t is a curve parameter; for unsteady fields the field must close over time and the curve is a genuine pathline.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "velocity_field",
+          "t_span"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer correctly distinguish steady (streamline=pathline, t is curve parameter) from unsteady (true time, pathline) interpretation? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "velocity_field output dimension must match the length of r0.",
+        "binding": "hard",
+        "variables_bound": [
+          "r0",
+          "velocity_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the velocity field return the same number of components as the seed point dimension? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "seeding at a stagnation point (v=0) yields a stationary fixed point",
+      "near separatrices the curve is highly sensitive to seed",
+      "t0==t1 returns a single point",
+      "reverse integration traces the curve back in time",
+      "stiff or fast fields may force many tiny adaptive steps"
+    ]
+  },
+  {
+    "function_name": "pitot_tube_velocity_incompressible",
+    "function_context": "Computes the incompressible Bernoulli flow speed v = sqrt(2*(P0-P)/rho) from a Pitot-static stagnation-minus-static pressure difference.",
+    "params": {
+      "P_stagnation": {
+        "precise_description": "Stagnation (total/pitot) pressure P0 sensed at the probe nose where the flow is isentropically brought to rest, in pascals; equals static plus dynamic pressure P + (1/2)*rho*v^2. Must be \u003e= P_static for a real velocity.",
+        "canonical_names": [
+          "stagnation pressure P_0",
+          "total pressure",
+          "pitot pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the static pressure (that is sensed at side ports)",
+          "not the dynamic pressure q (this is total = static + dynamic)",
+          "not the gauge pressure rise of a transient",
+          "not the compressible/Rayleigh-pitot total pressure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "absolute pressures; typically near atmospheric ~1e5 Pa"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "high-pressure flows; high-speed where compressibility correction needed"
+        },
+        "invalid_conditions": [
+          "P_stagnation \u003c P_static (negative radicand, returns NaN)",
+          "negative absolute pressure"
+        ]
+      },
+      "P_static": {
+        "precise_description": "Free-stream static (undisturbed) pressure P sensed at side/static ports parallel to the flow, in pascals; the ambient thermodynamic pressure of the moving fluid, subtracted from P0 to isolate the dynamic pressure.",
+        "canonical_names": [
+          "static pressure P",
+          "free-stream static pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the stagnation/total pressure",
+          "not the dynamic pressure",
+          "not the manometer differential reading"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "absolute pressure; near atmospheric for air"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "high-pressure environments"
+        },
+        "invalid_conditions": [
+          "negative absolute pressure",
+          "P_static \u003e P_stagnation (ill-posed)"
+        ]
+      },
+      "rho": {
+        "precise_description": "Fluid mass density rho in kg/m^3, assumed constant (incompressible) along the streamline; appears in the denominator so denser fluids yield smaller velocity for the same pressure difference.",
+        "canonical_names": [
+          "fluid density rho",
+          "mass density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the manometer fluid density",
+          "not the stagnation-point density",
+          "not a relative/specific gravity"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1400,
+          "note": "air ~1.2, water ~1000"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 13600,
+          "note": "rarefied gases to dense liquids/metals"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Incompressible Bernoulli regime valid for low Mach number M = v/a \u003c\u003c ~0.3; above this the compressible/Rayleigh-pitot relation must replace this formula.",
+        "binding": "soft",
+        "variables_bound": [
+          "rho",
+          "P_stagnation",
+          "P_static"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume incompressible low-Mach (M\u003c~0.3) flow? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Stagnation pressure must be at least the static pressure for a real velocity; equal height ports (no hydrostatic term), steady inviscid flow along a streamline.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_stagnation",
+          "P_static"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "P_stagnation \u003e= P_static and rho \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "P0 = P gives zero velocity",
+      "P0 \u003c P gives NaN (negative radicand) signaling reversed/ill-posed ports",
+      "rho -\u003e 0 gives diverging velocity",
+      "high pressure difference at high speed underestimates true speed (compressibility neglected)"
+    ]
+  },
+  {
+    "function_name": "fanno_flow_friction",
+    "function_context": "Computes the dimensionless Fanno friction parameter 4*f*L*/D (friction length to sonic choking) by quadrature of the Fanno integrand from local Mach M to M=1 for adiabatic constant-area perfect-gas duct flow.",
+    "params": {
+      "M": {
+        "precise_description": "Local Mach number at the duct station of interest (dimensionless), ratio of local flow speed to local sound speed. M\u003c1 accelerates toward sonic, M\u003e1 decelerates toward sonic, M=1 is the choked state and gives zero. Sets the integration limit.",
+        "canonical_names": [
+          "Mach number M",
+          "local Mach number"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the flow velocity in m/s (this is normalized by sound speed)",
+          "not the area ratio of isentropic flow",
+          "not the friction factor f",
+          "not the stagnation-state Mach (this is the local static-state Mach)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10,
+          "note": "subsonic and supersonic duct flow; M=1 is sonic"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 50,
+          "note": "near-stagnant to hypersonic"
+        },
+        "invalid_conditions": [
+          "M \u003c= 0",
+          "M = 0 (integrand singular as 1/M^3)"
+        ]
+      },
+      "gamma": {
+        "precise_description": "Ratio of specific heats cp/cv of the working gas (dimensionless, default 1.4 for air). Weights the compressibility terms in the Fanno integrand and closed form.",
+        "canonical_names": [
+          "specific heat ratio gamma",
+          "adiabatic index",
+          "cp/cv"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the friction factor",
+          "not the Mach number",
+          "not the gas constant R",
+          "not the Fanning coefficient f"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1.67,
+          "note": "1.1-1.3 polyatomic/combustion products, 1.4 diatomic, 5/3 monatomic"
+        },
+        "edge_range": {
+          "min": 1.01,
+          "max": 1.8,
+          "note": "near-isothermal limit to highly idealized"
+        },
+        "invalid_conditions": [
+          "gamma \u003c= 1 (unphysical for an ideal gas)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Steady quasi-1D adiabatic compressible flow of a perfect gas with constant gamma and cp in a constant cross-sectional-area duct with wall friction (Fanno line); total temperature conserved, stagnation pressure falls.",
+        "binding": "hard",
+        "variables_bound": [
+          "M",
+          "gamma"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume adiabatic, constant-area, perfect-gas Fanno flow (not Rayleigh heat-addition or variable-area isentropic)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Friction modeled by a locally constant Fanning skin-friction coefficient; result must remain positive for both subsonic and supersonic M.",
+        "binding": "soft",
+        "variables_bound": [
+          "M",
+          "gamma"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the Fanning friction factor treated as locally constant along the duct? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mach number positive and specific heat ratio greater than 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "M",
+          "gamma"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "M \u003e 0 and gamma \u003e 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "M = 1 returns exactly 0.0 (already choked)",
+      "M -\u003e 0 the integrand diverges (1/M^3) so 4fL*/D -\u003e infinity",
+      "M -\u003e infinity supersonic limit gives finite asymptotic value",
+      "supersonic M\u003e1 handled with reversed limits giving positive result"
+    ]
+  },
+  {
+    "function_name": "stokes_rising_bubble",
+    "function_context": "Computes the Stokes creeping-flow terminal rise velocity of a small rigid-interface (contaminated) spherical bubble or droplet, v = 2*(rho_f-rho_g)*g*R^2/(9*mu).",
+    "params": {
+      "R_bubble": {
+        "precise_description": "Bubble (or sphere) radius R in metres; the rise velocity scales as R^2. Must be small enough that bubble Reynolds number Re_b \u003c\u003c 1 and Eotvos number Eo \u003c\u003c 1 for the spherical creeping-flow assumption.",
+        "canonical_names": [
+          "bubble radius R",
+          "sphere radius"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the diameter (this is radius)",
+          "not a droplet diameter for Weber number",
+          "not the pipe diameter",
+          "not the bubble surface area"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.001,
+          "note": "micron to sub-millimetre bubbles satisfying Re_b\u003c\u003c1"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.005,
+          "note": "nanobubbles to small bubbles before Re_b grows"
+        },
+        "invalid_conditions": [
+          "R_bubble \u003c= 0",
+          "R so large that Re_b \u003e\u003e 1 or Eo \u003e\u003e 1 (formula invalid)"
+        ]
+      },
+      "g_accel": {
+        "precise_description": "Gravitational acceleration g in m/s^2 (default 9.80665 standard Earth gravity); the body-force per unit mass driving buoyancy. Reduce for low/microgravity or use an effective acceleration in centrifuge problems.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "g"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a centripetal acceleration unless used as effective g",
+          "not the gravitational constant G",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "0 (microgravity) to ~9.81 Earth; higher for centrifuge effective g"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "high-g centrifugal separation"
+        },
+        "invalid_conditions": [
+          "g_accel \u003c 0"
+        ]
+      },
+      "mu_visc": {
+        "precise_description": "Dynamic (shear) viscosity of the continuous carrier fluid in Pa*s; the resisting viscous drag (6*pi*mu*R*v rigid sphere) is proportional to mu, so rise velocity is inversely proportional to it.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu=mu/rho",
+          "not the internal gas viscosity",
+          "not the surface tension"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100,
+          "note": "water ~1e-3 Pa*s; oils/melts higher"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "gases to highly viscous melts/magma"
+        },
+        "invalid_conditions": [
+          "mu_visc \u003c= 0"
+        ]
+      },
+      "rho_fluid": {
+        "precise_description": "Mass density of the surrounding continuous liquid phase rho_f in kg/m^3; sets the Archimedes upthrust and the buoyant density contrast Delta rho = rho_f - rho_g.",
+        "canonical_names": [
+          "continuous-phase density rho_f",
+          "liquid density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the dispersed gas/droplet density rho_g",
+          "not a relative density",
+          "not the bubble density"
+        ],
+        "valid_range": {
+          "min": 500,
+          "max": 1400,
+          "note": "water ~1000, oils ~700-950"
+        },
+        "edge_range": {
+          "min": 100,
+          "max": 3000,
+          "note": "light fluids to dense melts/slurries"
+        },
+        "invalid_conditions": [
+          "rho_fluid \u003c= 0"
+        ]
+      },
+      "rho_gas": {
+        "precise_description": "Mass density of the dispersed gas (or lighter fluid) inside the bubble rho_g in kg/m^3; for gas bubbles rho_g \u003c\u003c rho_f. Enters only through the difference (rho_fluid - rho_gas).",
+        "canonical_names": [
+          "dispersed-phase density rho_g",
+          "gas density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the continuous liquid density rho_f",
+          "not a vacuum (gas has finite density)",
+          "not the bubble's effective drag density"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000,
+          "note": "gases ~0.1-10; lighter liquid droplets up to near rho_f"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1300,
+          "note": "near-vacuum to dense lighter liquid"
+        },
+        "invalid_conditions": [
+          "rho_gas \u003c 0",
+          "rho_gas \u003e rho_fluid (would give negative/sinking velocity, not a rising bubble)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Creeping (Stokes) flow regime: bubble Reynolds number Re_b = 2*rho_f*v*R/mu \u003c\u003c 1 so inertia is negligible.",
+        "binding": "soft",
+        "variables_bound": [
+          "R_bubble",
+          "rho_fluid",
+          "mu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the low-Reynolds creeping-flow (Re_b \u003c\u003c 1) limit? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The 2/9 prefactor uses rigid-sphere drag 6*pi*mu*R*v, describing a surfactant-contaminated immobile interface; a clean mobile interface follows Hadamard-Rybczynski (1/3 prefactor, 50% larger).",
+        "binding": "soft",
+        "variables_bound": [
+          "mu_visc",
+          "R_bubble"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the bubble as having a rigid/contaminated (no-slip) interface rather than a clean mobile interface? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Small undeformed sphere requires Eotvos/Bond number Eo = Delta_rho*g*R^2/sigma \u003c\u003c 1; Newtonian incompressible carrier; no wall or neighbouring-bubble interactions; steady state.",
+        "binding": "soft",
+        "variables_bound": [
+          "R_bubble",
+          "rho_fluid",
+          "rho_gas",
+          "g_accel"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a small spherical undeformed isolated bubble (Eo\u003c\u003c1, no walls/neighbours)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho_fluid = rho_gas gives zero velocity (neutral buoyancy)",
+      "rho_gas \u003e rho_fluid gives negative velocity (sinking, denser sphere)",
+      "mu -\u003e 0 gives diverging velocity (Stokes drag vanishes, formula breaks)",
+      "R -\u003e 0 gives vanishing velocity",
+      "g = 0 (microgravity) gives zero rise"
+    ]
+  },
+  {
+    "function_name": "weber_number_droplet",
+    "function_context": "Computes the aerodynamic droplet Weber number We = rho*v^2*d/gamma, the inertia-to-surface-tension force ratio governing droplet deformation and secondary breakup.",
+    "params": {
+      "d_drop": {
+        "precise_description": "Droplet diameter in metres; characteristic length entering both the inertial force (~d^2) and surface-tension restoring force (~d), giving net linear scaling We ~ d. Larger drops fragment more easily.",
+        "canonical_names": [
+          "droplet diameter d",
+          "drop diameter"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the radius (this is diameter; a radius form shifts We_crit by factor 2)",
+          "not the bubble radius of the Stokes formula",
+          "not the Rayleigh-Plateau wavelength"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "micron sprays to millimetre raindrops"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.05,
+          "note": "nanodroplets to large breaking-wave drops"
+        },
+        "invalid_conditions": [
+          "d_drop \u003c= 0"
+        ]
+      },
+      "gamma_st": {
+        "precise_description": "Liquid-gas interfacial (surface) tension in N/m (equivalently J/m^2); the cohesive force per unit length resisting deformation via Laplace pressure ~gamma/d, in the denominator so higher surface tension lowers We.",
+        "canonical_names": [
+          "surface tension gamma",
+          "interfacial tension sigma"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the dynamic viscosity mu",
+          "not a pressure (this is tension per unit length, N/m)",
+          "not the specific heat ratio gamma of a gas"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.08,
+          "note": "hydrocarbons ~0.02-0.03, water ~0.072 N/m"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "surfactant-laden low tension to molten metals (high)"
+        },
+        "invalid_conditions": [
+          "gamma_st \u003c= 0"
+        ]
+      },
+      "rho": {
+        "precise_description": "Density of the surrounding continuous phase (typically the ambient gas) in kg/m^3; sets the inertial dynamic-pressure scale rho*v^2 of the disruptive aerodynamic load, so We rises linearly with rho.",
+        "canonical_names": [
+          "continuous-phase (gas) density rho",
+          "ambient gas density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the liquid droplet density (this is the surrounding gas density)",
+          "not a relative density",
+          "not the density used in the Ohnesorge number (that uses liquid density)"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 100,
+          "note": "air ~1.2; high-pressure chamber gas higher"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000,
+          "note": "rarefied to dense high-pressure combustion environments"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0"
+        ]
+      },
+      "v": {
+        "precise_description": "Relative slip velocity between droplet and surrounding gas in m/s; the dominant control because We scales as v^2. Magnitude is used (sign-independent).",
+        "canonical_names": [
+          "relative slip velocity v",
+          "drop-gas relative velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the absolute drop velocity (this is the slip relative to gas)",
+          "not the gas velocity alone",
+          "not the sound speed"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 500,
+          "note": "spray and atomization slip speeds up to high subsonic"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "supersonic shear/catastrophic breakup regimes"
+        },
+        "invalid_conditions": [
+          "v \u003c 0 (magnitude expected)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Standard low-viscosity breakup map (We thresholds ~12 bag, ~50 multimode, ~100-350 shear, \u003e350 catastrophic) assumes small Ohnesorge number Oh = mu/sqrt(rho_l*gamma*d) \u003c\u003c 0.1 so viscous damping is negligible.",
+        "binding": "soft",
+        "variables_bound": [
+          "d_drop",
+          "gamma_st",
+          "v",
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the low-Ohnesorge (Oh\u003c\u003c0.1, low-viscosity) breakup regime for the We thresholds? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "This We uses the diameter (dynamic-pressure) normalization; a radius-based form differs by a factor of two and shifts the quoted critical Weber number.",
+        "binding": "hard",
+        "variables_bound": [
+          "d_drop"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use droplet diameter (not radius) in the Weber number? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All inputs positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "v",
+          "d_drop",
+          "gamma_st"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0 and d_drop \u003e 0 and gamma_st \u003e 0 and v \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "v = 0 gives We = 0 (no aerodynamic load, drop stays spherical)",
+      "gamma -\u003e 0 gives diverging We (no cohesion, immediate breakup)",
+      "d -\u003e 0 gives We -\u003e 0 (capillarity dominates small drops)",
+      "very large rho*v^2 gives catastrophic-breakup regime We \u003e 350"
+    ]
+  }
+]

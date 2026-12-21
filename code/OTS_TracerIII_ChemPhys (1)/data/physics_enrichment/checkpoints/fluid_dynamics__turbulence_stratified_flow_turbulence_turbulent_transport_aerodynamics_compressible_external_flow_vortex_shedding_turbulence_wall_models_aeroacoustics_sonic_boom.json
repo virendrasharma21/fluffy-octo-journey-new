@@ -1,0 +1,744 @@
+[
+  {
+    "function_name": "richardson_number_gradient",
+    "function_context": "Computes the local (gradient) Richardson number Ri(z) = -(g/rho)*(drho/dz)/(du/dz)^2 at a given height z by numerically differentiating supplied vertical density and velocity profiles for a stratified parallel shear flow.",
+    "params": {
+      "g_accel": {
+        "precise_description": "Gravitational acceleration g entering the buoyancy numerator (g/rho)*(drho/dz); sets the magnitude of the stabilizing buoyancy restoring force. Typically ~9.81 m/s^2 on Earth but adjustable for other bodies or reduced-gravity analogues.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "gravity"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the reduced gravity g' = g*(drho/rho) (this is the bare g)",
+          "not the buoyancy frequency N (g only contributes to N^2)",
+          "not a force (this is acceleration, m/s^2)",
+          "not the Coriolis parameter f"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 30,
+          "note": "planetary surface gravities; Earth ~9.81 m/s^2"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 300,
+          "note": "reduced-gravity lab analogues or high-g centrifuge experiments"
+        },
+        "invalid_conditions": [
+          "negative gravity",
+          "zero gravity (no buoyancy, Ri undefined as a stratification measure)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step length in metres for the adaptive scipy.differentiate.derivative used to estimate drho/dz and du/dz. Only a starting scale; the algorithm refines it under error control, so results are essentially independent of h for smooth profiles.",
+        "canonical_names": [
+          "finite-difference step h",
+          "differentiation step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical layer thickness (purely a numerical step)",
+          "not the wall distance y",
+          "not the evaluation height z",
+          "not the mixing length"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1,
+          "note": "small fraction of profile vertical scale; default 1e-3 m"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 10,
+          "note": "very small risks roundoff; very large risks truncation but adaptive scheme compensates"
+        },
+        "invalid_conditions": [
+          "zero step",
+          "negative step"
+        ]
+      },
+      "rho_func": {
+        "precise_description": "Callable rho(z) returning the equilibrium vertical density profile in kg/m^3 as a function of height z in metres. It is differentiated to obtain drho/dz (the stratification gradient) and also evaluated at z to supply the reference density in the (g/rho) Boussinesq buoyancy prefactor.",
+        "canonical_names": [
+          "density profile rho(z)",
+          "stratification profile"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the perturbation density rho' (this is the mean equilibrium profile)",
+          "not a constant reference rho_0 alone (it is also differentiated)",
+          "not the potential density unless the caller provides it",
+          "not pressure"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 1100,
+          "note": "air ~1.2 to seawater ~1030 kg/m^3 at evaluated z"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 20000,
+          "note": "rarefied gases to dense fluids/metals in lab analogues"
+        },
+        "invalid_conditions": [
+          "nonpositive density at z",
+          "non-callable input"
+        ]
+      },
+      "u_func": {
+        "precise_description": "Callable u(z) returning the mean horizontal (along-flow) velocity profile in m/s as a function of height z in metres. Differentiated to obtain the vertical shear du/dz, whose square S^2 = (du/dz)^2 forms the destabilizing denominator (shear production).",
+        "canonical_names": [
+          "mean velocity profile U(z)",
+          "horizontal velocity profile"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the turbulent fluctuation u' (this is the mean velocity)",
+          "not the vertical velocity w (this is the horizontal along-flow component)",
+          "not the shear du/dz itself (that is its derivative)",
+          "not the friction velocity u_tau"
+        ],
+        "valid_range": {
+          "min": -100,
+          "max": 100,
+          "note": "geophysical/lab shear flow speeds; sign indicates flow direction"
+        },
+        "edge_range": {
+          "min": -340,
+          "max": 340,
+          "note": "approaching sonic speeds in atmospheric analogues"
+        },
+        "invalid_conditions": [
+          "non-callable input",
+          "profile with zero shear at z giving division by zero"
+        ]
+      },
+      "z": {
+        "precise_description": "Height (or depth) in metres at which the local Richardson number Ri(z) is evaluated, with z increasing upward. Both profile derivatives and the reference density are computed at this point; stable stratification corresponds to drho/dz \u003c 0 at z.",
+        "canonical_names": [
+          "vertical coordinate z",
+          "height"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the wall-normal distance y (this is a vertical coordinate in a stratified column)",
+          "not a layer thickness (it is a point location)",
+          "not the differentiation step h",
+          "not horizontal position x"
+        ],
+        "valid_range": {
+          "min": -10000,
+          "max": 50000,
+          "note": "ocean depths to atmospheric altitudes where profiles are defined"
+        },
+        "edge_range": {
+          "min": -11000,
+          "max": 100000,
+          "note": "deep trenches to upper atmosphere"
+        },
+        "invalid_conditions": [
+          "z outside domain where rho_func or u_func are defined or smooth"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Boussinesq approximation: density variations matter only for buoyancy while the local rho is used as the inertial reference; valid for small relative density variations.",
+        "binding": "soft",
+        "variables_bound": [
+          "rho_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the analysis assume Boussinesq (small fractional density variation) stratified shear flow? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Parallel mean shear flow with continuous (differentiable) vertical profiles; nonzero local shear du/dz required so Ri is finite.",
+        "binding": "hard",
+        "variables_bound": [
+          "u_func",
+          "z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the local vertical shear du/dz nonzero at the evaluation height? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Miles-Howard interpretation: Ri\u003e1/4 everywhere is sufficient (not necessary) for linear stability of inviscid stratified parallel flow.",
+        "binding": "soft",
+        "variables_bound": [
+          "g_accel",
+          "rho_func",
+          "u_func",
+          "z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the Ri=1/4 threshold treated as a sufficient (not necessary) linear-stability criterion? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "du/dz -\u003e 0: denominator vanishes and Ri -\u003e +/-infinity (neutral shear, formally singular).",
+      "drho/dz = 0 (neutral stratification): N^2 = 0 so Ri = 0.",
+      "drho/dz \u003e 0 (top-heavy, unstable): Ri \u003c 0 indicating convective/static instability.",
+      "rho(z) -\u003e 0: prefactor g/rho diverges (unphysical near-zero density).",
+      "Non-smooth profiles: adaptive derivative may be inaccurate near kinks or discontinuities."
+    ]
+  },
+  {
+    "function_name": "turbulent_prandtl_number",
+    "function_context": "Computes the turbulent (eddy) Prandtl number Pr_t = nu_t/alpha_t as the ratio of eddy momentum diffusivity to eddy thermal diffusivity in a Boussinesq gradient-diffusion turbulence closure.",
+    "params": {
+      "eddy_thermal_diffusivity": {
+        "precise_description": "Turbulent (eddy) thermal diffusivity alpha_t in m^2/s, the kinematic eddy diffusivity for heat relating the turbulent heat flux to the mean temperature gradient (-\u003cv'T'\u003e = alpha_t*dT/dy). It is positive and flow-dependent and forms the denominator of Pr_t.",
+        "canonical_names": [
+          "eddy thermal diffusivity alpha_t",
+          "turbulent thermal diffusivity"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the molecular thermal diffusivity alpha = k/(rho*cp) (this is the turbulent/eddy value)",
+          "not the eddy viscosity nu_t (this is the thermal one)",
+          "not the thermal conductivity k (different units)",
+          "not a mass/scalar eddy diffusivity"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 100,
+          "note": "eddy diffusivities span molecular-scale to large geophysical values"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 100000,
+          "note": "near-wall conductive sublayer to ocean/atmosphere mesoscale mixing"
+        },
+        "invalid_conditions": [
+          "zero (division by zero)",
+          "negative eddy diffusivity (counter-gradient heat transport breaks gradient hypothesis)"
+        ]
+      },
+      "eddy_viscosity": {
+        "precise_description": "Turbulent (eddy) momentum diffusivity nu_t in m^2/s, the kinematic eddy viscosity from a Boussinesq closure relating Reynolds shear stress to mean velocity gradient (-\u003cu'v'\u003e = nu_t*dU/dy). Positive, a property of the turbulence field (not the fluid), and the numerator of Pr_t.",
+        "canonical_names": [
+          "eddy viscosity nu_t",
+          "turbulent kinematic viscosity"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the molecular kinematic viscosity nu (this is the eddy/turbulent value)",
+          "not the dynamic eddy viscosity mu_t = rho*nu_t (different units)",
+          "not the eddy thermal diffusivity alpha_t (this is the momentum one)",
+          "not the mixing length squared times shear"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 100,
+          "note": "near-wall to large free-shear eddy viscosities"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 100000,
+          "note": "viscous sublayer to planetary-scale turbulent mixing"
+        },
+        "invalid_conditions": [
+          "negative eddy viscosity (unphysical in standard Boussinesq closure)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Boussinesq gradient-diffusion (eddy-diffusivity) hypothesis: both momentum and heat fluxes are assumed aligned with and proportional to their mean gradients.",
+        "binding": "soft",
+        "variables_bound": [
+          "eddy_viscosity",
+          "eddy_thermal_diffusivity"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the usage assume gradient-diffusion (Boussinesq) transport for both momentum and heat? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both eddy diffusivities must be positive for a physically meaningful positive Pr_t.",
+        "binding": "hard",
+        "variables_bound": [
+          "eddy_viscosity",
+          "eddy_thermal_diffusivity"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "eddy_viscosity \u003e 0 and eddy_thermal_diffusivity \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "eddy_thermal_diffusivity -\u003e 0: Pr_t -\u003e infinity (conductive sublayer / very poor turbulent heat transport).",
+      "eddy_viscosity = eddy_thermal_diffusivity: Pr_t = 1, the exact Reynolds analogy.",
+      "Both very large: ratio remains finite and order unity in canonical flows.",
+      "Negative input: returns negative Pr_t, unphysical signal of counter-gradient transport."
+    ]
+  },
+  {
+    "function_name": "compressible_drag_coefficient",
+    "function_context": "Maps an incompressible drag coefficient to a Mach-dependent compressible drag coefficient using a three-branch model: Prandtl-Glauert subsonic correction (Ma\u003c0.7), transonic drag-rise multiplier (0.7\u003c=Ma\u003c1.2), and a constant 1.6x supersonic wave-drag factor (Ma\u003e=1.2).",
+    "params": {
+      "C_D_incomp": {
+        "precise_description": "Incompressible (low-Mach) drag coefficient of the same body, the dimensionless drag in the Ma-\u003e0 limit where compressibility is negligible. It is the baseline magnitude (bundling form/pressure plus skin-friction drag) that each Mach regime multiplies; dimensionless and nonnegative.",
+        "canonical_names": [
+          "incompressible drag coefficient C_D,incomp",
+          "baseline drag coefficient"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the compressible output C_D(Ma) (this is the Ma-\u003e0 input)",
+          "not the lift coefficient C_L",
+          "not the wave-drag coefficient alone (it includes friction and form drag)",
+          "not a drag force (it is a coefficient)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "typical streamlined-to-bluff body drag coefficients"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 4,
+          "note": "high-drag bluff bodies or parachutes"
+        },
+        "invalid_conditions": [
+          "negative drag coefficient"
+        ]
+      },
+      "Ma": {
+        "precise_description": "Free-stream Mach number Ma = V/a, body speed divided by local speed of sound; dimensionless and nonnegative. It selects the regime branch: subsonic Prandtl-Glauert (Ma\u003c0.7), transonic drag rise (0.7\u003c=Ma\u003c1.2), and constant supersonic wave drag (Ma\u003e=1.2).",
+        "canonical_names": [
+          "Mach number Ma",
+          "free-stream Mach number M_inf"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the local surface Mach number (this is the free-stream value)",
+          "not the Reynolds number",
+          "not the drag-divergence Mach number M_dd (a derived threshold)",
+          "not a velocity in m/s"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "incompressible through supersonic flight regimes"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "hypersonic, where this simple model loses fidelity"
+        },
+        "invalid_conditions": [
+          "negative Mach number",
+          "Ma exactly 1 lies in the transonic branch (model regularizes; bare Prandtl-Glauert would diverge)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Subsonic branch uses linearized small-perturbation potential flow (Prandtl-Glauert), valid only for thin bodies/small disturbances away from Ma=1.",
+        "binding": "soft",
+        "variables_bound": [
+          "Ma",
+          "C_D_incomp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "For Ma\u003c0.7, was the result interpreted as a linearized Prandtl-Glauert compressibility correction? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Supersonic branch holds wave drag at a constant 60% enhancement, ignoring true dependence on body slenderness and slow high-Mach decay.",
+        "binding": "soft",
+        "variables_bound": [
+          "Ma"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Ma \u003c 1.2 or C_D_incomp \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "Ma -\u003e 0: subsonic branch returns ~C_D_incomp (correction factor -\u003e 1).",
+      "Ma -\u003e 0.7 from below: Prandtl-Glauert factor 1/sqrt(1-0.49) ~ 1.40; branch switches before divergence.",
+      "Ma = 0.7: transonic branch gives exactly C_D_incomp (multiplier 1).",
+      "Ma just below 1.2: transonic multiplier 1+10*(0.5)^2 = 3.5, a steep rise.",
+      "Ma \u003e= 1.2: constant 1.6*C_D_incomp regardless of how supersonic.",
+      "C_D_incomp = 0: output is zero in all branches."
+    ]
+  },
+  {
+    "function_name": "von_karman_vortex_street_strouhal",
+    "function_context": "Computes the vortex-shedding Strouhal number St = 0.198*(1 - 19.7/Re) for a smooth circular cylinder in cross-flow using the Roshko (1954) empirical correlation valid roughly 250\u003cRe\u003c2e5.",
+    "params": {
+      "Re": {
+        "precise_description": "Reynolds number Re = U*D/nu of the cross-flow over the cylinder (U free-stream speed, D cylinder diameter, nu kinematic viscosity); dimensionless and the sole controlling parameter. Should lie in the subcritical band ~250\u003cRe\u003c2e5 (above shedding onset Re~47) for the fit to apply.",
+        "canonical_names": [
+          "Reynolds number Re",
+          "cylinder Reynolds number U*D/nu"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Strouhal number (it is the input controlling parameter)",
+          "not a pipe/channel Reynolds number (this is diameter-based cylinder Re)",
+          "not the Mach number",
+          "not the reduced velocity for VIV lock-in"
+        ],
+        "valid_range": {
+          "min": 250,
+          "max": 200000,
+          "note": "subcritical laminar-to-transitional shedding regime where Roshko fit holds"
+        },
+        "edge_range": {
+          "min": 47,
+          "max": 350000,
+          "note": "from shedding onset to the drag crisis where the fit degrades"
+        },
+        "invalid_conditions": [
+          "Re \u003c= 0",
+          "Re \u003c 47 (no vortex shedding)",
+          "Re \u003c 19.7 gives negative St (unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Roshko correlation valid only for a smooth isolated circular cylinder in the subcritical regime ~250\u003cRe\u003c2e5; breaks down below shedding onset and through the drag crisis.",
+        "binding": "soft",
+        "variables_bound": [
+          "Re"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Re \u003e 47",
+        "judge_rubric": "Is Re within the subcritical vortex-shedding band where the Roshko fit applies? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Periodic vortex shedding exists only above the Hopf-bifurcation onset Re~47.",
+        "binding": "hard",
+        "variables_bound": [
+          "Re"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Re \u003e 47"
+      }
+    ],
+    "edge_case_behavior": [
+      "Re -\u003e infinity: bracket -\u003e 1 so St -\u003e 0.198 (asymptotic plateau).",
+      "Re = 19.7: St = 0 (formula artifact, below real shedding onset).",
+      "Re \u003c 19.7: St \u003c 0, unphysical.",
+      "Re -\u003e 0: St -\u003e -infinity, far outside validity (no shedding)."
+    ]
+  },
+  {
+    "function_name": "mixing_length_prandtl",
+    "function_context": "Computes the Prandtl mixing length l_m = kappa*y in the near-wall logarithmic region of a wall-bounded turbulent flow, the eddy size that grows linearly with wall-normal distance.",
+    "params": {
+      "kappa_vk": {
+        "precise_description": "Von Karman constant kappa, the dimensionless universal log-law slope constant (empirically ~0.40-0.41 for smooth walls). It sets the proportionality between mixing length and wall distance and fixes the inverse slope of u+ versus ln(y+).",
+        "canonical_names": [
+          "von Karman constant kappa",
+          "log-law constant"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the log-law additive constant B (~5.0)",
+          "not the Smagorinsky constant C_s",
+          "not the molecular or turbulent Prandtl number",
+          "not the van Driest damping constant A+ (~26)"
+        ],
+        "valid_range": {
+          "min": 0.38,
+          "max": 0.43,
+          "note": "empirical smooth-wall range, canonically ~0.41"
+        },
+        "edge_range": {
+          "min": 0.35,
+          "max": 0.45,
+          "note": "measurement scatter and rough-wall / pressure-gradient variations"
+        },
+        "invalid_conditions": [
+          "nonpositive kappa",
+          "kappa \u003e= 1 (unphysical for log-law)"
+        ]
+      },
+      "y_wall": {
+        "precise_description": "Wall-normal distance y measured perpendicularly from the solid boundary to the point of interest, in metres. It is the geometric length scale that caps eddy size near the wall, so l_m grows linearly with it through the inertial sublayer.",
+        "canonical_names": [
+          "wall-normal distance y",
+          "distance from wall"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the dimensionless y+ = y*u_tau/nu (this is the dimensional distance in metres)",
+          "not the boundary-layer thickness delta",
+          "not the vertical stratification coordinate z",
+          "not the mixing length itself"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1,
+          "note": "physically meaningful in the log layer, roughly 30\u003cy+\u003c0.1-0.3*delta"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 100,
+          "note": "viscous sublayer (needs damping) to large geophysical boundary layers"
+        },
+        "invalid_conditions": [
+          "y \u003c= 0 (point inside or at the wall)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear l_m=kappa*y is valid only in the inertial/logarithmic sublayer (roughly 30\u003cy+\u003c0.1-0.3*delta) of a high-Re equilibrium wall-bounded flow; breaks down in the viscous sublayer (needs van Driest damping) and outer/wake region (l_m saturates).",
+        "binding": "soft",
+        "variables_bound": [
+          "y_wall",
+          "kappa_vk"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the evaluation point within the logarithmic overlap layer (not the viscous sublayer or wake)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Wall distance must be strictly positive for a meaningful mixing length.",
+        "binding": "hard",
+        "variables_bound": [
+          "y_wall"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "y_wall \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes statistically stationary, fully developed, high-Reynolds-number turbulence in local equilibrium (production ~ dissipation, constant total shear stress).",
+        "binding": "soft",
+        "variables_bound": [
+          "kappa_vk",
+          "y_wall"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the application assume an equilibrium high-Re turbulent boundary layer? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "y_wall -\u003e 0: l_m -\u003e 0 (mixing length vanishes at the wall; in reality van Driest damping needed near y+\u003c5).",
+      "y_wall large (outer layer): linear law overpredicts l_m, which physically saturates at ~0.09*delta.",
+      "kappa_vk = 0: l_m = 0 (degenerate, no turbulent transport)."
+    ]
+  },
+  {
+    "function_name": "sonic_boom_overpressure",
+    "function_context": "Computes the Carlson-Whitham peak ground-level sonic-boom N-wave overpressure dp = K_R*p_inf*(M^2-1)^(1/8)*L^(3/4)/h^(3/4) for steady level supersonic cruise.",
+    "params": {
+      "K_R": {
+        "precise_description": "Carlson composite reflection/shape factor, dimensionless, default ~0.53. Empirical order-unity prefactor lumping ground-reflection doubling, atmospheric refraction/gradient effects, body fullness, and units calibration that scales the pure Whitham law into a realistic ground overpressure.",
+        "canonical_names": [
+          "Carlson reflection factor K_R",
+          "composite shape/reflection factor"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the ground-reflection coefficient alone (it bundles refraction and shape)",
+          "not the Prandtl-Glauert factor",
+          "not a pressure ratio output",
+          "not the Whitham F-function reshaping parameter"
+        ],
+        "valid_range": {
+          "min": 0.3,
+          "max": 1,
+          "note": "order-unity calibration factor, default ~0.53"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 2,
+          "note": "extreme reflecting-surface or focusing conditions"
+        },
+        "invalid_conditions": [
+          "nonpositive factor"
+        ]
+      },
+      "L": {
+        "precise_description": "Aircraft characteristic (effective body) length in metres, a proxy for the streamwise extent of the equivalent area/F-function distribution generating the wave. Overpressure grows as L^(3/4), so longer/fuller configurations make stronger booms unless lift/volume is redistributed.",
+        "canonical_names": [
+          "effective body length L",
+          "characteristic aircraft length"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the wingspan (this is streamwise length)",
+          "not the slant distance h (different role)",
+          "not the mixing/eddy length",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 5,
+          "max": 100,
+          "note": "fighter to supersonic transport lengths"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 300,
+          "note": "small projectiles/demonstrators to very large vehicles"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0",
+          "L comparable to or exceeding h (violates far-field assumption)"
+        ]
+      },
+      "M": {
+        "precise_description": "Aircraft flight Mach number, dimensionless, must satisfy M\u003e1 for a boom to exist. Enters through the Prandtl-Glauert factor (M^2-1)^(1/8) = beta^(1/4); higher M strengthens the boom only weakly (eighth power).",
+        "canonical_names": [
+          "flight Mach number M",
+          "supersonic Mach number"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the local surface Mach number (this is flight/free-stream M)",
+          "not the Mach angle mu=arcsin(1/M)",
+          "not the Prandtl-Glauert beta itself (it is sqrt(M^2-1))",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": 1.01,
+          "max": 3,
+          "note": "supersonic cruise regime where Whitham far-field theory applies"
+        },
+        "edge_range": {
+          "min": 1.001,
+          "max": 8,
+          "note": "near-sonic to hypersonic, where the simple scaling degrades"
+        },
+        "invalid_conditions": [
+          "M \u003c= 1 (no shock; (M^2-1)^(1/8) zero or undefined)",
+          "negative Mach number"
+        ]
+      },
+      "h": {
+        "precise_description": "Flight altitude above ground, taken as the propagation/slant distance to the observer, in metres. The N-wave decays as h^(-3/4) from combined geometric spreading and nonlinear shock aging, so higher flight softens the ground boom.",
+        "canonical_names": [
+          "flight altitude h",
+          "propagation/slant distance"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the body length L (different exponent and role)",
+          "not a vertical stratification coordinate in a fluid column",
+          "not the horizontal footprint width",
+          "not pressure"
+        ],
+        "valid_range": {
+          "min": 5000,
+          "max": 20000,
+          "note": "typical supersonic cruise altitudes"
+        },
+        "edge_range": {
+          "min": 100,
+          "max": 50000,
+          "note": "low-altitude near-field (theory weakens) to high-altitude reentry"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h not much greater than L (far-field N-wave assumption fails)"
+        ]
+      },
+      "p_inf": {
+        "precise_description": "Ambient free-stream static atmospheric pressure at the relevant altitude, in Pa. It sets the absolute scale of the boom since the N-wave amplitude is essentially a fraction of the ambient pressure column; lower p_inf at altitude reduces dp.",
+        "canonical_names": [
+          "ambient static pressure p_inf",
+          "free-stream atmospheric pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the overpressure dp output (this is the baseline ambient)",
+          "not the dynamic pressure q=0.5*rho*V^2",
+          "not stagnation pressure",
+          "not the pressure jump across the shock"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 101325,
+          "note": "stratospheric cruise to sea-level ambient pressure"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 105000,
+          "note": "near-vacuum upper atmosphere to slightly above sea level"
+        },
+        "invalid_conditions": [
+          "p_inf \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Steady level supersonic cruise with M\u003e1; no maneuver/acceleration focusing, no Mach cutoff or caustics.",
+        "binding": "hard",
+        "variables_bound": [
+          "M"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "M \u003e 1",
+        "judge_rubric": "Is the flight steady, level, and supersonic (M\u003e1) with no focusing? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Far-field assumption h \u003e\u003e L so the signature has fully matured into an N-wave; gives on-track peak only.",
+        "binding": "soft",
+        "variables_bound": [
+          "h",
+          "L"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h \u003e 10 * L",
+        "judge_rubric": "Is the observer in the far field (altitude much greater than body length)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Quiescent standard-ish atmosphere with no strong winds, focusing or caustics; single dominant lift/volume distribution.",
+        "binding": "soft",
+        "variables_bound": [
+          "p_inf",
+          "M",
+          "L",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the scenario assume a calm standard atmosphere with no wind/maneuver focusing? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "M -\u003e 1+: (M^2-1)^(1/8) -\u003e 0, dp -\u003e 0 (theory breaks; real near-sonic behavior nonzero).",
+      "M \u003c= 1: (M^2-1)^(1/8) zero or complex/undefined for negative base (no boom).",
+      "h -\u003e 0: dp -\u003e infinity (near-field singularity, far-field assumption violated).",
+      "h -\u003e infinity: dp -\u003e 0 (boom decays to inaudibility).",
+      "L -\u003e 0: dp -\u003e 0 (vanishing body length).",
+      "p_inf -\u003e 0: dp -\u003e 0 (no ambient pressure scale)."
+    ]
+  }
+]

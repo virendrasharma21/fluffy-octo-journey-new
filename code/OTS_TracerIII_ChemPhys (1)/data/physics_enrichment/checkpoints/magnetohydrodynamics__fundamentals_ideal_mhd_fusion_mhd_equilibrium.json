@@ -1,0 +1,945 @@
+[
+  {
+    "function_name": "cross_helicity_mhd",
+    "function_context": "Computes the unfactored cross helicity H_c = integral_V v.B dV over a rectangular volume by triple-quadrature of the local dot product of the plasma velocity field and the magnetic flux density field.",
+    "params": {
+      "B_field": {
+        "precise_description": "Callable returning the local magnetic flux density vector [Bx,By,Bz] in tesla as a function of spatial coordinates (x,y,z). Supplies the B factor of the v.B integrand; its global sign sets the sign (parity-odd pseudoscalar) of H_c.",
+        "canonical_names": [
+          "magnetic flux density B",
+          "magnetic field B(x)"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the vector potential A (this is B = curl A)",
+          "not the Alfven-unit field b=B/sqrt(mu_0 rho) (this is the raw B in tesla)",
+          "not the magnetic field strength H (this is the flux density B)",
+          "not a scalar magnitude (this is the full vector field)"
+        ],
+        "valid_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "tesla; laboratory/astrophysical fields span ~1e-12 (ISM) to ~1e3 (lab pulsed magnets)"
+        },
+        "edge_range": {
+          "min": -100000000000,
+          "max": 100000000000,
+          "note": "neutron-star magnetar surface fields ~1e11 T"
+        },
+        "invalid_conditions": [
+          "non-vector return (must be 3-component)",
+          "non-finite/NaN field values",
+          "field that is not solenoidal would violate div B = 0 physically though not numerically rejected"
+        ]
+      },
+      "bounds": {
+        "precise_description": "Rectangular integration domain ((xmin,xmax),(ymin,ymax),(zmin,zmax)) in metres defining the plasma volume V over which v.B is integrated. Should enclose a closed or flux-bounded region for the conserved-invariant interpretation to hold.",
+        "canonical_names": [
+          "integration volume bounds",
+          "domain extent"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a single length scale (this is six coordinate limits)",
+          "not a flux-surface label (this is a Cartesian box)",
+          "not a velocity- or field-space domain (this is physical space in metres)"
+        ],
+        "valid_range": {
+          "min": -100000000000000000000,
+          "max": 100000000000000000000,
+          "note": "metres; each axis requires max\u003emin"
+        },
+        "edge_range": {
+          "min": -1e+26,
+          "max": 1e+26,
+          "note": "cosmological/heliospheric scales up to ~1e13 m and beyond"
+        },
+        "invalid_conditions": [
+          "xmax\u003c=xmin or ymax\u003c=ymin or zmax\u003c=zmin (zero/negative volume)",
+          "non-finite bounds"
+        ]
+      },
+      "return": {
+        "precise_description": "",
+        "canonical_names": null,
+        "source_type": "",
+        "economic_type": "",
+        "is_not": null
+      },
+      "v_field": {
+        "precise_description": "Callable returning the local plasma bulk velocity vector [vx,vy,vz] in m/s as a function of spatial coordinates. Supplies the v factor of the v.B integrand and, with B, defines the Elsasser fields.",
+        "canonical_names": [
+          "plasma bulk velocity v",
+          "flow velocity field v(x)"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the Alfven speed (this is the bulk flow)",
+          "not a thermal/sound speed (this is the macroscopic fluid velocity)",
+          "not the Elsasser field z (this is the v part before combining with b)",
+          "not a scalar speed (this is the full vector field)"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "m/s; MHD non-relativistic flows typically \u003c\u003cc"
+        },
+        "edge_range": {
+          "min": -299000000,
+          "max": 299000000,
+          "note": "approaching c only in relativistic-MHD regimes where MHD invariant interpretation breaks"
+        },
+        "invalid_conditions": [
+          "|v|\u003e=c (non-relativistic MHD assumed)",
+          "non-vector or non-finite return"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Cross helicity is an ideal-MHD invariant only in the limit of vanishing resistivity and viscosity (eta-\u003e0, nu-\u003e0).",
+        "binding": "soft",
+        "variables_bound": [
+          "v_field",
+          "B_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat H_c as conserved only in the ideal (zero-resistivity, zero-viscosity) MHD limit? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "The volume should be closed or bounded by a flux surface (B.n=0 or v.n=0 on the boundary) for H_c to be gauge-meaningful and conserved.",
+        "binding": "soft",
+        "variables_bound": [
+          "bounds",
+          "B_field",
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a closed/flux-bounded integration volume? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic MHD: flow and Alfven speeds small compared to c.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the flow speed treated as non-relativistic (|v|\u003c\u003cc)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If v and B are everywhere orthogonal, integrand is zero and H_c=0 (maximally non-aligned).",
+      "Globally reversing sign of either v or B flips the sign of H_c (parity-odd).",
+      "Zero-volume bounds yield H_c=0.",
+      "Highly oscillatory fields can defeat tplquad accuracy, returning an inaccurate value."
+    ]
+  },
+  {
+    "function_name": "elsasser_variables",
+    "function_context": "Constructs the incompressible-MHD Elsasser fields z+ = v + B/sqrt(mu_0 rho) and z- = v - B/sqrt(mu_0 rho) by rescaling the magnetic field to Alfven-velocity units and adding/subtracting the fluid velocity.",
+    "params": {
+      "B": {
+        "precise_description": "Magnetic field vector or component in tesla; rescaled to velocity units b = B/sqrt(mu_0 rho) before combining with v. Its sign sets which Elsasser field carries antiparallel vs parallel Alfven-wave content; must be measured along the same component/direction as v.",
+        "canonical_names": [
+          "magnetic flux density B",
+          "magnetic field B"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the Alfven-unit field b (this is raw B in tesla, converted internally)",
+          "not the background field B0 only (this is the local/fluctuating field)",
+          "not the magnetic field strength H",
+          "not the cross helicity (this is an input field)"
+        ],
+        "valid_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "tesla; typical plasma fields"
+        },
+        "edge_range": {
+          "min": -100000000000,
+          "max": 100000000000,
+          "note": "magnetar fields"
+        },
+        "invalid_conditions": [
+          "non-finite values",
+          "dimensional mismatch with the velocity component"
+        ]
+      },
+      "return": {
+        "precise_description": "",
+        "canonical_names": null,
+        "source_type": "",
+        "economic_type": "",
+        "is_not": null
+      },
+      "rho": {
+        "precise_description": "Plasma mass density in kg/m^3 (strictly positive); together with mu_0 sets the Alfven speed v_A = B/sqrt(mu_0 rho) used to nondimensionalize B to velocity units. Larger rho weakens the magnetic contribution and shrinks the z+/z- split.",
+        "canonical_names": [
+          "mass density rho",
+          "plasma mass density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the number density n (this is mass density rho = n*m_i)",
+          "not the charge density (this is mass density)",
+          "not the energy density (this is kg/m^3)"
+        ],
+        "valid_range": {
+          "min": 1e-27,
+          "max": 100000,
+          "note": "kg/m^3; ISM ~1e-21 to laboratory/solid-density plasmas"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 100000000000000000,
+          "note": "intergalactic medium to neutron-star crust densities"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (division by zero / imaginary Alfven speed)",
+          "non-finite density"
+        ]
+      },
+      "v": {
+        "precise_description": "Fluid (plasma) bulk velocity vector or component in m/s; the kinetic part entering both Elsasser fields additively as v +- b. Must be the same component/direction as B.",
+        "canonical_names": [
+          "fluid velocity v",
+          "bulk flow velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the Alfven speed (that is the b term)",
+          "not the wave phase/group velocity (this is the fluid velocity)",
+          "not the Elsasser field itself (this is the v part)",
+          "not a thermal speed"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "m/s; non-relativistic MHD"
+        },
+        "edge_range": {
+          "min": -299000000,
+          "max": 299000000,
+          "note": "near-relativistic flows where incompressible MHD breaks down"
+        },
+        "invalid_conditions": [
+          "|v|\u003e=c",
+          "non-finite values",
+          "component direction inconsistent with B"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Incompressible (or at least constant-density) ideal MHD is assumed so that the Elsasser symmetrization is exact.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "v",
+          "B"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume incompressible/constant-density ideal MHD? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mass density must be positive for a real Alfven speed.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0",
+        "judge_rubric": "Is rho strictly positive? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "B/sqrt(mu_0 rho) must have velocity units matching v so addition is dimensionally consistent.",
+        "binding": "hard",
+        "variables_bound": [
+          "B",
+          "rho",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the magnetic term correctly converted to velocity units before combining with v? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho-\u003e0 gives v_A-\u003einfinity and divergent Elsasser fields.",
+      "B=0 gives z+ = z- = v (no magnetic content).",
+      "v=0 gives z+ = +b, z- = -b (pure Alfvenic counter-propagating fields).",
+      "z+ = z- when B=0; |z+|=|z-| when v and b orthogonal in magnitude balance gives zero cross helicity."
+    ]
+  },
+  {
+    "function_name": "frozen_in_flux_condition",
+    "function_context": "Returns a Boolean flag indicating whether the ideal-MHD frozen-in flux (Alfven theorem) regime holds, by testing whether the magnetic Reynolds number exceeds the operational threshold Rm \u003e 100.",
+    "params": {
+      "Rm": {
+        "precise_description": "Magnetic Reynolds number Rm = U L / eta = mu_0 sigma U L, the dimensionless ratio of magnetic advection (induction) to Ohmic resistive diffusion in the induction equation; equivalently the ratio of resistive diffusion time L^2/eta to advective time L/U. A pure non-negative number.",
+        "canonical_names": [
+          "magnetic Reynolds number Rm"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the kinetic Reynolds number Re=UL/nu (this uses magnetic diffusivity eta)",
+          "not the magnetic Prandtl number Pm=Rm/Re",
+          "not the Lundquist number S (which uses Alfven speed v_A in place of U)",
+          "not the Hartmann or interaction number"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000000,
+          "note": "dimensionless; astrophysical Rm can exceed 1e10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "extreme astrophysical/galactic values"
+        },
+        "invalid_conditions": [
+          "Rm \u003c 0 (unphysical; speeds, lengths, conductivities are non-negative)",
+          "non-finite value"
+        ]
+      },
+      "return": {
+        "precise_description": "",
+        "canonical_names": null,
+        "source_type": "",
+        "economic_type": "",
+        "is_not": null
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Magnetic Reynolds number must be non-negative.",
+        "binding": "hard",
+        "variables_bound": [
+          "Rm"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Rm \u003e= 0",
+        "judge_rubric": "Is Rm non-negative? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The Rm\u003e100 cutoff is an operational stand-in for the asymptotic Rm\u003e\u003e1 ideal-MHD limit; intermediate Rm permits partial slippage and reconnection.",
+        "binding": "soft",
+        "variables_bound": [
+          "Rm"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize Rm\u003e100 as a proxy threshold for the asymptotic large-Rm flux-freezing regime rather than an exact physical boundary? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Rm exactly 100 returns False (strict greater-than).",
+      "Rm -\u003e infinity is the perfect-conductor ideal limit (True).",
+      "Rm -\u003e 0 is the fully resistive/diffusive limit (False).",
+      "Values near 100 produce abrupt True/False switching despite continuous physics."
+    ]
+  },
+  {
+    "function_name": "grad_shafranov_flux",
+    "function_context": "Evaluates the pointwise residual of the Grad-Shafranov equation, res = Delta* psi + mu0 R^2 p'(psi) + F F'(psi), using adaptive numerical (or supplied) derivatives of the poloidal flux function at (R,Z).",
+    "params": {
+      "FFprime_func": {
+        "precise_description": "Callable F*F'(psi) = (1/2) d(F^2)/dpsi, the poloidal-current (diamagnetic) surface function in units T^2*rad, where F(psi)=R*B_tor; evaluated at psi0 it supplies the toroidal-field current source. None means F=const (vacuum toroidal field, no poloidal-current source).",
+        "canonical_names": [
+          "FF'(psi)",
+          "poloidal current source",
+          "F dF/dpsi"
+        ],
+        "source_type": "defined",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not F(psi)=R*B_tor itself (this is F times its psi-derivative)",
+          "not p'(psi) (this is the toroidal-current source, not pressure)",
+          "not B_tor directly (this is a flux-function profile)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "T^2*rad; profile-dependent, can be either sign"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "extreme high-current/reversed-field configurations"
+        },
+        "invalid_conditions": [
+          "non-callable that is not None",
+          "non-finite return at psi0"
+        ]
+      },
+      "R": {
+        "precise_description": "Major-radius cylindrical coordinate R0 in metres, the radial distance from the toroidal symmetry axis to the evaluation point; appears in the toroidicity term -(1/R) dpsi/dR and as the R^2 weighting of the pressure source. Must be strictly positive.",
+        "canonical_names": [
+          "major radius R",
+          "cylindrical radial coordinate R"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the minor radius a (this is the major-radius coordinate)",
+          "not the magnetic-axis radius R_axis (this is the evaluation point)",
+          "not a flux-surface label (this is a physical coordinate)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "metres; tokamak R typically 0.1-10 m"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 10000,
+          "note": "small lab devices to astrophysical tori"
+        },
+        "invalid_conditions": [
+          "R \u003c= 0 (division by zero in toroidicity term; on/inside symmetry axis)",
+          "non-finite R"
+        ]
+      },
+      "Z": {
+        "precise_description": "Vertical cylindrical coordinate Z0 in metres measured from the equatorial midplane, selecting the height of the evaluation point; held fixed when differentiating psi along R. Defaults to midplane Z=0.",
+        "canonical_names": [
+          "vertical coordinate Z",
+          "height Z"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the minor radius b (this is a coordinate)",
+          "not the major radius R (this is the orthogonal vertical coordinate)",
+          "not a flux label"
+        ],
+        "valid_range": {
+          "min": -100,
+          "max": 100,
+          "note": "metres; within machine vertical extent"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "very large tori"
+        },
+        "invalid_conditions": [
+          "non-finite Z"
+        ]
+      },
+      "d2psi_dR2": {
+        "precise_description": "Optional precomputed second radial derivative d2psi/dR2 in tesla (Wb/(rad*m^2)); the radial-curvature contribution to Delta*. When None it is taken from the adaptive Hessian of psi.",
+        "canonical_names": [
+          "second radial flux derivative d2psi/dR2"
+        ],
+        "source_type": "derived",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not dpsi/dR (this is the second derivative)",
+          "not d2psi/dZ2 (this is the radial component)",
+          "not the full Delta* operator (this is one term of it)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "T; profile-dependent"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "steep-gradient equilibria"
+        },
+        "invalid_conditions": [
+          "non-finite value when supplied"
+        ]
+      },
+      "d2psi_dZ2": {
+        "precise_description": "Optional precomputed second vertical derivative d2psi/dZ2 in tesla (Wb/(rad*m^2)); together with d2psi_dR2 and the toroidicity term completes Delta*. When None it is taken from the adaptive Hessian.",
+        "canonical_names": [
+          "second vertical flux derivative d2psi/dZ2"
+        ],
+        "source_type": "derived",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not d2psi/dR2 (this is the vertical component)",
+          "not dpsi/dR",
+          "not the whole Laplacian"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "T; profile-dependent"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "elongated/shaped equilibria"
+        },
+        "invalid_conditions": [
+          "non-finite value when supplied"
+        ]
+      },
+      "dpsi_dR": {
+        "precise_description": "Optional precomputed first radial derivative dpsi/dR in T*m (Wb/(rad*m)); physically R*B_Z so it sets the vertical poloidal field component B_Z = (1/R) dpsi/dR. When None it is obtained by adaptive scipy differentiation along R at fixed Z.",
+        "canonical_names": [
+          "first radial flux derivative dpsi/dR"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not d2psi/dR2 (this is the first derivative)",
+          "not B_Z directly (this is R*B_Z)",
+          "not dpsi/dZ"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "T*m; profile-dependent"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "high-current equilibria"
+        },
+        "invalid_conditions": [
+          "non-finite value when supplied"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial trial step in metres seeding the adaptive scipy.differentiate routine for dpsi/dR; only an initial guess for error-controlled step refinement, not a fixed finite-difference width. Result is largely insensitive provided h is within the smooth-variation scale of psi.",
+        "canonical_names": [
+          "initial differentiation step h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale of the plasma (this is a numerical step)",
+          "not the minor radius",
+          "not a grid spacing of a fixed scheme (this is an adaptive seed)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "metres; small relative to psi-variation scale"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 10,
+          "note": "very fine or coarse seeds"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h comparable to or larger than the scale over which psi varies (poor adaptive convergence)"
+        ]
+      },
+      "mu0": {
+        "precise_description": "Vacuum magnetic permeability mu0 in T*m/A (SI value 4*pi*1e-7); multiplies the pressure-gradient source so mu0*R^2*p'(psi) carries correct magnetic units balancing Delta* psi. Defaults to the module constant.",
+        "canonical_names": [
+          "vacuum permeability mu_0",
+          "magnetic constant"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "other",
+        "is_not": [
+          "not the permittivity epsilon_0",
+          "not a relative permeability mu_r (this is the vacuum constant)",
+          "not the magnetic diffusivity eta"
+        ],
+        "valid_range": {
+          "min": 0.00000125663706,
+          "max": 0.00000125663707,
+          "note": "T*m/A; fixed SI value 4*pi*1e-7"
+        },
+        "edge_range": {
+          "min": 0.0000012,
+          "max": 0.0000013,
+          "note": "essentially fixed; only nonstandard unit systems differ"
+        },
+        "invalid_conditions": [
+          "mu0 \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "p_prime_func": {
+        "precise_description": "Callable p'(psi) = dp/dpsi, the kinetic-pressure-gradient surface function in Pa/(T*m^2) = Pa*rad/Wb; evaluated at psi0 it supplies the diamagnetic pressure-driven source mu0*R^2*p'(psi). None means zero pressure gradient (force-free in pressure).",
+        "canonical_names": [
+          "p'(psi)",
+          "pressure-gradient profile dp/dpsi"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the pressure p(psi) itself (this is its psi-derivative)",
+          "not FF'(psi) (this is the pressure source)",
+          "not the pressure gradient grad p in real space (this is dp/dpsi w.r.t. the flux label)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "Pa/(T*m^2); profile-dependent, usually negative (pressure decreasing outward in psi)"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "steep pedestal gradients"
+        },
+        "invalid_conditions": [
+          "non-callable that is not None",
+          "non-finite return at psi0"
+        ]
+      },
+      "psi_func": {
+        "precise_description": "Poloidal magnetic flux function psi(R,Z) as a callable of (R,Z in metres) returning psi in Weber-per-radian (T*m^2); constant on each nested flux surface, with B_pol=(1/R) grad psi x e_phi. Differentiated about (R,Z) to build Delta* and evaluated at (R,Z) for the source argument psi0.",
+        "canonical_names": [
+          "poloidal flux function psi(R,Z)",
+          "stream function psi"
+        ],
+        "source_type": "defined",
+        "economic_type": "magnetic_flux",
+        "is_not": [
+          "not the toroidal flux (this is the poloidal flux per radian)",
+          "not the vector potential A_phi directly (psi = R*A_phi)",
+          "not the magnetic field B (this is the flux stream function)",
+          "not the safety factor q"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "T*m^2 (Wb/rad); device-dependent"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large astrophysical tori"
+        },
+        "invalid_conditions": [
+          "non-callable",
+          "returns non-finite or non-smooth values defeating adaptive differentiation"
+        ]
+      },
+      "return": {
+        "precise_description": "",
+        "canonical_names": null,
+        "source_type": "",
+        "economic_type": "",
+        "is_not": null
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "Toroidal axisymmetry (no phi dependence) is assumed; the equilibrium is 2D in (R,Z).",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_func",
+          "R",
+          "Z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume axisymmetry (toroidal symmetry, d/dphi = 0)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Static ideal-MHD force balance grad p = J x B with p and F as flux-surface functions (no flow inertia).",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_func",
+          "p_prime_func",
+          "FFprime_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume static (flowless) ideal-MHD equilibrium with p and F as surface functions of psi? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Major-radius coordinate must be strictly positive (off the symmetry axis).",
+        "binding": "hard",
+        "variables_bound": [
+          "R"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "R \u003e 0",
+        "judge_rubric": "Is R strictly positive? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "psi(R,Z) must be twice differentiable (smooth) near (R,Z) for the Delta* operator to be well defined.",
+        "binding": "soft",
+        "variables_bound": [
+          "psi_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat psi as a smooth, twice-differentiable field near the evaluation point? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "R-\u003e0 causes the -(1/R)dpsi/dR toroidicity term to diverge.",
+      "On an exact equilibrium the residual is zero within differentiation tolerance.",
+      "Both source functions None reduces to the homogeneous Delta* psi = 0 (vacuum-like) test.",
+      "Non-smooth psi (current sheets, kinks) yields unreliable adaptive derivatives.",
+      "Very small h may underflow adaptive refinement; very large h overshoots the smooth scale."
+    ]
+  },
+  {
+    "function_name": "shafranov_shift",
+    "function_context": "Computes the leading-order large-aspect-ratio Shafranov shift Delta = a^2/(2 R_0) * (beta_p + l_i/2), the outward radial displacement of the magnetic axis from the boundary geometric center.",
+    "params": {
+      "R_0": {
+        "precise_description": "Major radius R_0 in metres, the distance from the torus symmetry axis to the geometric center of the poloidal cross-section; sets the toroidal curvature scale and appears in the denominator. Must be positive and larger than a_minor.",
+        "canonical_names": [
+          "major radius R_0"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the magnetic-axis radius R_axis = R_0 + Delta (this is the geometric center)",
+          "not the minor radius a",
+          "not a flux-surface coordinate"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 20,
+          "note": "metres; tokamak major radii ~0.3-6.5 m (ITER ~6.2)"
+        },
+        "edge_range": {
+          "min": 0.05,
+          "max": 100,
+          "note": "small tabletop devices to large concepts"
+        },
+        "invalid_conditions": [
+          "R_0 \u003c= 0",
+          "R_0 \u003c= a_minor (invalid torus, inverse aspect ratio \u003e= 1)"
+        ]
+      },
+      "a_minor": {
+        "precise_description": "Horizontal minor radius a in metres, the half-width of the poloidal cross-section (plasma boundary radius); enters quadratically because the shift scales with cross-sectional area over bend radius. Positive and a_minor \u003c R_0.",
+        "canonical_names": [
+          "minor radius a"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the major radius R_0",
+          "not the vertical minor radius b (this is the horizontal half-width)",
+          "not the Shafranov shift Delta itself"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 5,
+          "note": "metres; tokamak minor radii ~0.1-2 m (ITER ~2)"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 10,
+          "note": "small/large devices"
+        },
+        "invalid_conditions": [
+          "a_minor \u003c= 0",
+          "a_minor \u003e= R_0 (inverse aspect ratio epsilon\u003e=1, expansion invalid)"
+        ]
+      },
+      "beta_p": {
+        "precise_description": "Poloidal beta, dimensionless ratio of the volume-averaged plasma kinetic pressure to the poloidal magnetic pressure B_p(a)^2/(2 mu_0) evaluated at the boundary; the pressure (tire-tube/diamagnetic) drive contribution to the Shafranov Lambda. Typically order 0.1 to a few.",
+        "canonical_names": [
+          "poloidal beta beta_p"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the toroidal beta beta_t (this is normalized to poloidal field)",
+          "not the normalized beta beta_N",
+          "not the total beta (this uses only B_pol in the denominator)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "dimensionless; typical 0.1-3"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "high-beta_p advanced scenarios near equilibrium limit"
+        },
+        "invalid_conditions": [
+          "beta_p \u003c 0 (negative pressure unphysical)"
+        ]
+      },
+      "l_i": {
+        "precise_description": "Normalized internal inductance, dimensionless measure of poloidal-field magnetic energy stored inside the plasma (current-profile peakedness); contributes the hoop/self-force term l_i/2 to the shift. Roughly 0.5 (flat current) to ~1.5+ (peaked/Ohmic).",
+        "canonical_names": [
+          "internal inductance l_i",
+          "normalized internal inductance"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the external/total inductance",
+          "not the poloidal beta beta_p",
+          "not an inductance in henries (this is the dimensionless normalized form)"
+        ],
+        "valid_range": {
+          "min": 0.3,
+          "max": 2,
+          "note": "dimensionless; typical 0.5-1.5"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 3,
+          "note": "extreme flat or highly peaked current profiles"
+        },
+        "invalid_conditions": [
+          "l_i \u003c 0 (negative stored field energy unphysical)"
+        ]
+      },
+      "return": {
+        "precise_description": "",
+        "canonical_names": null,
+        "source_type": "",
+        "economic_type": "",
+        "is_not": null
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Large-aspect-ratio asymptotic limit epsilon = a/R_0 \u003c\u003c 1; the formula is only the leading-order term.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_minor",
+          "R_0"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "a_minor \u003c R_0",
+        "judge_rubric": "Did the answer assume the large-aspect-ratio (epsilon\u003c\u003c1) thin-torus limit? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Axisymmetric static MHD equilibrium with a circular (or near-circular) boundary, balanced by an applied vertical field.",
+        "binding": "soft",
+        "variables_bound": [
+          "beta_p",
+          "l_i"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an axisymmetric static tokamak equilibrium with near-circular cross-section? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "beta_p = l_i = 0 gives Delta = 0 (no drive).",
+      "R_0 -\u003e infinity (infinitely slender torus) gives Delta -\u003e 0.",
+      "a_minor -\u003e R_0 (epsilon -\u003e1) makes the leading-order formula invalid (higher-order terms needed).",
+      "Large beta_p can give Delta approaching a, signaling equilibrium-limit/loss."
+    ]
+  },
+  {
+    "function_name": "plasma_elongation_from_shape",
+    "function_context": "Computes the dimensionless tokamak plasma elongation kappa = b/a as the ratio of the vertical minor radius to the horizontal minor radius of the poloidal cross-section.",
+    "params": {
+      "a_minor": {
+        "precise_description": "Horizontal minor radius a in metres, the half-width of the last-closed flux surface measured along the major-radius (midplane R) direction; the denominator normalizing the vertical extent. Must be positive.",
+        "canonical_names": [
+          "horizontal minor radius a"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the vertical minor radius b (this is the horizontal half-width)",
+          "not the major radius R_0",
+          "not the elongation kappa itself"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 5,
+          "note": "metres; tokamak minor radii ~0.1-2 m"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 10,
+          "note": "small/large devices"
+        },
+        "invalid_conditions": [
+          "a_minor \u003c= 0 (division by zero / unphysical)"
+        ]
+      },
+      "b_minor_vertical": {
+        "precise_description": "Vertical minor radius b in metres, the half-height of the plasma cross-section measured along the machine vertical Z axis; must be positive, with b \u003e= a giving the elongated (kappa\u003e=1) regime and b = a a circular plasma.",
+        "canonical_names": [
+          "vertical minor radius b",
+          "vertical half-height b"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the horizontal minor radius a (this is the vertical half-height)",
+          "not the major radius",
+          "not the full plasma height (this is the half-height)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10,
+          "note": "metres; typically 1-2x the horizontal minor radius"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 20,
+          "note": "highly elongated configurations"
+        },
+        "invalid_conditions": [
+          "b_minor_vertical \u003c= 0 (unphysical)"
+        ]
+      },
+      "return": {
+        "precise_description": "",
+        "canonical_names": null,
+        "source_type": "",
+        "economic_type": "",
+        "is_not": null
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Horizontal minor radius must be positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_minor"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "a_minor \u003e 0",
+        "judge_rubric": "Is a_minor strictly positive? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Elongation is physically kappa \u003e= 1 (vertically stretched or circular); kappa \u003c 1 would be horizontally compressed, atypical for tokamaks.",
+        "binding": "soft",
+        "variables_bound": [
+          "b_minor_vertical",
+          "a_minor"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "b_minor_vertical \u003e= a_minor",
+        "judge_rubric": "Did the answer treat kappa as \u003e= 1 (vertically elongated or circular tokamak shape)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "a_minor -\u003e 0 gives kappa -\u003e infinity (degenerate).",
+      "b = a gives kappa = 1 (circular).",
+      "b \u003c a gives kappa \u003c 1 (horizontally elongated, unusual).",
+      "Both equal yields exactly circular cross-section."
+    ]
+  }
+]

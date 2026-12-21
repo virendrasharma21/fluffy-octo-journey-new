@@ -1,0 +1,618 @@
+[
+  {
+    "function_name": "scatter_air_ratio",
+    "function_context": "Computes the Scatter-Air Ratio SAR(d,r) = TAR(d,r) - TAR(d,0) by subtracting the zero-field (primary-only) tissue-air ratio from the actual tissue-air ratio, isolating the scattered-radiation contribution.",
+    "params": {
+      "TAR": {
+        "precise_description": "Tissue-air ratio at the actual field size and depth, TAR(d,r): dimensionless ratio of absorbed dose at depth d in the phantom to the in-air free-space dose at the same source-to-point distance, for the given field size r. Includes both primary and scattered dose contributions and must be greater than or equal to TAR_zero_field.",
+        "canonical_names": [
+          "tissue-air ratio TAR(d,r)",
+          "TAR"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the percent depth dose PDD (this is the SSD-independent isocentric TAR)",
+          "not the tissue-maximum ratio TMR (TAR normalizes to in-air dose, not dose at d_max)",
+          "not the primary-only TAR(d,0) (this includes scatter)",
+          "not the backscatter factor BSF (BSF is TAR evaluated at reference depth)",
+          "not a dose in Gy (this is a dimensionless dose ratio)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1.5,
+          "note": "dimensionless; typically 0.5-1.4 for megavoltage beams including backscatter"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "very large fields / shallow depths near surface with high backscatter"
+        },
+        "invalid_conditions": [
+          "negative TAR is unphysical",
+          "TAR \u003c TAR_zero_field is unphysical (scatter cannot reduce dose below primary)"
+        ]
+      },
+      "TAR_zero_field": {
+        "precise_description": "Tissue-air ratio extrapolated to zero field size, TAR(d,0): the dimensionless primary-only tissue-air ratio at the same depth, representing dose from unscattered photons with no surrounding scattering volume. It is the field-size-independent baseline (an exponential attenuation function of depth) subtracted off to isolate scatter.",
+        "canonical_names": [
+          "zero-field tissue-air ratio TAR(d,0)",
+          "primary TAR",
+          "TAR0"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the actual-field TAR (this excludes all scatter)",
+          "not the backscatter factor (this is at depth, primary-only)",
+          "not the linear attenuation coefficient (this is a dose ratio, not a per-length quantity)",
+          "not zero — it is the nonzero primary attenuation baseline"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1.2,
+          "note": "dimensionless; primary-only attenuation baseline, decreasing with depth"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "near-unity at very shallow depth"
+        },
+        "invalid_conditions": [
+          "negative value is unphysical",
+          "value exceeding TAR is unphysical"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "SAR must be non-negative; scattered dose contribution cannot be negative, so TAR \u003e= TAR_zero_field.",
+        "binding": "hard",
+        "variables_bound": [
+          "TAR",
+          "TAR_zero_field"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "TAR \u003e= TAR_zero_field",
+        "judge_rubric": "Is the actual-field TAR greater than or equal to the zero-field TAR? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both TARs must be evaluated at the same depth d and same beam quality/energy for the subtraction to isolate scatter.",
+        "binding": "hard",
+        "variables_bound": [
+          "TAR",
+          "TAR_zero_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were both TAR values taken at the same depth and beam energy? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid for megavoltage photon beams under the TAR formalism where TAR is SSD-independent (isocentric).",
+        "binding": "soft",
+        "variables_bound": [
+          "TAR",
+          "TAR_zero_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the calculation assume megavoltage photon TAR formalism? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "SAR = 0 for zero-area field where TAR = TAR_zero_field",
+      "SAR rises monotonically with field size toward saturation",
+      "SAR can be negative if inputs are mismatched (unphysical, indicates input error)",
+      "SAR tracks scatter buildup then attenuation with increasing depth"
+    ]
+  },
+  {
+    "function_name": "absorbed_dose_definition",
+    "function_context": "Computes absorbed dose D = E_dep/m as the mean energy imparted by ionizing radiation per unit mass of the irradiated region, in grays.",
+    "params": {
+      "E_dep": {
+        "precise_description": "Energy deposited (mean energy imparted) by the ionizing radiation in the mass element, in joules. Physically the sum of all energy left in matter via ionizations and excitations from charged secondaries, net of bremsstrahlung escaping and particles leaving the volume. Scales the dose linearly.",
+        "canonical_names": [
+          "energy imparted E",
+          "deposited energy E_dep"
+        ],
+        "source_type": "measured",
+        "economic_type": "energy",
+        "is_not": [
+          "not kerma energy (E_dep is energy retained, not initial kinetic energy transferred)",
+          "not the photon beam energy (this is energy deposited in matter)",
+          "not the radiative loss (this excludes bremsstrahlung escape)",
+          "not a per-mass quantity (this is total joules)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "joules; non-negative, any magnitude depending on field and volume"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "very large industrial/accident exposures"
+        },
+        "invalid_conditions": [
+          "negative deposited energy is unphysical"
+        ]
+      },
+      "m": {
+        "precise_description": "Mass of the irradiated region over which the deposited energy is averaged, in kilograms. Must be the same medium and volume in which E_dep is reckoned; appears in the denominator so dose scales inversely with mass. In the differential limit m-\u003e0 (with adequate statistics) D becomes the point quantity dE_dep/dm.",
+        "canonical_names": [
+          "mass m"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not the density (this is total mass in kg, not kg/m^3)",
+          "not the molar mass",
+          "not the patient total body mass unless the scored region is whole body",
+          "not a volume"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000,
+          "note": "kilograms; strictly positive, from microdosimetric voxels to whole-body"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 100000,
+          "note": "nanogram targets to bulk phantoms"
+        },
+        "invalid_conditions": [
+          "zero mass causes division by zero",
+          "negative mass is unphysical"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Mass must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "m"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "m \u003e 0",
+        "judge_rubric": "Is the mass strictly positive? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "E_dep and m must refer to the same medium/volume for the ratio to be a meaningful absorbed dose.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_dep",
+          "m"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the deposited energy and mass taken over the same region/medium? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Lumped ratio approximation assumes uniform energy deposition over the mass (or large-mass expectation value of stochastic specific energy).",
+        "binding": "soft",
+        "variables_bound": [
+          "E_dep",
+          "m"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the energy deposition assumed uniform / averaged over the mass? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "m-\u003e0 diverges (point-dose limit requires differential, not lumped, treatment)",
+      "E_dep=0 gives zero dose",
+      "very small m amplifies statistical fluctuations in microdosimetry"
+    ]
+  },
+  {
+    "function_name": "equivalent_dose_fn",
+    "function_context": "Computes the ICRP equivalent dose H_T = w_R * D by scaling the mean absorbed dose by the radiation weighting factor, converting gray to sievert.",
+    "params": {
+      "D": {
+        "precise_description": "Mean absorbed dose D_T,R: energy imparted by the ionizing radiation per unit mass of the tissue/organ, in gray (J/kg). Strictly non-negative; under charged-particle equilibrium it equals collision kerma. It is the physically measured/calculated dose before biological weighting and the linear multiplicand in H = w_R*D.",
+        "canonical_names": [
+          "absorbed dose D",
+          "D_T,R"
+        ],
+        "source_type": "measured",
+        "economic_type": "absorbed_dose",
+        "is_not": [
+          "not the equivalent dose H (this is the unweighted absorbed dose)",
+          "not kerma in general (only equals collision kerma under CPE)",
+          "not dose in Sv (this is in Gy, before w_R weighting)",
+          "not effective dose"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "gray; clinical doses typically 0-80 Gy, accident doses higher"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "criticality-accident or sterilization doses"
+        },
+        "invalid_conditions": [
+          "negative absorbed dose is unphysical"
+        ]
+      },
+      "w_R": {
+        "precise_description": "Radiation weighting factor w_R (dimensionless, \u003e=1): an ICRP-defined RBE surrogate fixed by radiation type and energy (LET), encoding how much more stochastic harm a given gray of this radiation causes versus low-LET reference. Canonical values: 1 (photons, electrons, muons), 2 (protons, charged pions), 20 (alpha, fission fragments, heavy ions), energy-peaked curve for neutrons.",
+        "canonical_names": [
+          "radiation weighting factor w_R"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the tissue weighting factor w_T (w_R depends on radiation type, w_T on organ)",
+          "not the quality factor Q(LET) (w_R is per-radiation-type, Q is per-point along track)",
+          "not the clinical RBE (w_R is a protection convention, not a biological measurement)",
+          "not a dose"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 20,
+          "note": "dimensionless; 1 for low-LET, up to 20 for high-LET"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 25,
+          "note": "neutron curve peaks slightly above 20 near 1 MeV in some conventions"
+        },
+        "invalid_conditions": [
+          "w_R \u003c 1 is non-standard (reference radiation is w_R=1)",
+          "negative w_R is unphysical"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear no-threshold radiation-protection model valid in the low-dose stochastic regime, not for deterministic tissue reactions.",
+        "binding": "soft",
+        "variables_bound": [
+          "D",
+          "w_R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the equivalent-dose calculation applied in the stochastic (low-dose, protection) regime rather than for deterministic harm? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Assumes a single uniform radiation field of one type over the averaging volume; mixed fields require summing over R.",
+        "binding": "hard",
+        "variables_bound": [
+          "D",
+          "w_R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is a single radiation type/uniform field assumed for this D and w_R pair? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Both Gy and Sv are J/kg but are not interchangeable; D in Gy, H in Sv.",
+        "binding": "hard",
+        "variables_bound": [
+          "D"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the input dose treated as absorbed dose in Gy (not already weighted Sv)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "w_R=1 gives H numerically equal to D (photons/electrons)",
+      "D=0 gives H=0",
+      "high w_R (20) inflates alpha/neutron dose by 20x"
+    ]
+  },
+  {
+    "function_name": "effective_dose_fn",
+    "function_context": "Computes the ICRP effective dose E = sum_T w_T * H_T as the tissue-weighting-factor-weighted sum of organ equivalent doses, a single whole-body stochastic-risk scalar in sieverts.",
+    "params": {
+      "H_array": {
+        "precise_description": "Array of organ/tissue equivalent doses H_T, one entry per tissue in the chosen ICRP organ list, in sieverts. Each H_T is itself the radiation-weighted absorbed dose to that organ (sum_R w_R*D_T,R), so high-LET fields already carry their w_R inflation. Entries are non-negative and must be index-aligned with w_T_array.",
+        "canonical_names": [
+          "organ equivalent doses H_T array"
+        ],
+        "source_type": "derived",
+        "economic_type": "equivalent_dose",
+        "is_not": [
+          "not absorbed doses in Gy (these are weighted equivalent doses in Sv)",
+          "not the tissue weighting factors (these are the dose values)",
+          "not a single whole-body dose (these are per-organ)",
+          "not effective dose (E is the weighted sum of these)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "sievert; non-negative per-organ equivalent doses"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "high internal-emitter or accident doses to specific organs"
+        },
+        "invalid_conditions": [
+          "negative equivalent dose entries are unphysical",
+          "array length mismatch with w_T_array"
+        ]
+      },
+      "w_T_array": {
+        "precise_description": "Array of dimensionless ICRP tissue weighting factors w_T, one per tissue and index-aligned with H_array, each in [0,1] representing that organ's fractional share of total stochastic detriment. By ICRP definition the full set sums to 1; partial organ lists give a correspondingly partial E. Values are fixed reference constants (0.12, 0.08, 0.04, 0.01 in ICRP-103).",
+        "canonical_names": [
+          "tissue weighting factors w_T array"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the radiation weighting factors w_R (w_T is per-organ, w_R per-radiation-type)",
+          "not patient-specific values (these are fixed ICRP reference constants)",
+          "not equivalent doses",
+          "not normalized to anything other than sum=1 over the full ICRP list"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "dimensionless; each in [0,1], full set sums to 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "a single-organ list could have one entry near 1"
+        },
+        "invalid_conditions": [
+          "negative weighting factor is unphysical",
+          "factor \u003e 1 is invalid",
+          "length mismatch with H_array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "ICRP tissue weighting factors sum to 1 over the complete organ list; a uniform whole-body irradiation then yields E equal to the common H_T.",
+        "binding": "soft",
+        "variables_bound": [
+          "w_T_array"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(sum(w_T_array) - 1.0) \u003c 1e-6",
+        "judge_rubric": "Do the tissue weighting factors sum to 1 over the full ICRP list? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "H_array and w_T_array must be index-aligned and of equal length (same tissue per index).",
+        "binding": "hard",
+        "variables_bound": [
+          "H_array",
+          "w_T_array"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(H_array) == len(w_T_array)",
+        "judge_rubric": "Are the equivalent-dose array and weighting-factor array the same length and index-aligned? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Effective dose is a population/sex/age-averaged stochastic-risk surrogate valid in the low-dose regime; not for individual deterministic prediction.",
+        "binding": "soft",
+        "variables_bound": [
+          "H_array",
+          "w_T_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is effective dose used as a stochastic-risk surrogate rather than for deterministic individual-organ harm? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "empty arrays give E=0",
+      "partial organ list gives partial E (sum of w_T \u003c 1)",
+      "uniform H_T across all organs gives E = H_T when w_T sum to 1",
+      "all H_T=0 gives E=0"
+    ]
+  },
+  {
+    "function_name": "hvl_fn",
+    "function_context": "Computes the Half-Value Layer HVL = ln(2)/mu, the absorber thickness halving a narrow-beam monoenergetic photon intensity, from the linear attenuation coefficient.",
+    "params": {
+      "mu": {
+        "precise_description": "Linear attenuation coefficient of the absorbing medium for the given monoenergetic photon energy, in reciprocal metres (m^-1). It is the fractional probability of photon removal from a narrow beam per unit path length, the sum of photoelectric, Compton/incoherent, Rayleigh/coherent, and pair-production partial coefficients, depending strongly on photon energy, atomic number Z, and density. Its reciprocal 1/mu is the photon mean free path.",
+        "canonical_names": [
+          "linear attenuation coefficient mu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the mass attenuation coefficient mu/rho (this is mu in m^-1, not m^2/kg)",
+          "not the mass energy-absorption coefficient mu_en/rho (mu here is total attenuation, not energy absorption)",
+          "not the HVL itself (mu is its reciprocal times ln2)",
+          "not a cross section (this is per unit path length, not per atom)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "m^-1; strictly positive, depends on material and photon energy"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 10000000,
+          "note": "very low-density gases to high-Z absorbers at low energy"
+        },
+        "invalid_conditions": [
+          "mu \u003c= 0 is unphysical (and zero causes division by zero/infinite HVL)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Linear attenuation coefficient must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "mu \u003e 0",
+        "judge_rubric": "Is the linear attenuation coefficient strictly positive? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes narrow-beam (good) geometry with negligible scatter buildup, a monoenergetic photon spectrum, and a homogeneous absorber so successive HVLs are equal.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the calculation assume narrow-beam geometry, monoenergetic photons, and a homogeneous absorber? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Follows from Beer-Lambert exponential attenuation I=I0*exp(-mu*x) with no buildup factor.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is pure exponential (Beer-Lambert) attenuation assumed without a buildup correction? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "mu-\u003e0 gives HVL-\u003einfinity (transparent medium)",
+      "mu-\u003einfinity gives HVL-\u003e0 (perfect absorber)",
+      "non-monoenergetic beams violate equal-HVL assumption (beam hardening makes successive HVLs increase)"
+    ]
+  },
+  {
+    "function_name": "med_inverse_square_fn",
+    "function_context": "Applies the radiation inverse-square law D = D_ref*(r_ref/r)^2 to predict dose at a new distance from a point isotropic source given the dose at a reference distance.",
+    "params": {
+      "D_ref": {
+        "precise_description": "Known reference absorbed dose (or dose rate, exposure, air kerma, fluence, or intensity) measured at the reference distance r_ref from the point source. The calibration anchor fixing the absolute scale, in dose-type units matching the return; assumed positive and recorded under point-source, negligible-attenuation conditions so only the 1/r^2 geometry differs.",
+        "canonical_names": [
+          "reference dose D_ref"
+        ],
+        "source_type": "measured",
+        "economic_type": "absorbed_dose",
+        "is_not": [
+          "not the predicted dose at the new distance (this is the known anchor value)",
+          "not the source activity (this is a dose at a point)",
+          "not a dose corrected for attenuation/buildup (this is pre-attenuation geometric anchor)",
+          "not the dose at distance r"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "gray (or consistent dose-type units); non-negative"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "high-activity source proximity"
+        },
+        "invalid_conditions": [
+          "negative reference dose is unphysical"
+        ]
+      },
+      "r": {
+        "precise_description": "New source-to-point distance at which the dose is predicted, measured from the same effective source centre as r_ref, in metres. It is the inverse-square denominator so dose scales as 1/r^2; must be strictly positive and in the same length units as r_ref. A vanishing r is unphysical and diverges, reflecting breakdown of the point-source idealization at contact.",
+        "canonical_names": [
+          "target distance r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the reference distance r_ref (this is the new distance)",
+          "not a depth in tissue (this is source-to-point distance in vacuum/air)",
+          "not a radius of the source itself (this is far-field point-to-source distance)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000,
+          "note": "metres; strictly positive, far-field r \u003e\u003e source size"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "near-contact to far standoff distances"
+        },
+        "invalid_conditions": [
+          "r \u003c= 0 causes division by zero / diverging dose",
+          "r within source dimension violates point-source assumption"
+        ]
+      },
+      "r_ref": {
+        "precise_description": "Reference source-to-point distance at which D_ref is known, measured from the effective source centre along the same radial line, in metres. Appears in the numerator of the (r_ref/r) ratio so moving closer increases dose and farther decreases it; units must match r so the ratio is dimensionless, and must be strictly positive with r_ref \u003e\u003e source size.",
+        "canonical_names": [
+          "reference distance r_ref"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the new prediction distance r (this is where D_ref was measured)",
+          "not the source radius",
+          "not the SSD/SAD specifically (this is the generic calibration distance)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000,
+          "note": "metres; strictly positive, same units as r"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "close calibration to extended-distance references"
+        },
+        "invalid_conditions": [
+          "r_ref \u003c= 0 is unphysical",
+          "r_ref comparable to or less than source dimension violates point approximation"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "New distance r must be strictly positive to avoid divergence.",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "r \u003e 0",
+        "judge_rubric": "Is the new distance strictly positive? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "r and r_ref must share the same length units so the ratio is dimensionless.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "r_ref"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the two distances expressed in the same length units? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes a point isotropic emitter in vacuum/negligible-attenuation medium with no buildup, scatter, or finite-source effects; valid in far field r \u003e\u003e source size.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_ref",
+          "r",
+          "r_ref"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is a point isotropic source with negligible attenuation/scatter and far-field geometry assumed? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r-\u003e0 gives dose-\u003einfinity (point-source idealization breaks down at contact with finite source)",
+      "r=r_ref returns D_ref unchanged",
+      "r-\u003einfinity gives dose-\u003e0",
+      "r \u003c r_ref increases dose, r \u003e r_ref decreases dose"
+    ]
+  }
+]

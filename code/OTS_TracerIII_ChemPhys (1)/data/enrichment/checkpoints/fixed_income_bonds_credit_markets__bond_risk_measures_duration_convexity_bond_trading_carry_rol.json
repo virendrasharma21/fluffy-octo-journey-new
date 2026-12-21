@@ -1,0 +1,1296 @@
+[
+  {
+    "function_name": "approximate_price_change",
+    "function_context": "Approximates the percentage price change of a bond using a second-order Taylor series expansion of the price-yield relationship, combining the linear duration term and the quadratic convexity correction term, as described in Equation 3.23 of Interest Rate Modeling and Equation (3) of the Encyclopedia of Financial Models.",
+    "params": {
+      "convexity": {
+        "precise_description": "The convexity of the bond, defined as (1/P) · d²P/dy², measuring the curvature of the price-yield relationship. Per Equation 3.22 and 3.23, the convexity term provides the second-order correction to the duration-based linear approximation. For option-free bonds, convexity is always positive.",
+        "canonical_names": [
+          "Convexity",
+          "C",
+          "Standard Convexity",
+          "Dollar Convexity (when multiplied by price)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "other",
+        "is_not": [
+          "not effective convexity (which is computed via numerical finite differences from shifted term structures and accounts for embedded options)",
+          "not modified convexity (some texts distinguish these)",
+          "not duration (which is the first-order sensitivity)",
+          "not the convexity adjustment in futures pricing"
+        ],
+        "valid_range": {
+          "min": -500,
+          "max": 2000,
+          "note": "Option-free bonds have positive convexity typically 10-500; callable bonds can exhibit negative convexity as shown in Encyclopedia of Financial Models Table 1 (-41.72)"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 5000,
+          "note": "Extreme values possible for bonds with embedded options or very long maturities"
+        },
+        "invalid_conditions": [
+          "Convexity is not inherently bounded but should be consistent with the bond's characteristics"
+        ]
+      },
+      "modified_duration": {
+        "precise_description": "The modified duration of the bond, defined as Macaulay duration divided by (1 + y·ΔT), representing the negative of the percentage price sensitivity per unit change in yield. Per Equation 3.18, dP/P = -D_mod · dy. This is the first-order sensitivity measure of bond price to yield changes.",
+        "canonical_names": [
+          "Modified Duration",
+          "D_mod",
+          "Dmod"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "time",
+        "is_not": [
+          "not Macaulay duration (which is the weighted-average time to cash flows, not divided by 1+y·ΔT)",
+          "not effective duration (which uses numerical price differences from term structure shifts and accounts for embedded options)",
+          "not dollar duration (which is modified duration times price)",
+          "not key rate duration (which measures sensitivity to a specific maturity point on the yield curve)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Typical range for fixed-rate bonds; zero-coupon 30-year bonds can have duration near 30"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Ultra-long zero-coupon bonds or leveraged portfolios could have very high duration"
+        },
+        "invalid_conditions": [
+          "Negative modified duration for a standard fixed-rate bond without embedded options"
+        ]
+      },
+      "yield_change": {
+        "precise_description": "The change in yield to maturity (Δy) expressed in decimal form (e.g., 0.01 for a 100 basis point increase). This is the assumed parallel shift in the bond's yield used in the Taylor series approximation of the price change per Equation 3.23: ΔP/P ≈ -D_mod·Δy + 0.5·C·(Δy)².",
+        "canonical_names": [
+          "Yield Change",
+          "Delta y",
+          "Δy",
+          "Change in Yield"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the yield level itself (which is the current YTM)",
+          "not a spread change (which would be a change in credit spread rather than the full yield)",
+          "not expressed in basis points (must be in decimal form, so 100bp = 0.01)",
+          "not a percentage change in yield (it is an absolute change)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.05,
+          "note": "Typical scenario analysis range of ±500 basis points"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Extreme stress scenarios; approximation accuracy degrades for large changes"
+        },
+        "invalid_conditions": [
+          "Values so large that the approximation becomes meaningless (e.g., yield change exceeding the yield level causing negative yields in contexts where that is not permitted)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "This is a second-order Taylor series expansion of the bond price function around the current yield. The approximation ΔP/P ≈ -D_mod·Δy + 0.5·C·(Δy)² becomes less accurate for large Δy, as noted in the textbook (Equation 3.23 and Figure 3.7).",
+        "binding": "soft",
+        "variables_bound": [
+          "modified_duration",
+          "convexity",
+          "yield_change"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The formula assumes a parallel shift in the yield curve. As noted in the Encyclopedia of Financial Models, this is a crude assumption; in reality, yield curves do not shift in parallel.",
+        "binding": "soft",
+        "variables_bound": [
+          "yield_change"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "For bonds with embedded options, modified duration and standard convexity should be replaced with effective duration and effective convexity to account for changing cash flows. This function uses the traditional measures.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "modified_duration",
+          "convexity"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When yield_change = 0, the function returns 0 (no price change).",
+      "When convexity = 0, the function reduces to the linear duration approximation: -D_mod * Δy.",
+      "When modified_duration = 0 (e.g., a floating-rate note at reset), the price change is driven solely by the convexity term: 0.5 * C * (Δy)².",
+      "For very large |yield_change|, the quadratic approximation diverges significantly from the true price change, especially for high-duration bonds."
+    ]
+  },
+  {
+    "function_name": "bond_carry_and_roll",
+    "function_context": "Computes the total carry and roll-down return of a bond position over a holding period, decomposing it into coupon income, financing cost (repo cost), and the price appreciation from the bond 'rolling down' the yield curve as it ages and its yield declines.",
+    "params": {
+      "coupon_rate": {
+        "precise_description": "The annual coupon rate of the bond expressed as a decimal (e.g., 0.05 for 5%). This is the contractual fixed coupon rate that determines the periodic interest payments. Coupon income is computed as coupon_rate × face_value × hold_period.",
+        "canonical_names": [
+          "Coupon Rate",
+          "Annual Coupon Rate",
+          "Nominal Coupon Rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the yield to maturity (which is the discount rate equating price to cash flows)",
+          "not the current yield (coupon/price)",
+          "not the coupon payment amount (which is rate × face value)",
+          "not a spread measure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical coupon rates for investment-grade bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.25,
+          "note": "High-yield or emerging market bonds may have higher coupons; zero for zero-coupon bonds"
+        },
+        "invalid_conditions": [
+          "Negative coupon rate"
+        ]
+      },
+      "duration": {
+        "precise_description": "The modified duration of the bond, used here to translate the roll-down yield change into a price return. The roll-down return is computed as duration × (roll_down_bps / 10000) × face_value, applying the first-order duration approximation to the yield decline from aging along the curve.",
+        "canonical_names": [
+          "Modified Duration",
+          "D_mod"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "time",
+        "is_not": [
+          "not Macaulay duration (which is not divided by 1+y)",
+          "not effective duration (which accounts for embedded options)",
+          "not spread duration (which measures sensitivity to credit spread changes)",
+          "not key rate duration"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "Typical for fixed-rate bonds up to 30-year maturity"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Ultra-long bonds or zero-coupon bonds"
+        },
+        "invalid_conditions": [
+          "Negative duration for a standard fixed-rate bond"
+        ]
+      },
+      "face_value": {
+        "precise_description": "The face (par) value of the bond, representing the principal amount that is used as the notional for computing coupon income, financing cost, and roll-down return. Typically 100 or 1000 in bond markets.",
+        "canonical_names": [
+          "Face Value",
+          "Par Value",
+          "Principal",
+          "Notional Amount"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the market price or dirty price of the bond",
+          "not the clean price",
+          "not the present value of cash flows"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Standard par values; 100 for most bond analytics, 1000 for US corporates"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Institutional positions may use large notionals"
+        },
+        "invalid_conditions": [
+          "Zero or negative face value"
+        ]
+      },
+      "financing_rate": {
+        "precise_description": "The annualized repo or financing rate at which the bond position is funded. This represents the cost of borrowing to hold the bond. The financing cost is computed as -financing_rate × face_value × hold_period, reflecting a cash outflow.",
+        "canonical_names": [
+          "Repo Rate",
+          "Financing Rate",
+          "Funding Rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the bond's yield to maturity",
+          "not the risk-free rate (though repo rates are closely related)",
+          "not the coupon rate",
+          "not the overnight rate (though it may approximate it for short holding periods)"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.1,
+          "note": "Repo rates are typically near the policy rate; can be negative in some regimes"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 0.2,
+          "note": "Negative repo rates occurred in European markets; high rates in stressed markets"
+        },
+        "invalid_conditions": [
+          "Financing rate that makes the total carry computation economically nonsensical"
+        ]
+      },
+      "hold_period": {
+        "precise_description": "The holding period expressed in years over which the carry and roll return is computed. Defaults to 1 year. Coupon income and financing cost are both scaled linearly by this period.",
+        "canonical_names": [
+          "Holding Period",
+          "Investment Horizon"
+        ],
+        "source_type": "assumed",
+        "economic_type": "time",
+        "is_not": [
+          "not the bond's remaining maturity",
+          "not the time to next coupon",
+          "not the settlement period"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 5,
+          "note": "Typically 3 months to 1 year for carry analysis"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "Very short or multi-year horizons are less common but valid"
+        },
+        "invalid_conditions": [
+          "Zero or negative holding period"
+        ]
+      },
+      "roll_down_bps": {
+        "precise_description": "The expected yield decline in basis points that the bond experiences as it ages and 'rolls down' the yield curve over the holding period. A positive value indicates a yield decline (price appreciation), consistent with a normal upward-sloping yield curve where shorter-maturity yields are lower.",
+        "canonical_names": [
+          "Roll-Down",
+          "Curve Roll-Down",
+          "Roll-Down Yield Change"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not a parallel yield curve shift (it is specific to the bond's maturity point moving along the curve)",
+          "not the yield change from market movements",
+          "not the spread change",
+          "not expressed in decimal form (it is in basis points)"
+        ],
+        "valid_range": {
+          "min": -50,
+          "max": 50,
+          "note": "Typical roll-down for a 1-year holding period on a normal curve"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 100,
+          "note": "Steep or inverted curves can produce larger roll-down effects"
+        },
+        "invalid_conditions": [
+          "Roll-down values that imply unrealistic yield curve shapes"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The roll-down return uses a first-order duration approximation: ΔP/P ≈ -D_mod × Δy. The convexity correction is omitted, which is reasonable for small roll-down yield changes.",
+        "binding": "soft",
+        "variables_bound": [
+          "duration",
+          "roll_down_bps"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Roll-down analysis assumes the yield curve remains unchanged over the holding period (the 'unchanged curve' assumption). This is a standard carry trade assumption.",
+        "binding": "hard",
+        "variables_bound": [
+          "roll_down_bps",
+          "hold_period"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Financing cost is computed on face value rather than market price, which is a simplification. In practice, repo financing is based on the market value of the collateral (dirty price).",
+        "binding": "soft",
+        "variables_bound": [
+          "financing_rate",
+          "face_value"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The roll_down_bps is in basis points and is converted to decimal by dividing by 10000 before multiplying by duration.",
+        "binding": "hard",
+        "variables_bound": [
+          "roll_down_bps"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When roll_down_bps = 0 (flat curve or no aging effect), the return is purely coupon income minus financing cost.",
+      "When coupon_rate equals financing_rate and roll_down_bps = 0, the carry is zero (breakeven carry).",
+      "When hold_period approaches 0, all components approach 0.",
+      "Negative roll_down_bps (inverted curve) produces negative roll-down return, reducing total carry."
+    ]
+  },
+  {
+    "function_name": "yield_curve_carry",
+    "function_context": "Computes the total yield curve carry of a bond position as the sum of three pre-computed components: coupon income earned over the holding period, roll-down return from the yield curve slope as the bond ages, and financing cost (typically negative) from funding the position.",
+    "params": {
+      "coupon_income": {
+        "precise_description": "The coupon income earned over the holding period, typically computed as the annual coupon rate times the face value times the holding period fraction. This is the contractual interest payment component of carry.",
+        "canonical_names": [
+          "Coupon Income",
+          "Coupon Carry",
+          "Interest Income"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not the coupon rate (which is a rate, not a dollar amount)",
+          "not the yield to maturity",
+          "not the total return of the bond",
+          "not accrued interest (which is the pro-rata portion between coupon dates)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "Depends on face value and coupon rate; for a 100 par bond at 5%, this is 5 per year"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Large institutional positions"
+        },
+        "invalid_conditions": [
+          "Negative coupon income for a standard fixed-rate bond"
+        ]
+      },
+      "financing_cost": {
+        "precise_description": "The cost of financing the bond position over the holding period, typically computed as -repo_rate × market_value × holding_period. This is usually a negative number representing the cash outflow for funding the long bond position.",
+        "canonical_names": [
+          "Financing Cost",
+          "Repo Cost",
+          "Funding Cost",
+          "Cost of Carry"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not the financing rate itself (which is a rate, not a dollar amount)",
+          "not the coupon income",
+          "not the total carry (which includes all three components)",
+          "not the opportunity cost of capital"
+        ],
+        "valid_range": {
+          "min": -100000,
+          "max": 0,
+          "note": "Typically negative; represents a cost. Could be slightly positive if repo rate is negative."
+        },
+        "edge_range": {
+          "min": -10000000,
+          "max": 1000,
+          "note": "Large positions or negative rate environments"
+        },
+        "invalid_conditions": [
+          "Financing cost that is positive and large would be unusual unless in a deeply negative rate environment"
+        ]
+      },
+      "roll_down": {
+        "precise_description": "The roll-down return component, representing the price appreciation (or depreciation) expected as the bond ages and its yield changes according to the current yield curve shape, assuming the curve remains unchanged. Typically computed as duration × yield change from roll-down.",
+        "canonical_names": [
+          "Roll-Down Return",
+          "Curve Roll-Down",
+          "Roll Return"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total price change from market yield movements",
+          "not the coupon income",
+          "not the financing cost",
+          "not the roll-down in basis points (this is the dollar return from roll-down)"
+        ],
+        "valid_range": {
+          "min": -50,
+          "max": 50,
+          "note": "Per 100 face value, typical roll-down returns are small relative to coupon income"
+        },
+        "edge_range": {
+          "min": -200,
+          "max": 200,
+          "note": "High-duration bonds on steep curves can have larger roll-down"
+        },
+        "invalid_conditions": [
+          "Roll-down return that is inconsistent with the yield curve shape and bond duration"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The yield curve carry decomposition assumes the yield curve remains unchanged over the holding period. This is the standard 'static curve' assumption used in carry analysis.",
+        "binding": "hard",
+        "variables_bound": [
+          "coupon_income",
+          "roll_down",
+          "financing_cost"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Total carry = coupon_income + roll_down + financing_cost. This is a simple additive decomposition with no interaction terms.",
+        "binding": "hard",
+        "variables_bound": [
+          "coupon_income",
+          "roll_down",
+          "financing_cost"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When all three components are zero, total carry is zero.",
+      "When financing_cost exactly offsets coupon_income + roll_down, carry is zero (breakeven).",
+      "Negative total carry indicates the position costs more to finance than it earns from coupon and roll-down, which is common for inverted curves or low-coupon bonds financed at high repo rates."
+    ]
+  },
+  {
+    "function_name": "spread_duration",
+    "function_context": "Computes the spread duration of a bond using the numerical finite-difference method, measuring the sensitivity of the bond's price to a parallel shift in its credit spread, analogous to the effective duration formula in the Encyclopedia of Financial Models Equation (1) but applied to spread rather than the risk-free rate.",
+    "params": {
+      "bond_price": {
+        "precise_description": "The current market price of the bond (P) before any spread perturbation. This serves as the denominator in the spread duration formula to normalize the price change into a percentage sensitivity measure. Typically expressed as a percentage of par (e.g., 102.75).",
+        "canonical_names": [
+          "Bond Price",
+          "Current Price",
+          "P",
+          "Market Price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the face value or par value",
+          "not the clean price specifically (could be either clean or dirty depending on convention)",
+          "not the model price after spread perturbation",
+          "not the price per basis point (PVBP)"
+        ],
+        "valid_range": {
+          "min": 10,
+          "max": 200,
+          "note": "As percentage of par; deeply distressed bonds can trade below 10"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 300,
+          "note": "Extreme cases for very high or very low coupon bonds"
+        },
+        "invalid_conditions": [
+          "Zero or negative bond price"
+        ]
+      },
+      "bond_price_down": {
+        "precise_description": "The bond price (P−) computed after decreasing the credit spread by the spread_shift amount. This is the repriced value of the bond under a tighter spread scenario, holding all other factors constant. Per the effective duration formula, this enters as the minuend in the numerator.",
+        "canonical_names": [
+          "P−",
+          "Price Down Spread",
+          "Spread-Shifted Price (Down)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the price after a yield decrease",
+          "not the price after a parallel term structure shift",
+          "not the original bond price"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 300,
+          "note": "Should be greater than bond_price for positive spread duration"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 300,
+          "note": "Extreme spread shifts on long-duration bonds"
+        },
+        "invalid_conditions": [
+          "Zero or negative price"
+        ]
+      },
+      "bond_price_up": {
+        "precise_description": "The bond price (P+) computed after increasing the credit spread by the spread_shift amount. This is the repriced value of the bond under a wider spread scenario, holding all other factors constant. Per the effective duration formula, this enters as the subtrahend in the numerator.",
+        "canonical_names": [
+          "P+",
+          "Price Up Spread",
+          "Spread-Shifted Price (Up)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the price after a yield increase (which would include risk-free rate changes)",
+          "not the price after a parallel term structure shift",
+          "not the original bond price"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 300,
+          "note": "Should be less than bond_price for positive spread duration"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 300,
+          "note": "Extreme spread shifts on long-duration bonds"
+        },
+        "invalid_conditions": [
+          "Zero or negative price",
+          "bond_price_up \u003e bond_price_down for a standard bond (would imply negative spread duration)"
+        ]
+      },
+      "spread_shift": {
+        "precise_description": "The magnitude of the parallel spread perturbation used in the finite-difference calculation, expressed in decimal form (e.g., 0.0001 for 1 basis point). This is analogous to 'S' in the Encyclopedia of Financial Models effective duration formula. The spread is shifted both up and down by this amount.",
+        "canonical_names": [
+          "Spread Shift",
+          "ΔS",
+          "Spread Perturbation",
+          "S"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the credit spread level itself",
+          "not the yield change",
+          "not expressed in basis points (must be in decimal)",
+          "not the OAS"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.01,
+          "note": "Typically 1bp (0.0001) to 10bp (0.001) for numerical stability"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 0.05,
+          "note": "Very small shifts may cause numerical noise; very large shifts reduce accuracy of the linear approximation"
+        },
+        "invalid_conditions": [
+          "Zero spread_shift (division by zero)",
+          "Negative spread_shift"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Spread duration = -(P+ - P-) / (2 × P × ΔS), which is the central finite-difference approximation of -(1/P) × dP/dS. This is analogous to effective duration but with respect to the credit spread rather than the risk-free rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "bond_price",
+          "bond_price_up",
+          "bond_price_down",
+          "spread_shift"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The three prices must be computed using the same valuation model and the same risk-free curve, with only the credit spread varying by ±spread_shift.",
+        "binding": "hard",
+        "variables_bound": [
+          "bond_price",
+          "bond_price_up",
+          "bond_price_down",
+          "spread_shift"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Spread duration is particularly important for corporate bonds, credit products, and any security where the credit spread is a key risk factor. For risk-free government bonds, spread duration is not meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "bond_price",
+          "spread_shift"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When spread_shift approaches zero, the formula approaches the analytical derivative -(1/P)·dP/dS, but numerical precision degrades.",
+      "When bond_price_up equals bond_price_down, spread duration is zero (price is insensitive to spread changes at this point).",
+      "Division by zero occurs if bond_price = 0 or spread_shift = 0.",
+      "For callable bonds near the call price, spread duration may be compressed similar to effective duration compression."
+    ]
+  },
+  {
+    "function_name": "clean_price",
+    "function_context": "Computes the clean (quoted) price of a bond by subtracting accrued interest from the dirty (full/invoice) price, reflecting the standard bond market convention where bonds are quoted clean but settle dirty.",
+    "params": {
+      "accrued_interest": {
+        "precise_description": "The accrued interest from the last coupon payment date to the settlement date, computed based on the day count convention applicable to the bond (e.g., 30/360, Actual/Actual). This represents the seller's earned but unpaid portion of the current coupon period that the buyer compensates at settlement.",
+        "canonical_names": [
+          "Accrued Interest",
+          "AI"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not the full coupon payment",
+          "not the dirty price",
+          "not the yield or rate",
+          "not the present value of future coupons"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "Per 100 par; maximum is approximately one full coupon payment (e.g., 5% annual coupon = 2.5 semiannual)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 15,
+          "note": "High-coupon bonds can have larger accrued interest"
+        },
+        "invalid_conditions": [
+          "Negative accrued interest",
+          "Accrued interest exceeding one full coupon period payment"
+        ]
+      },
+      "dirty_price": {
+        "precise_description": "The dirty (full or invoice) price of the bond, which is the total amount the buyer pays to the seller at settlement. It includes both the present value of future cash flows and the accrued interest from the last coupon date to the settlement date. This is the actual cash price of the bond.",
+        "canonical_names": [
+          "Dirty Price",
+          "Full Price",
+          "Invoice Price",
+          "Settlement Price"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the clean price (which excludes accrued interest)",
+          "not the face value",
+          "not the present value of coupons only (it includes principal)",
+          "not the flat price"
+        ],
+        "valid_range": {
+          "min": 10,
+          "max": 250,
+          "note": "As percentage of par for typical bonds"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 300,
+          "note": "Deeply distressed or premium bonds"
+        },
+        "invalid_conditions": [
+          "Negative dirty price"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Clean Price = Dirty Price - Accrued Interest. This is the universal bond market quoting convention. Bonds are quoted at clean prices but settle at dirty prices.",
+        "binding": "hard",
+        "variables_bound": [
+          "dirty_price",
+          "accrued_interest"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Accrued interest is zero on coupon payment dates (assuming settlement on the coupon date), making clean price equal to dirty price.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "accrued_interest"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The day count convention (30/360, Actual/Actual, Actual/360, etc.) determines how accrued interest is calculated. This function takes accrued interest as a pre-computed input.",
+        "binding": "soft",
+        "variables_bound": [
+          "accrued_interest"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When accrued_interest = 0 (settlement on a coupon date), clean price equals dirty price.",
+      "On the ex-dividend date (in markets with ex-dividend conventions), accrued interest can be negative, making clean price greater than dirty price.",
+      "For zero-coupon bonds, accrued interest is typically zero, so clean price equals dirty price."
+    ]
+  },
+  {
+    "function_name": "macaulay_duration",
+    "function_context": "Computes the Macaulay duration of a bond as the present-value-weighted average time to receive cash flows, using discrete compounding at the yield to maturity, consistent with the definition in Equation 3.15 of Interest Rate Modeling where D_mac = Σ(t_i × PV(CF_i)) / P.",
+    "params": {
+      "cash_flows": {
+        "precise_description": "An array of the bond's cash flows (coupon payments and final principal repayment) at each payment date. Each element represents the total cash flow received at the corresponding time in the 'times' array. The final element typically includes both the last coupon and the face value redemption.",
+        "canonical_names": [
+          "Cash Flows",
+          "CF",
+          "Bond Cash Flows"
+        ],
+        "source_type": "contractual",
+        "economic_type": "array",
+        "is_not": [
+          "not the present values of cash flows (these are undiscounted nominal amounts)",
+          "not the coupon rate (these are dollar amounts)",
+          "not a single cash flow (this is an array of all cash flows)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Each element should be non-negative for standard bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Large institutional positions"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "All zero cash flows (would result in zero price and division by zero)"
+        ]
+      },
+      "times": {
+        "precise_description": "An array of times in years corresponding to each cash flow in the 'cash_flows' array. Each element represents the time from the valuation date to the receipt of the corresponding cash flow. For a semiannual bond, these would be 0.5, 1.0, 1.5, ..., T.",
+        "canonical_names": [
+          "Cash Flow Times",
+          "Payment Times",
+          "T_i",
+          "Time to Cash Flow"
+        ],
+        "source_type": "contractual",
+        "economic_type": "array",
+        "is_not": [
+          "not the number of periods (these are times in years)",
+          "not the maturity alone (this is an array of all payment times)",
+          "not coupon frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Each element; up to 50 years for ultra-long bonds"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short-dated or century bonds"
+        },
+        "invalid_conditions": [
+          "Negative times",
+          "Empty array",
+          "Array length not matching cash_flows length"
+        ]
+      },
+      "ytm": {
+        "precise_description": "The yield to maturity used to discount the cash flows, expressed as a decimal per period matching the time units in the 'times' array. If times are in years and cash flows are semiannual, this should be the annual YTM (the implementation uses (1+ytm)^t for discounting). Per the textbook, this is the internal rate of return that equates the present value of all cash flows to the bond price.",
+        "canonical_names": [
+          "Yield to Maturity",
+          "YTM",
+          "y"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the semiannual yield (unless times are in semiannual periods)",
+          "not the current yield (coupon/price)",
+          "not the spot rate or zero rate",
+          "not the coupon rate"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.2,
+          "note": "Typical range for investment-grade bonds; negative yields possible in some markets"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.5,
+          "note": "Distressed bonds or hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "ytm = -1 (division by zero in discounting)",
+          "ytm \u003c -1 (negative base for exponentiation)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Macaulay duration = Σ(t_i × CF_i / (1+ytm)^t_i) / Σ(CF_i / (1+ytm)^t_i). The denominator is the bond price computed from the cash flows and YTM. This is consistent with Equation 3.15 in Interest Rate Modeling.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "times",
+          "ytm"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "For a zero-coupon bond, Macaulay duration equals the time to maturity, as noted in the textbook.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "times"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The implementation uses discrete compounding: PV = CF / (1+ytm)^t. This is consistent with the standard bond pricing convention, not continuous compounding.",
+        "binding": "hard",
+        "variables_bound": [
+          "ytm",
+          "times"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The cash_flows and times arrays must have the same length, with a one-to-one correspondence between each cash flow and its payment time.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "times"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "For a zero-coupon bond (single cash flow), Macaulay duration equals the maturity time.",
+      "When ytm = 0, all cash flows have equal present value, and duration is the simple weighted average of times weighted by cash flow amounts.",
+      "As ytm increases, Macaulay duration decreases because distant cash flows are discounted more heavily.",
+      "If all cash flows are at time 0, duration is 0.",
+      "Division by zero occurs if the sum of present values (price) is zero."
+    ]
+  },
+  {
+    "function_name": "option_adjusted_spread_oas",
+    "function_context": "Computes the Option-Adjusted Spread (OAS) of a bond by finding the constant spread that, when added to the risk-free discount factors via continuous compounding (exp(-OAS×t)), equates the average model-implied price across Monte Carlo simulation paths to the observed market price.",
+    "params": {
+      "bond_price": {
+        "precise_description": "The observed market price of the bond to which the model price is calibrated. The OAS is the spread that makes the model price (average across Monte Carlo paths of discounted cash flows with the spread adjustment) equal to this market price.",
+        "canonical_names": [
+          "Market Price",
+          "Observed Price",
+          "Bond Price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the model price (which is what the OAS calibration produces)",
+          "not the face value",
+          "not the clean price specifically (convention depends on context)",
+          "not the price of a risk-free benchmark bond"
+        ],
+        "valid_range": {
+          "min": 10,
+          "max": 200,
+          "note": "As percentage of par for typical bonds"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 300,
+          "note": "Deeply distressed or high-premium bonds"
+        },
+        "invalid_conditions": [
+          "Zero or negative bond price"
+        ]
+      },
+      "cashflows": {
+        "precise_description": "Array of bond cash flows, either a 2D array of shape (n_paths × n_times) where each row represents the cash flows along a specific Monte Carlo path (relevant for bonds with embedded options where cash flows vary by path), or a 1D array of deterministic cash flows. The function averages across paths using np.mean.",
+        "canonical_names": [
+          "Cash Flows",
+          "Path-Dependent Cash Flows",
+          "CF"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the discount factors (which are separate)",
+          "not the coupon rate",
+          "not a single cash flow amount",
+          "not the present values of cash flows"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Non-negative for standard bonds; path-dependent for callable/putable bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Large notionals"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Shape mismatch with coupon_dates or discount_factors"
+        ]
+      },
+      "coupon_dates": {
+        "precise_description": "Array of coupon payment dates expressed in years from the valuation date. These times are used in the continuous compounding spread adjustment exp(-OAS × t) applied to each cash flow's discount factor.",
+        "canonical_names": [
+          "Coupon Dates",
+          "Payment Times",
+          "Cash Flow Times"
+        ],
+        "source_type": "contractual",
+        "economic_type": "array",
+        "is_not": [
+          "not calendar dates (these are year fractions)",
+          "not the number of periods",
+          "not the maturity alone"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Year fractions from valuation date"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Very short-dated to century bonds"
+        },
+        "invalid_conditions": [
+          "Negative times",
+          "Empty array",
+          "Length mismatch with cashflows columns"
+        ]
+      },
+      "discount_factors": {
+        "precise_description": "Array of risk-free discount factors, either 2D (n_paths × n_times) for path-dependent rates from Monte Carlo simulation, or 1D for deterministic discount factors. Each element represents the present value of $1 received at the corresponding coupon_date, computed from the risk-free short rate paths without any credit spread.",
+        "canonical_names": [
+          "Discount Factors",
+          "Risk-Free Discount Factors",
+          "DF"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the zero-coupon bond prices including credit spread",
+          "not the yield curve rates",
+          "not the OAS-adjusted discount factors",
+          "not the cash flows"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Discount factors are between 0 and 1 for positive rates"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1.5,
+          "note": "Can exceed 1 in negative rate environments"
+        },
+        "invalid_conditions": [
+          "Negative discount factors",
+          "Shape mismatch with cashflows or coupon_dates"
+        ]
+      },
+      "n_paths": {
+        "precise_description": "The number of Monte Carlo simulation paths used in the OAS calculation. This determines the first dimension of the cashflows, discount_factors, and r_paths arrays. More paths improve the accuracy of the average but increase computation time.",
+        "canonical_names": [
+          "Number of Paths",
+          "Monte Carlo Paths",
+          "N"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time steps",
+          "not the number of coupon periods",
+          "not the number of bonds"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 1000000,
+          "note": "Typical Monte Carlo simulation sizes"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Single path is degenerate; very large paths for high precision"
+        },
+        "invalid_conditions": [
+          "Zero or negative n_paths",
+          "n_paths inconsistent with array dimensions"
+        ]
+      },
+      "r_paths": {
+        "precise_description": "Simulated short rate paths from a Monte Carlo interest rate model, with shape (n_paths × n_times). These are the underlying stochastic short rates used to generate the discount_factors. While passed as a parameter, the implementation does not directly use r_paths in the OAS calculation (discount_factors are used instead).",
+        "canonical_names": [
+          "Short Rate Paths",
+          "Simulated Rates",
+          "r(t)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the discount factors (which are derived from these paths)",
+          "not the yield to maturity",
+          "not the OAS",
+          "not the coupon rates"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Short rates per period; can be negative in some models"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "Shape mismatch with n_paths"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The OAS is found by solving: Σ_t [mean(CF_t) × mean(DF_t) × exp(-OAS × t)] = bond_price, using Brent's root-finding method on the interval [-0.05, 0.20]. The spread adjustment uses continuous compounding: exp(-OAS × t).",
+        "binding": "hard",
+        "variables_bound": [
+          "bond_price",
+          "cashflows",
+          "discount_factors",
+          "coupon_dates"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The implementation averages cash flows and discount factors independently across paths (mean(CF) × mean(DF)), which is an approximation. The theoretically correct approach is to average the product CF × DF across paths: mean(CF × DF). This matters when CF and DF are correlated (e.g., callable bonds).",
+        "binding": "soft",
+        "variables_bound": [
+          "cashflows",
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The Brent solver searches for OAS in [-5%, 20%]. If the true OAS falls outside this range, the function returns NaN.",
+        "binding": "hard",
+        "variables_bound": [
+          "bond_price"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "OAS is most meaningful for bonds with embedded options (callable, putable, MBS) where the option cost is removed from the spread. For option-free bonds, OAS approximates the Z-spread.",
+        "binding": "soft",
+        "variables_bound": [
+          "cashflows",
+          "bond_price"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If the model price at OAS=0 already equals the market price, OAS is zero.",
+      "If no OAS in [-5%, 20%] equates model price to market price, the function returns NaN.",
+      "For deeply distressed bonds with very low prices, the OAS will be very large and may exceed the search bound.",
+      "When n_paths = 1, the averaging is trivial and the result depends entirely on a single path realization.",
+      "When all discount_factors are 1 (zero rates), the OAS captures the entire discount."
+    ]
+  },
+  {
+    "function_name": "bond_price_from_yield",
+    "function_context": "Computes the price of a fixed-rate coupon bond from its yield to maturity using the standard present value formula: P = Σ(C/(1+y/m)^t) + F/(1+y/m)^n, where coupon payments are discounted at the periodic yield and the face value is returned at maturity, consistent with Equation 3.7/3.9 in Interest Rate Modeling.",
+    "params": {
+      "coupon_rate": {
+        "precise_description": "The annual coupon rate of the bond expressed as a decimal (e.g., 0.05 for 5%). The periodic coupon payment is computed as coupon_rate × face_value / frequency. This is the contractual fixed rate that determines the bond's periodic interest payments.",
+        "canonical_names": [
+          "Coupon Rate",
+          "Annual Coupon Rate",
+          "c"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the yield to maturity (which is the discount rate)",
+          "not the periodic coupon payment (which is rate × face / frequency)",
+          "not the current yield (coupon/price)",
+          "not a spread"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical for investment-grade bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Zero for zero-coupon bonds; high for junk bonds"
+        },
+        "invalid_conditions": [
+          "Negative coupon rate"
+        ]
+      },
+      "face_value": {
+        "precise_description": "The face (par) value of the bond, representing the principal amount repaid at maturity and the notional used to compute coupon payments. Standard values are 100 or 1000.",
+        "canonical_names": [
+          "Face Value",
+          "Par Value",
+          "Principal",
+          "F",
+          "Pr"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the market price of the bond",
+          "not the clean or dirty price",
+          "not the present value"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Standard par values"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Institutional positions"
+        },
+        "invalid_conditions": [
+          "Zero or negative face value"
+        ]
+      },
+      "frequency": {
+        "precise_description": "The number of coupon payments per year. Common values are 2 (semiannual, standard for US Treasuries and corporates), 1 (annual, common in European bonds), 4 (quarterly), or 12 (monthly). This determines the periodic coupon amount (coupon_rate × face_value / frequency) and the periodic discount rate (YTM / frequency).",
+        "canonical_names": [
+          "Coupon Frequency",
+          "m",
+          "Payments Per Year"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of periods (which is frequency × years)",
+          "not the coupon rate",
+          "not the compounding frequency for continuous compounding"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 12,
+          "note": "Annual to monthly"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Daily coupons are theoretically possible but extremely rare"
+        },
+        "invalid_conditions": [
+          "Zero or negative frequency"
+        ]
+      },
+      "n_periods": {
+        "precise_description": "The total number of remaining coupon periods until maturity. For a bond with T years to maturity and m coupons per year, n_periods = T × m. This determines the number of coupon cash flows and the final period at which the face value is returned.",
+        "canonical_names": [
+          "Number of Periods",
+          "n",
+          "Total Coupon Periods"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the years to maturity (which is n_periods / frequency)",
+          "not the coupon frequency",
+          "not the number of years"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 120,
+          "note": "1 period (about to mature) to 60 years × 2 = 120 semiannual periods"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 200,
+          "note": "Century bonds with semiannual coupons"
+        },
+        "invalid_conditions": [
+          "Zero or negative n_periods",
+          "Non-integer n_periods"
+        ]
+      },
+      "yield_to_maturity": {
+        "precise_description": "The annual yield to maturity (YTM) of the bond expressed as a decimal. This is the internal rate of return that equates the present value of all future cash flows to the bond's price. The periodic discount rate is yield_to_maturity / frequency, applied via discrete compounding: (1 + y/m)^t.",
+        "canonical_names": [
+          "Yield to Maturity",
+          "YTM",
+          "y",
+          "Bond Yield"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the coupon rate (which is the contractual rate)",
+          "not the current yield",
+          "not the spot rate or zero rate",
+          "not the spread over a benchmark"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.2,
+          "note": "Typical for investment-grade bonds; negative yields possible"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.5,
+          "note": "Distressed or hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "yield_to_maturity / frequency = -1 (division by zero in discounting)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Bond price P = Σ_{i=1}^{n} [C/(1+y/m)^i] + F/(1+y/m)^n, where C = coupon_rate × face_value / frequency. This is the standard discrete compounding bond pricing formula consistent with Equation 3.7/3.9 in Interest Rate Modeling.",
+        "binding": "hard",
+        "variables_bound": [
+          "coupon_rate",
+          "face_value",
+          "yield_to_maturity",
+          "n_periods",
+          "frequency"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "When coupon_rate equals yield_to_maturity, the bond prices at par (price = face_value). This is the par bond condition noted in the textbook (Equation 3.20).",
+        "binding": "hard",
+        "variables_bound": [
+          "coupon_rate",
+          "yield_to_maturity",
+          "face_value"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The function assumes the bond is valued on a coupon date (no accrued interest adjustment). The resulting price is a clean price equal to the dirty price.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_periods"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When coupon_rate = yield_to_maturity, the bond prices at par (price = face_value).",
+      "When coupon_rate = 0 (zero-coupon bond), price = face_value / (1 + y/m)^n.",
+      "When yield_to_maturity = 0, price = sum of all undiscounted cash flows = coupon_rate × face_value / frequency × n_periods + face_value.",
+      "When n_periods = 1, price = (C + F) / (1 + y/m), a single-period discount.",
+      "As yield_to_maturity → ∞, price → 0.",
+      "As n_periods → ∞ (perpetuity), price → C / (y/m) if face value redemption is ignored."
+    ]
+  }
+]

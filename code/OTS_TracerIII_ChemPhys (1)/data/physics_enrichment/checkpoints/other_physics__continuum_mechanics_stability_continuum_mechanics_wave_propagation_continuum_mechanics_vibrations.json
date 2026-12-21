@@ -1,0 +1,943 @@
+[
+  {
+    "function_name": "euler_buckling_load",
+    "function_context": "Computes the Euler critical buckling load P_cr (smallest buckling eigenvalue) of a slender elastic column, either via the closed form pi^2*EI/(K*L)^2 for a uniform member or as the lowest eigenvalue of a finite-difference beam-column operator for a tapered EI(x) profile.",
+    "params": {
+      "EI_callable": {
+        "precise_description": "Optional Python callable EI(x) returning the flexural rigidity profile EI = E*I (in N*m^2) as a function of axial position x along the column; used for non-prismatic/tapered/functionally-graded members. If None, a uniform profile EI = E_young*I_moment is assumed and the closed-form Euler formula is used instead of the numerical eigensolve.",
+        "canonical_names": [
+          "flexural rigidity profile EI(x)",
+          "bending stiffness function"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a scalar rigidity value (this is a function of position x)",
+          "not Young's modulus E alone (this is the product E*I)",
+          "not the second moment of area I alone",
+          "not the discretised stiffness matrix"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000000,
+          "note": "EI(x) must return strictly positive N*m^2 at every node"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000000000000,
+          "note": "very small or very large rigidities for micro- or mega-scale members"
+        },
+        "invalid_conditions": [
+          "returns non-positive EI",
+          "returns NaN/inf",
+          "not callable when expected"
+        ]
+      },
+      "E_young": {
+        "precise_description": "Young's modulus (elastic/tensile modulus) E of the column material in pascals, the slope of axial stress versus axial strain in the linear-elastic regime. Combined with the second moment of area it forms the flexural rigidity EI = E*I that resists bending; P_cr is directly proportional to E. Used only when EI_callable is None.",
+        "canonical_names": [
+          "Young's modulus E",
+          "elastic modulus"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the shear modulus G",
+          "not the bulk modulus K",
+          "not the constrained P-wave modulus M = K+4G/3",
+          "not the tangent/inelastic modulus",
+          "not a stress value"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000000,
+          "note": "Pa; ~1e9 polymers, ~2e11 steel"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 10000000000000,
+          "note": "soft gels to stiff ceramics/diamond"
+        },
+        "invalid_conditions": [
+          "E \u003c= 0",
+          "buckling stress exceeds proportional limit (theory breaks down)"
+        ]
+      },
+      "I_moment": {
+        "precise_description": "Second moment of area (area moment of inertia) I of the cross-section about the bending/weakest axis in m^4. Sets the geometric bending stiffness with P_cr proportional to I; buckling occurs about the axis of least I. Used only when EI_callable is None.",
+        "canonical_names": [
+          "second moment of area I",
+          "area moment of inertia"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the polar moment of inertia J (torsion)",
+          "not the mass moment of inertia (kg*m^2)",
+          "not the cross-sectional area A",
+          "not the radius of gyration r"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "m^4; depends on cross-section size"
+        },
+        "edge_range": {
+          "min": 1e-16,
+          "max": 10,
+          "note": "micro-struts to massive structural members"
+        },
+        "invalid_conditions": [
+          "I \u003c= 0",
+          "I taken about strong axis when weak axis governs"
+        ]
+      },
+      "K_eff": {
+        "precise_description": "Dimensionless effective-length factor K (positive) encoding the column's end restraints; scales P_cr as 1/K^2 via effective length L_eff = K*L. K=1.0 pinned-pinned (reference), 0.5 fixed-fixed (4x load), 2.0 fixed-free cantilever (1/4 load), ~0.7 fixed-pinned.",
+        "canonical_names": [
+          "effective-length factor K",
+          "end-condition coefficient"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the slenderness ratio lambda",
+          "not the radius of gyration",
+          "not the safety factor",
+          "not the stiffness K"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 2,
+          "note": "standard idealised end conditions"
+        },
+        "edge_range": {
+          "min": 0.3,
+          "max": 10,
+          "note": "partial restraints, sway frames"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0"
+        ]
+      },
+      "L_column": {
+        "precise_description": "Unsupported (free) length L of the column between supports in metres. P_cr falls as 1/L^2 making length the dominant slenderness control; combined with K it gives effective length L_eff = K*L entering the closed form.",
+        "canonical_names": [
+          "column length L",
+          "unsupported length"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the effective length L_eff = K*L (this is the physical span)",
+          "not the wavelength",
+          "not the radius of gyration"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "m; struts to tall columns"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "MEMS members to long drill strings"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0",
+          "L so short that member is stocky and yields before buckling (theory invalid)"
+        ]
+      },
+      "n": {
+        "precise_description": "Number of equally spaced grid points discretising the column from 0 to L_eff for the finite-difference eigenvalue solve (dimensionless positive integer, default 200). Larger n improves convergence of the numerical P_cr toward the analytic value; clamped to a minimum of 5.",
+        "canonical_names": [
+          "grid point count n",
+          "number of nodes"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the mode number",
+          "not the slenderness ratio",
+          "not a physical length count"
+        ],
+        "valid_range": {
+          "min": 5,
+          "max": 100000,
+          "note": "integer node count"
+        },
+        "edge_range": {
+          "min": 5,
+          "max": 1000000,
+          "note": "coarse to very fine grids"
+        },
+        "invalid_conditions": [
+          "n \u003c 5 (clamped internally)",
+          "non-integer"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear-elastic, small-deflection Euler-Bernoulli theory: the critical stress P_cr/A must remain below the material proportional/yield limit, else inelastic (tangent-modulus / Johnson) buckling governs.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_young",
+          "I_moment",
+          "L_column",
+          "K_eff"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer verify that the critical buckling stress stays below the material yield/proportional limit (slender, elastic regime)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Column is perfectly straight, prismatic (or with smooth EI(x)), concentrically loaded with no eccentricity, no shear deformation, no local/torsional/lateral-torsional buckling.",
+        "binding": "soft",
+        "variables_bound": [
+          "EI_callable",
+          "I_moment"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an ideal straight, concentrically loaded slender column with no imperfections or shear/torsional effects? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Effective length L_eff = K*L must be positive and EI positive for a real, finite buckling load.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_column",
+          "K_eff",
+          "E_young",
+          "I_moment"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_column \u003e 0 and K_eff \u003e 0 and E_young \u003e 0 and I_moment \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "L-\u003e0 or K-\u003e0 gives L_eff-\u003e0 and P_cr-\u003einfinity (member never buckles, yields instead)",
+      "L-\u003einfinity gives P_cr-\u003e0 (any small load buckles)",
+      "EI-\u003e0 gives P_cr-\u003e0",
+      "n\u003c5 clamped to 5; coarse grids overestimate eigenvalue slightly",
+      "if numerical eigensolve finds no positive eigenvalue it raises (degenerate)"
+    ]
+  },
+  {
+    "function_name": "euler_column_slenderness",
+    "function_context": "Computes the dimensionless slenderness ratio lambda = L_eff / r of a compression member, the master geometric parameter governing Euler column buckling, by dividing effective length by the radius of gyration.",
+    "params": {
+      "L_column": {
+        "precise_description": "Effective (unsupported) column length L_eff = K*L that enters the buckling formula, in metres; this argument should already incorporate the end-restraint factor K. It is the length scale over which the member can bow laterally; slenderness is directly proportional to it.",
+        "canonical_names": [
+          "effective length L_eff",
+          "K*L"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the raw physical length L (this is L_eff = K*L)",
+          "not the radius of gyration",
+          "not the wavelength",
+          "not the cross-section depth"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 200,
+          "note": "m; effective length of struts to tall columns"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "MEMS to drill strings"
+        },
+        "invalid_conditions": [
+          "L_eff \u003c= 0"
+        ]
+      },
+      "r_gyration": {
+        "precise_description": "Radius of gyration r = sqrt(I/A) of the cross-section about its weak (least second-moment) bending axis, in metres; measures how far the material area is distributed from the centroidal axis. Larger r gives a stiffer, less slender column; appears in the denominator so slenderness is inversely proportional to r.",
+        "canonical_names": [
+          "radius of gyration r",
+          "sqrt(I/A)"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the cross-section radius or diameter (this is sqrt(I/A))",
+          "not the second moment of area I",
+          "not the cross-sectional area A",
+          "not the effective length"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "m; thin sections to large structural shapes"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 10,
+          "note": "micro-struts to massive piers"
+        },
+        "invalid_conditions": [
+          "r \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "Both length and radius of gyration must be strictly positive for a finite, meaningful slenderness ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_column",
+          "r_gyration"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_column \u003e 0 and r_gyration \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Euler-Bernoulli slender-column theory applies when lambda is large (above transition slenderness lambda_1 = pi*sqrt(E/sigma_y)); for small lambda the member yields/crushes instead of elastically buckling.",
+        "binding": "soft",
+        "variables_bound": [
+          "L_column",
+          "r_gyration"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognise that the slender (large-lambda) Euler regime is required for elastic buckling, distinguishing it from short/intermediate columns? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Radius of gyration is taken about the weak (least-I) axis, which governs buckling; length already includes end-condition factor K.",
+        "binding": "soft",
+        "variables_bound": [
+          "L_column",
+          "r_gyration"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the weak-axis radius of gyration and the effective (K-adjusted) length? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r-\u003e0 gives lambda-\u003einfinity (infinitely slender, buckles at any load)",
+      "L-\u003e0 gives lambda-\u003e0 (stocky member, material failure dominates)",
+      "negative inputs give meaningless negative ratio"
+    ]
+  },
+  {
+    "function_name": "rayleigh_wave_velocity",
+    "function_context": "Computes the Rayleigh surface-wave phase velocity v_R for an isotropic traction-free elastic half-space by finding the admissible root of the Rayleigh secular cubic in eta=(v_R/v_s)^2 and returning v_s*sqrt(eta).",
+    "params": {
+      "v_p": {
+        "precise_description": "Compressional (P, dilatational/primary) bulk wave speed v_p = sqrt((K+4G/3)/rho) of the elastic medium in m/s. Enters only through kappa = (v_s/v_p)^2 (equivalently Poisson ratio); physically requires v_p \u003e v_s so 0 \u003c= nu \u003c 0.5.",
+        "canonical_names": [
+          "P-wave speed v_p",
+          "dilatational wave velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the shear speed v_s",
+          "not the Rayleigh speed v_R (the output)",
+          "not the bar/thin-rod speed sqrt(E/rho)",
+          "not a particle velocity"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 15000,
+          "note": "m/s; soils ~300, rock/metal ~6000-13000"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 50000,
+          "note": "soft media to extreme stiff solids"
+        },
+        "invalid_conditions": [
+          "v_p \u003c= v_s (violates kappa\u003c1, unphysical Poisson ratio)",
+          "v_p \u003c= 0"
+        ]
+      },
+      "v_s": {
+        "precise_description": "Shear (S, transverse) bulk wave speed v_s = sqrt(G/rho) of the elastic medium in m/s, with G the shear modulus and rho the density. Sets the overall scale since v_R = v_s*sqrt(eta) with eta slightly below 1; must be positive and strictly less than v_p.",
+        "canonical_names": [
+          "S-wave speed v_s",
+          "shear wave velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the P-wave speed v_p",
+          "not the Rayleigh speed v_R",
+          "not the longitudinal bar speed",
+          "not a group velocity (this is a phase speed)"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 8000,
+          "note": "m/s; soils to stiff solids"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 30000,
+          "note": "very soft to extreme materials"
+        },
+        "invalid_conditions": [
+          "v_s \u003c= 0",
+          "v_s \u003e= v_p"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Isotropic, homogeneous, linearly elastic, traction-free half-space; wave is non-dispersive (frequency-independent v_R).",
+        "binding": "soft",
+        "variables_bound": [
+          "v_p",
+          "v_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an isotropic homogeneous elastic half-space with a non-dispersive Rayleigh wave? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Physical admissibility requires v_p \u003e v_s (kappa\u003c1, equivalently 0\u003c=nu\u003c0.5) so vertical wavenumbers are real and the wave decays with depth.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_p",
+          "v_s"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v_p \u003e v_s and v_s \u003e 0"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "The admissible secular root lies in 0\u003ceta\u003c1 and must satisfy the un-squared secular equation (the spurious squaring root is rejected), giving v_R \u003c v_s.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_p",
+          "v_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer enforce that the Rayleigh velocity is the physical root with 0\u003cv_R/v_s\u003c1 satisfying the original secular equation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "nu-\u003e0.5 (kappa-\u003e0, incompressible) gives v_R/v_s-\u003e0.9553",
+      "nu-\u003e0 gives v_R/v_s-\u003e0.874",
+      "v_s-\u003ev_p (kappa-\u003e1) degenerate, root approaches edge of admissible window",
+      "if no admissible root found the function raises ValueError"
+    ]
+  },
+  {
+    "function_name": "stress_wave_velocity_rod",
+    "function_context": "Computes the extensional (longitudinal) thin-rod stress-wave speed v = sqrt(E/rho) for a slender elastic bar in the uniaxial-stress limit using Young's modulus and mass density.",
+    "params": {
+      "E_young": {
+        "precise_description": "Young's modulus (uniaxial-stress elastic modulus) of the rod material in pascals; slope of axial stress versus axial strain with free lateral surfaces, providing the elastic restoring stiffness in the numerator. For the thin-rod limit E is the correct modulus, NOT the constrained P-wave modulus M = K+4G/3.",
+        "canonical_names": [
+          "Young's modulus E",
+          "elastic modulus"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the constrained/uniaxial-strain modulus M=K+4G/3",
+          "not the bulk modulus K",
+          "not the shear modulus G",
+          "not a stress value",
+          "not the acoustic impedance"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000000,
+          "note": "Pa; polymers ~1e9, metals ~2e11"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 1200000000000,
+          "note": "soft solids to diamond"
+        },
+        "invalid_conditions": [
+          "E \u003c= 0"
+        ]
+      },
+      "rho": {
+        "precise_description": "Mass density of the rod material in kg/m^3; the inertia per unit volume in the denominator that resists acceleration of the medium. v scales as 1/sqrt(rho); together with E it sets the acoustic impedance Z = sqrt(E*rho).",
+        "canonical_names": [
+          "mass density rho",
+          "volumetric density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the linear (per-length) density mu",
+          "not the areal/surface density",
+          "not a number density",
+          "not charge density"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 22000,
+          "note": "kg/m^3; polymers ~1000, metals ~2700-19000"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 30000,
+          "note": "foams to dense metals"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Thin-rod (uniaxial-stress) limit: wavelength much larger than lateral dimension so lateral surfaces are stress-free and Poisson contraction is unconstrained; non-dispersive at leading order.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_young",
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the thin-rod (Young's modulus) speed and assume long wavelength compared to the rod radius (non-dispersive)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Both modulus and density must be strictly positive for a real wave speed.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_young",
+          "rho"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "E_young \u003e 0 and rho \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho-\u003e0 gives v-\u003einfinity (unphysical massless medium)",
+      "E-\u003e0 gives v-\u003e0 (no restoring stiffness)",
+      "negative E or rho yields NaN under sqrt"
+    ]
+  },
+  {
+    "function_name": "beam_natural_frequency",
+    "function_context": "Computes the n-th transverse flexural natural frequency f_n (Hz) of a slender Euler-Bernoulli beam (simply-supported or cantilever) from the modal eigenvalue (beta_n*L)^2, flexural rigidity EI, length, and linear mass density.",
+    "params": {
+      "E_young": {
+        "precise_description": "Young's modulus of the beam material in pascals; combined with the second moment of area gives the flexural rigidity EI. Enters only through the product E_young*I_moment; frequency scales as sqrt(E).",
+        "canonical_names": [
+          "Young's modulus E",
+          "elastic modulus"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the shear modulus G",
+          "not the bulk modulus",
+          "not the plate flexural rigidity D",
+          "not a stress value"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000000,
+          "note": "Pa; polymers to steel"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 1200000000000,
+          "note": "soft to ultra-stiff materials"
+        },
+        "invalid_conditions": [
+          "E \u003c= 0"
+        ]
+      },
+      "I_moment": {
+        "precise_description": "Second moment of area of the cross-section about the neutral bending axis in m^4 (e.g. b*h^3/12 rectangle, pi*d^4/64 circle). Enters only via flexural rigidity EI; frequency scales as sqrt(I).",
+        "canonical_names": [
+          "second moment of area I",
+          "area moment of inertia"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the polar moment J",
+          "not the mass moment of inertia",
+          "not the cross-sectional area A",
+          "not the radius of gyration"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "m^4"
+        },
+        "edge_range": {
+          "min": 1e-16,
+          "max": 10,
+          "note": "micro-beams to large members"
+        },
+        "invalid_conditions": [
+          "I \u003c= 0"
+        ]
+      },
+      "L_beam": {
+        "precise_description": "Free vibrating length of the beam in metres, the span over which the boundary conditions act. Frequency scales as 1/L^2 so doubling length quarters every modal frequency; fixes the dimensionless eigenvalue beta_n*L together with the boundary condition.",
+        "canonical_names": [
+          "beam length L",
+          "span"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the cross-section depth h",
+          "not the effective buckling length K*L",
+          "not a wavelength",
+          "not the radius of gyration"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "m; small bars to long spans"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "MEMS cantilevers to bridge girders"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0",
+          "L too short relative to depth (Timoshenko theory needed)"
+        ]
+      },
+      "boundary": {
+        "precise_description": "String selecting the boundary-condition eigenvalue spectrum: 'simply_supported' (pinned-pinned, beta_n*L = n*pi) or 'cantilever' (clamped-free, beta_n*L from 1.8751, 4.6941, 7.8548); any other string defaults to simply-supported. Dimensionless categorical encoding how the ends constrain deflection and slope.",
+        "canonical_names": [
+          "boundary-condition type",
+          "end-support configuration"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a numeric eigenvalue",
+          "not the mode number",
+          "not the effective-length factor K"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "categorical: 'simply_supported' or 'cantilever'"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "unrecognised strings fall back to simply_supported"
+        },
+        "invalid_conditions": [
+          "non-string input",
+          "requesting clamped-clamped/free-free (not supported, silently treated as SS)"
+        ]
+      },
+      "n_mode": {
+        "precise_description": "Mode number n = 1,2,3,... selecting the flexural overtone (fundamental n=1). Picks the dimensionless eigenvalue beta_n*L (exactly n*pi for pinned-pinned; tabulated transcendental roots for cantilever, capped at the 3rd entry). Frequency grows roughly as (beta_n*L)^2.",
+        "canonical_names": [
+          "mode number n",
+          "overtone index"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the plate half-wave numbers m,n",
+          "not the eigenvalue beta_n*L itself",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "high overtones (cantilever capped at 3rd tabulated root)"
+        },
+        "invalid_conditions": [
+          "n_mode \u003c 1",
+          "non-integer",
+          "for cantilever, n\u003e3 clamped to the 3rd root (inaccurate)"
+        ]
+      },
+      "rho_linear": {
+        "precise_description": "Mass per unit length mu = rho*A (volumetric density times cross-sectional area) of the beam in kg/m, the distributed inertia opposing the bending restoring force. Frequency scales as 1/sqrt(rho_linear); this lumped linear density must be used, not the volumetric density alone.",
+        "canonical_names": [
+          "linear mass density mu",
+          "mass per unit length"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the volumetric density rho (kg/m^3)",
+          "not the areal/surface density (kg/m^2)",
+          "not the total mass",
+          "not the cross-sectional area"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 10000,
+          "note": "kg/m; thin wires to heavy girders"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "nanobeams to massive structural members"
+        },
+        "invalid_conditions": [
+          "rho_linear \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Euler-Bernoulli thin-beam theory: large slenderness, small linear deflection, isotropic linear-elastic material, no shear deformation or rotary inertia; breaks down for short/deep beams and high modes (Timoshenko needed).",
+        "binding": "soft",
+        "variables_bound": [
+          "L_beam",
+          "I_moment",
+          "n_mode"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the slender Euler-Bernoulli regime (no shear/rotary-inertia corrections, small deflection, moderate mode number)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "No axial load (vibration-buckling interaction ignored) and undamped free vibration.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_young",
+          "I_moment",
+          "rho_linear"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume zero axial preload and undamped free flexural vibration? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Length, rigidity factors, and linear density must be positive for a real frequency.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_young",
+          "I_moment",
+          "L_beam",
+          "rho_linear"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "E_young \u003e 0 and I_moment \u003e 0 and L_beam \u003e 0 and rho_linear \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "L-\u003e0 gives f-\u003einfinity (1/L^2)",
+      "rho_linear-\u003e0 gives f-\u003einfinity",
+      "EI-\u003e0 gives f-\u003e0",
+      "cantilever n\u003e3 clamps beta_L to 7.8548, underestimating higher modes",
+      "unrecognised boundary string silently uses n*pi"
+    ]
+  },
+  {
+    "function_name": "vibration_frequency_plate",
+    "function_context": "Computes the natural cyclic frequency f_mn (Hz) of the (m,n) mode of a thin, simply-supported-on-all-edges square Kirchhoff-Love plate from flexural rigidity D, side length, areal mass density, and the two half-wave numbers.",
+    "params": {
+      "D_rigidity": {
+        "precise_description": "Flexural (bending) rigidity D of the plate in N*m, where D = E*t^3/[12*(1-nu^2)] with Young's modulus E, thickness t and Poisson ratio nu. Sets the restoring bending stiffness; frequency scales as sqrt(D); must be positive.",
+        "canonical_names": [
+          "plate flexural rigidity D",
+          "bending stiffness"
+        ],
+        "source_type": "derived",
+        "economic_type": "torque",
+        "is_not": [
+          "not Young's modulus E (this is E*t^3/[12(1-nu^2)])",
+          "not the beam flexural rigidity EI (N*m^2)",
+          "not a torque or moment despite N*m unit",
+          "not the membrane tension"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000000,
+          "note": "N*m; thin films to thick stiff plates"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "ultra-thin membranes to massive panels"
+        },
+        "invalid_conditions": [
+          "D \u003c= 0",
+          "Poisson ratio \u003e= 1 making 1-nu^2 \u003c= 0"
+        ]
+      },
+      "a_side": {
+        "precise_description": "Side length a of the square plate in metres; appears as 1/a^2 so the natural frequency falls with the square of plate size (twice the size, one-quarter frequency for the same mode). Must be positive and large compared with thickness t for the thin-plate assumption.",
+        "canonical_names": [
+          "plate side length a",
+          "edge length"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the plate thickness t",
+          "not the half-wavelength a/m",
+          "not the diagonal",
+          "not the beam length"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "m; small panels to large slabs"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "MEMS diaphragms to large structural plates"
+        },
+        "invalid_conditions": [
+          "a \u003c= 0",
+          "a not \u003e\u003e thickness (thin-plate theory invalid)"
+        ]
+      },
+      "m_mode": {
+        "precise_description": "Half-wave (mode) number m along the x-edge, a positive integer (default 1) counting sinusoidal half-waves of the deflection shape sin(m*pi*x/a). Together with n it fixes the eigenmode and number of internal nodal lines; fundamental is m=1.",
+        "canonical_names": [
+          "x-direction half-wave number m",
+          "mode index m"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the beam mode number (1D)",
+          "not the n-direction index",
+          "not the eigenvalue beta_L"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "high overtones (thin-plate theory degrades)"
+        },
+        "invalid_conditions": [
+          "m \u003c 1",
+          "non-integer"
+        ]
+      },
+      "n_mode": {
+        "precise_description": "Half-wave (mode) number n along the y-edge, a positive integer (default 1) counting half-waves of sin(n*pi*y/a). Frequency depends on m,n only through (m^2+n^2), so on a square plate modes (m,n) and (n,m) are degenerate for m!=n.",
+        "canonical_names": [
+          "y-direction half-wave number n",
+          "mode index n"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the m-direction index",
+          "not the beam mode number",
+          "not the eigenvalue"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "high overtones"
+        },
+        "invalid_conditions": [
+          "n \u003c 1",
+          "non-integer"
+        ]
+      },
+      "rho_surface": {
+        "precise_description": "Surface (areal) mass density rho_s of the plate in kg/m^2, equal to rho*t for a uniform plate of volumetric density rho and thickness t. Provides inertia per unit area; frequency scales as 1/sqrt(rho_s); must be positive.",
+        "canonical_names": [
+          "areal mass density rho_s",
+          "surface mass density rho*t"
+        ],
+        "source_type": "derived",
+        "economic_type": "density",
+        "is_not": [
+          "not the volumetric density rho (kg/m^3)",
+          "not the linear density (kg/m)",
+          "not the total plate mass",
+          "not the plate thickness"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "kg/m^2; thin films to heavy plates"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 10000000,
+          "note": "MEMS membranes to massive slabs"
+        },
+        "invalid_conditions": [
+          "rho_surface \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Classical Kirchhoff-Love thin-plate theory: small linear deflection (w\u003c\u003ct), thin plate (t\u003c\u003ca), isotropic, no membrane prestress, undamped, in-vacuo (no fluid loading), negligible shear/rotary-inertia (no Mindlin correction).",
+        "binding": "soft",
+        "variables_bound": [
+          "D_rigidity",
+          "a_side",
+          "rho_surface"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a thin, simply-supported, isotropic Kirchhoff plate in vacuo with small deflection and no membrane stress or shear corrections? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "All four edges are simply supported (SS-SS-SS-SS), giving separable sin(m*pi*x/a)*sin(n*pi*y/a) modes; other edge conditions give different spectra.",
+        "binding": "hard",
+        "variables_bound": [
+          "m_mode",
+          "n_mode",
+          "a_side"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use simply-supported (hinged) conditions on all four edges of a square plate? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Rigidity, side length, and areal density positive; mode numbers positive integers, for a real positive frequency.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_rigidity",
+          "a_side",
+          "rho_surface",
+          "m_mode",
+          "n_mode"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "D_rigidity \u003e 0 and a_side \u003e 0 and rho_surface \u003e 0 and m_mode \u003e= 1 and n_mode \u003e= 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "a-\u003e0 gives f-\u003einfinity (1/a^2)",
+      "rho_surface-\u003e0 gives f-\u003einfinity",
+      "D-\u003e0 gives f-\u003e0 (no bending stiffness, membrane limit)",
+      "large m,n drives frequency up where thin-plate theory fails",
+      "modes (m,n) and (n,m) are degenerate for m!=n on a square"
+    ]
+  }
+]

@@ -1,0 +1,234 @@
+[
+  {
+    "function_name": "burgers_cole_hopf_spectral_evolve",
+    "function_context": "Time-integrates the 1D viscous Burgers equation u_t + u u_x = nu u_xx on the 2pi-periodic line by a Fourier pseudo-spectral method-of-lines with RK45, then validates the numerical velocity field against the exact decaying Cole-Hopf benchmark u(x,t)=2 nu amp e^{-nu t} sin(x)/(1+amp e^{-nu t} cos(x)), returning sampled values, sup-norm error, and momentum drift.",
+    "params": {
+      "amp": {
+        "precise_description": "Dimensionless amplitude of the cos(x) mode in the Cole-Hopf potential phi(x,0)=1+amp*cos(x); it sets the initial velocity peak scale 2*nu*amp and the nonlinearity strength. Must lie strictly between 0 and 1 so that phi stays positive everywhere and the velocity field remains smooth and bounded.",
+        "canonical_names": [
+          "potential amplitude amp",
+          "Cole-Hopf mode amplitude"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the velocity amplitude itself (that is 2*nu*amp)",
+          "not a Fourier coefficient of u (it is the coefficient of cos(x) in the potential phi)",
+          "not the viscosity nu",
+          "not a Reynolds number"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 \u003c amp \u003c 1 strictly so phi=1+amp*cos(x) \u003e 0"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 0.99,
+          "note": "values near 1 make phi nearly vanish at x=pi, producing very sharp velocity gradients and stiffer dynamics"
+        },
+        "invalid_conditions": [
+          "amp \u003c= 0 (trivial or sign-flipped potential)",
+          "amp \u003e= 1 (phi reaches zero -\u003e singular/divergent velocity)"
+        ]
+      },
+      "n_x": {
+        "precise_description": "Number of equispaced periodic spatial grid points on [0,2pi), equal to the number of resolved Fourier modes; sets spectral resolution and the maximum (Nyquist) wavenumber k_max ~ n_x/2. Larger n_x resolves sharper gradients but increases diffusive stiffness ~ nu*k_max^2.",
+        "canonical_names": [
+          "grid size N",
+          "number of Fourier modes"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of time steps (RK45 chooses steps adaptively under max_step=0.01)",
+          "not the wavenumber k itself",
+          "not the domain length L=2pi",
+          "not the number of output samples"
+        ],
+        "valid_range": {
+          "min": 16,
+          "max": 8192,
+          "note": "even integer count of grid points; powers of 2 preferred for FFT efficiency"
+        },
+        "edge_range": {
+          "min": 8,
+          "max": 16384,
+          "note": "very large n_x increases stiffness and cost; very small n_x may under-resolve sharp internal layers"
+        },
+        "invalid_conditions": [
+          "n_x non-integer",
+          "n_x \u003c= 1",
+          "odd n_x can mishandle Nyquist mode for derivatives"
+        ]
+      },
+      "nu": {
+        "precise_description": "Kinematic viscosity / diffusion coefficient (units length^2/time) multiplying u_xx; it sets the strength of viscous smoothing relative to nonlinear steepening and acts as an inverse Reynolds/Peclet number on the nondimensional [0,2pi] domain. It controls the exp(-nu*t) decay rate of the Cole-Hopf cos mode and the internal shock-layer thickness ~nu.",
+        "canonical_names": [
+          "kinematic viscosity nu",
+          "diffusion coefficient",
+          "inverse Reynolds number"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the dynamic viscosity mu (this is kinematic, length^2/time)",
+          "not the Reynolds number (it is its inverse on this scaled domain)",
+          "not a velocity",
+          "not the decay time (decay rate is nu, time constant is 1/nu)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "positive diffusion; moderate values keep RK45 stiffness manageable"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 100,
+          "note": "very small nu yields thin steep fronts and stiff dynamics that may strain explicit RK45/max_step; large nu over-damps quickly"
+        },
+        "invalid_conditions": [
+          "nu \u003c= 0 (anti-diffusion -\u003e ill-posed, exponential blow-up)"
+        ]
+      },
+      "t_final": {
+        "precise_description": "Final integration time (units of time) at which the evolved field is returned and compared to the exact solution. Larger t_final lets the cos-mode amplitude decay further as amp*exp(-nu*t_final), flattening the velocity profile toward zero.",
+        "canonical_names": [
+          "final time t_final",
+          "integration end time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a time step dt (that is adaptive, capped by max_step=0.01)",
+          "not the period of any oscillation",
+          "not the decay time constant 1/nu",
+          "not the start time (start is 0)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "non-negative; physical decaying evolution"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "very large t_final makes the field exponentially tiny, dominated by floating-point noise"
+        },
+        "invalid_conditions": [
+          "t_final \u003c 0 (would require backward heat flow -\u003e ill-posed)"
+        ]
+      },
+      "x_sample": {
+        "precise_description": "Spatial location (units of length) in [0,2pi) at which the returned point velocity u_at_sample is reported; it is reduced modulo the period L=2pi and the grid field is periodically linearly interpolated to it. Defaults to L*0.25 = pi/2.",
+        "canonical_names": [
+          "sample position x_sample",
+          "evaluation point x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a grid index (it is a physical coordinate, interpolated)",
+          "not the shock location",
+          "not a wavenumber",
+          "not a time"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 6.283185307179586,
+          "note": "any real value; reduced modulo 2pi"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "values outside [0,2pi) are wrapped by modulo; arbitrary reals accepted"
+        },
+        "invalid_conditions": [
+          "non-finite (NaN/inf) sample location"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "The spatial domain is 2pi-periodic; the field, its derivatives, and the FFT representation assume periodicity on [0,2pi).",
+        "binding": "hard",
+        "variables_bound": [
+          "n_x",
+          "x_sample"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the domain as periodic on [0,2pi) (FFT/spectral periodicity) rather than a finite/Dirichlet interval? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The Cole-Hopf benchmark requires the potential phi=1+amp*cos(x) to remain strictly positive, i.e. 0 \u003c amp \u003c 1, ensuring a smooth bounded velocity field.",
+        "binding": "hard",
+        "variables_bound": [
+          "amp"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0.0 \u003c amp \u003c 1.0",
+        "judge_rubric": "Is amp strictly between 0 and 1 so the potential stays positive? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Diffusion must be dissipative (nu \u003e 0); the forward heat-equation evolution underlying Cole-Hopf is well-posed only for positive viscosity.",
+        "binding": "hard",
+        "variables_bound": [
+          "nu"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "nu \u003e 0.0",
+        "judge_rubric": "Is the viscosity strictly positive (dissipative)? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Total momentum integral u dx is conserved for periodic Burgers because both nonlinear flux (u^2/2)_x and viscous flux nu u_xx are perfect x-derivatives; the field has zero mean for all time.",
+        "binding": "soft",
+        "variables_bound": [
+          "amp",
+          "nu",
+          "n_x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize that periodic Burgers conserves total momentum (zero-mean field), tracked here as momentum_drift ~ 0? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temporal stability of explicit RK45 requires the time step (capped by max_step=0.01) to resolve the diffusive stiffness ~ nu*k_max^2 with k_max ~ n_x/2; too small nu with large n_x can stress the integrator.",
+        "binding": "soft",
+        "variables_bound": [
+          "nu",
+          "n_x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for diffusive stiffness scaling nu*(n_x/2)^2 constraining explicit time integration? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "u, x, t, nu must share a consistent unit system (nu has units of x^2/t, velocity u has units x/t); amp and n_x are dimensionless.",
+        "binding": "hard",
+        "variables_bound": [
+          "nu",
+          "t_final",
+          "x_sample",
+          "amp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the units consistent with nu ~ length^2/time, velocity ~ length/time, and amp/n_x dimensionless? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "amp -\u003e 1: phi=1+amp*cos(x) approaches zero near x=pi, making the velocity field develop near-singular sharp gradients; numerical and exact denominators (1+amp*e^{-nu t}cos(x)) approach zero -\u003e large/unbounded u.",
+      "amp -\u003e 0: velocity field -\u003e 0 everywhere; trivial flat solution, max_error and momentum_drift collapse to floating-point noise.",
+      "nu -\u003e 0: viscous smoothing vanishes, fronts steepen toward shock formation; spectral method loses resolution at the Nyquist scale, max_error grows, and RK45 stiffness/under-resolution can corrupt the solution.",
+      "nu large: rapid exp(-nu*t_final) decay flattens the profile toward zero before t_final.",
+      "t_final -\u003e 0: returned field equals the initial datum u0; max_error ~ machine epsilon, momentum_drift ~ 0.",
+      "t_final large: e=exp(-nu*t_final) underflows toward 0, field becomes negligibly small and dominated by round-off.",
+      "n_x large with small nu: diffusive stiffness nu*(n_x/2)^2 large -\u003e explicit RK45 with max_step=0.01 may take many steps or struggle; n_x too small under-resolves gradients raising max_error.",
+      "x_sample outside [0,2pi): wrapped via modulo and periodically interpolated, giving a well-defined value.",
+      "Denominator 1+amp*e^{-nu t}cos(x) stays positive for 0\u003camp\u003c1 since amp*e^{-nu t} \u003c 1, so the exact field is bounded for all t\u003e=0."
+    ]
+  }
+]

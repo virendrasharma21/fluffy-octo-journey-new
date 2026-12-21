@@ -1,0 +1,809 @@
+[
+  {
+    "function_name": "applied_sensor_adc_lsb",
+    "function_context": "Computes the least-significant-bit (LSB) / quantization step size Q of an ideal n-bit ADC as the full-scale input range divided by 2^n_b.",
+    "params": {
+      "V_rng": {
+        "precise_description": "Full-scale analog input span (FSR) of the ADC in volts -- the difference between the maximum and minimum analog inputs that map onto codes (e.g. 5 V for 0-5 V unipolar, 20 V for +/-10 V bipolar). It is the numerator the converter partitions into equal steps, so LSB scales linearly with it.",
+        "canonical_names": [
+          "full-scale range FSR",
+          "input voltage span V_range"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the LSB/step size itself (this is the total span being divided)",
+          "not the reference voltage V_ref unless it equals the span",
+          "not a single endpoint voltage (this is the max-minus-min difference)",
+          "not the RMS quantization noise"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000,
+          "note": "positive full-scale span in volts for practical converters"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "microvolt micro-input or kilovolt high-voltage front ends"
+        },
+        "invalid_conditions": [
+          "V_rng \u003c= 0 (a span must be strictly positive)"
+        ]
+      },
+      "n_b": {
+        "precise_description": "Resolution of the converter in bits (number of binary output digits), a positive integer that sets the number of discrete codes 2^n_b into which V_rng is partitioned. Each additional bit halves the LSB and adds ~6.02 dB of ideal SQNR; it appears in the exponent 2^n_b.",
+        "canonical_names": [
+          "bit depth n",
+          "ADC resolution (bits)"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of codes 2^n (this is the exponent n)",
+          "not the effective number of bits ENOB (this is nominal/ideal resolution)",
+          "not the byte width",
+          "not the sample rate or word length in samples"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 32,
+          "note": "common ADC resolutions 8-24 bits"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 64,
+          "note": "1-bit sigma-delta to 64-bit hypothetical accumulators"
+        },
+        "invalid_conditions": [
+          "n_b \u003c= 0",
+          "non-integer bit count is physically meaningless for code count"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Ideal uniform (linear) quantizer assumed with negligible DNL/INL, offset and gain error.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_rng",
+          "n_b"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an ideal linear quantizer with negligible DNL/INL and offset/gain error? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Bit depth must be a positive integer and the range strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_rng",
+          "n_b"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "V_rng \u003e 0 and n_b \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "n_b -\u003e 0 gives LSB = V_rng (single code, no resolution)",
+      "n_b -\u003e infinity drives LSB -\u003e 0 (continuous limit)",
+      "V_rng -\u003e 0 gives zero LSB (no measurable span)",
+      "very large n_b risks floating-point underflow of 2^n_b"
+    ]
+  },
+  {
+    "function_name": "landau_damping_rate",
+    "function_context": "Computes the collisionless Landau damping rate gamma_L of an electrostatic Langmuir wave from the velocity-distribution slope at the resonant phase velocity using the Bohm-Gross frequency and the longitudinal dielectric derivative.",
+    "params": {
+      "df0_dv_func": {
+        "precise_description": "Optional callable returning the analytic velocity derivative df0/dv(v) of the reduced 1D electron distribution (units s^2/m^2), evaluated at the resonant phase velocity. Its sign at v_ph decides damping (negative slope) versus growth (positive slope). If omitted it is computed by symmetric central finite difference of f0_func with step 1e-4 v_th_e.",
+        "canonical_names": [
+          "distribution slope df0/dv",
+          "velocity-derivative of reduced distribution"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the distribution f0 itself (this is its derivative)",
+          "not the 3D distribution gradient (this is the 1D reduced df0/dv)",
+          "not evaluated at the bulk velocity (it is evaluated at v_ph)",
+          "not a dimensionless slope (carries units s^2/m^2)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "callable; slope value can be either sign"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "reversed-slope (bump-on-tail) gives positive values"
+        },
+        "invalid_conditions": [
+          "non-callable when provided",
+          "inconsistent with the f0 normalization"
+        ]
+      },
+      "f0_func": {
+        "precise_description": "Optional callable returning the normalised 1D reduced electron velocity distribution f0(v) with integral f0 dv = 1 (units s/m). Default is the Maxwellian set by v_th_e. A non-Maxwellian f0 (flat-top, kappa tail, bump-on-tail, beam) models enhanced/reduced damping or inverse Landau growth.",
+        "canonical_names": [
+          "reduced electron distribution f0(v)",
+          "1D velocity distribution function"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the 3D distribution (this is the reduced 1D projection)",
+          "not an unnormalised number density (integral is unity)",
+          "not the slope df0/dv (this is f0 itself)",
+          "not the energy distribution (it is over velocity)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "callable; f0 \u003e= 0 with integral 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "sharply structured beams/kappa tails permitted"
+        },
+        "invalid_conditions": [
+          "negative distribution values",
+          "non-normalised integral",
+          "non-callable when provided"
+        ]
+      },
+      "k_wave": {
+        "precise_description": "Wavenumber of the electrostatic Langmuir wave in m^-1 (k = 2 pi / wavelength). It enters as omega_pe^2/k^2 and through the dimensionless k*lambda_D = k v_th_e/omega_pe that governs how many particles sit near resonance. Small k gives exponentially weak damping; k*lambda_D ~ 1 gives strong damping.",
+        "canonical_names": [
+          "wavenumber k",
+          "wave vector magnitude"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the angular frequency (this is spatial wavenumber)",
+          "not the wavelength (it is its 2pi reciprocal)",
+          "not the Debye-normalised k*lambda_D (that is dimensionless)",
+          "not the phase velocity"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "physical Langmuir wavenumbers in m^-1"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000000,
+          "note": "very long wavelength to near-Debye-scale waves"
+        },
+        "invalid_conditions": [
+          "k_wave \u003c= 0 (division by k^2 diverges; resonance undefined)"
+        ]
+      },
+      "omega_pe": {
+        "precise_description": "Electron plasma (Langmuir) angular frequency omega_pe = sqrt(n_e e^2/(eps0 m_e)) in rad/s. It sets the overall amplitude of the rate (gamma_L scales with omega_pe^2/k^2) and, with k v_th_e, fixes the Bohm-Gross resonance frequency; it is the natural oscillation frequency of the electron fluid.",
+        "canonical_names": [
+          "electron plasma frequency omega_pe",
+          "Langmuir angular frequency"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the cyclotron frequency (no magnetic field here)",
+          "not the real wave frequency omega_r (that includes the thermal Bohm-Gross term)",
+          "not the collision frequency",
+          "not the ion plasma frequency"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000000,
+          "note": "rad/s for laboratory and space plasmas"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 10000000000000000,
+          "note": "tenuous space plasma to dense laser-plasma"
+        },
+        "invalid_conditions": [
+          "omega_pe \u003c= 0 (unphysical plasma frequency)"
+        ]
+      },
+      "v_th_e": {
+        "precise_description": "Electron thermal speed in m/s, here v_th_e = sqrt(k_B T_e/m_e), the speed appearing in the default Maxwellian f0 = exp(-v^2/(2 v_th_e^2))/(sqrt(2 pi) v_th_e). It sets the Maxwellian width, the thermal term 3 k^2 v_th_e^2 in the Bohm-Gross frequency, and the Debye length lambda_D = v_th_e/omega_pe.",
+        "canonical_names": [
+          "electron thermal speed v_th,e",
+          "thermal velocity sqrt(k_B T_e/m_e)"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the resonant phase velocity v_ph (that is omega_r/k)",
+          "not the most-probable speed sqrt(2 k_B T_e/m_e) (this convention has no factor 2)",
+          "not the ion thermal speed",
+          "not the drift velocity"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 100000000,
+          "note": "m/s for eV-to-keV electron temperatures"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 290000000,
+          "note": "cold plasma to relativistic-approaching speeds (model is non-relativistic)"
+        },
+        "invalid_conditions": [
+          "v_th_e \u003c= 0",
+          "v_th_e approaching c violates the non-relativistic kinetic model"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear Vlasov-Poisson kinetic theory with the Landau contour; valid for small-amplitude (non-trapping) waves only.",
+        "binding": "hard",
+        "variables_bound": [
+          "omega_pe",
+          "k_wave",
+          "v_th_e"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the wave in the linear small-amplitude (no particle trapping) Vlasov regime? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Weak-damping / cold-plus-thermal dielectric approximation d eps_r/d omega ~ 2 omega_pe^2/omega_r^3 with Bohm-Gross omega_r; accurate mainly for k*lambda_D \u003c\u003c 1.",
+        "binding": "soft",
+        "variables_bound": [
+          "omega_pe",
+          "k_wave",
+          "v_th_e"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict to the weak-damping, small k*lambda_D Langmuir regime where the Bohm-Gross dielectric approximation holds? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Wavenumber must be strictly positive to define resonance and avoid division by k^2.",
+        "binding": "hard",
+        "variables_bound": [
+          "k_wave"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "k_wave \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic electrons: v_th_e and v_ph much less than c.",
+        "binding": "soft",
+        "variables_bound": [
+          "v_th_e",
+          "omega_pe",
+          "k_wave"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v_th_e \u003c 2.99792458e8"
+      }
+    ],
+    "edge_case_behavior": [
+      "k_wave -\u003e 0 makes omega_pe^2/k^2 diverge (no damping definable for infinite wavelength)",
+      "Maxwellian default gives negative slope at super-thermal v_ph hence negative (damping) gamma_L",
+      "reversed-slope distribution gives positive gamma_L (instability)",
+      "k*lambda_D -\u003e 1 yields order-omega_pe strong damping where the weak-damping formula degrades",
+      "finite-difference slope inaccurate for sharply peaked f0 unless df0_dv_func supplied"
+    ]
+  },
+  {
+    "function_name": "hall_sensor_voltage",
+    "function_context": "Computes the classical low-field Hall voltage of a thin current-carrying plate, V_H = I*B/(n_carrier*e_charge*t), transverse to both bias current and normal magnetic field.",
+    "params": {
+      "B": {
+        "precise_description": "Component of magnetic flux density perpendicular to the plane of the Hall element (normal to the current sheet), in tesla. Only the normal projection produces V_H, which is linear in B in the classical low-field regime (Hall angle mu*B \u003c\u003c 1); its sign distinguishes field direction.",
+        "canonical_names": [
+          "magnetic flux density B",
+          "normal field component B_perp"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the magnetic field strength H (this is B in tesla)",
+          "not the total field vector (only the normal component)",
+          "not the in-plane component (which produces no Hall voltage)",
+          "not magnetic flux Phi"
+        ],
+        "valid_range": {
+          "min": -2,
+          "max": 2,
+          "note": "tesla, classical low-field linear regime"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "high-field labs; quantum Hall regime departs from this formula"
+        },
+        "invalid_conditions": [
+          "|B| so large that mu*B is not \u003c\u003c 1, violating the linear low-field assumption"
+        ]
+      },
+      "I": {
+        "precise_description": "Bias (excitation) current driven longitudinally through the Hall plate, in amperes. V_H is linearly proportional to I; larger drive raises sensitivity but increases ohmic self-heating and offset. Its sign sets the polarity reference of the measured voltage.",
+        "canonical_names": [
+          "bias current I",
+          "excitation current"
+        ],
+        "source_type": "defined",
+        "economic_type": "current",
+        "is_not": [
+          "not the Hall (transverse) current (this is the longitudinal drive)",
+          "not the current density J",
+          "not the leakage current",
+          "not an AC RMS unless specified (treated as instantaneous)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "amperes; mA-scale typical for Hall plates"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 100,
+          "note": "high-current Hall sensors with self-heating concerns"
+        },
+        "invalid_conditions": [
+          "currents large enough to cause thermal runaway or non-ohmic behavior"
+        ]
+      },
+      "n_carrier": {
+        "precise_description": "Volume number density of mobile charge carriers in the conductor, in m^-3. It sets the Hall coefficient R_H = 1/(n*e) and thus device sensitivity (lower n gives larger V_H), explaining why low-doped semiconductors and 2DEGs outperform metals. Magnitude assumed positive; carrier sign carried by the physics not this value.",
+        "canonical_names": [
+          "carrier concentration n",
+          "charge-carrier number density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not a mass density (this is number per cubic metre)",
+          "not the dopant concentration unless fully ionised",
+          "not the sheet density (this is volumetric)",
+          "not the Hall coefficient itself (its reciprocal times 1/e)"
+        ],
+        "valid_range": {
+          "min": 10000000000000000000,
+          "max": 1e+29,
+          "note": "m^-3 from semiconductors to metals"
+        },
+        "edge_range": {
+          "min": 1000000000000000,
+          "max": 1e+30,
+          "note": "lightly doped semiconductors to degenerate metals"
+        },
+        "invalid_conditions": [
+          "n_carrier \u003c= 0 (divergent or unphysical)"
+        ]
+      },
+      "t": {
+        "precise_description": "Thickness of the Hall plate measured along the applied field B, in metres. V_H is inversely proportional to t, so thin films and 2D sheets maximize signal; the in-plane width cancels and does not appear in the formula.",
+        "canonical_names": [
+          "plate thickness t",
+          "sensor thickness along B"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the plate width w (which cancels out)",
+          "not the plate length along the current",
+          "not the depletion-layer thickness",
+          "not the active area"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "metres, nm thin films to mm slabs"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.1,
+          "note": "atomic-scale 2D sheets to thick bulk samples"
+        },
+        "invalid_conditions": [
+          "t \u003c= 0 (division by zero / unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Classical low-field single-carrier ohmic Hall effect: uniform thin slab, B normal to current sheet, isotropic single-band conduction, Hall angle mu*B \u003c\u003c 1, no quantum Hall plateaus or thermomagnetic corrections.",
+        "binding": "soft",
+        "variables_bound": [
+          "B",
+          "I",
+          "n_carrier",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the classical low-field single-carrier Hall regime (mu*B \u003c\u003c 1, no quantum Hall)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Steady-state transverse force balance: accumulated Hall field exactly cancels Lorentz deflection.",
+        "binding": "hard",
+        "variables_bound": [
+          "B",
+          "I",
+          "n_carrier",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the steady-state Hall force-balance result V_H = I*B/(n e t)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Carrier density and thickness strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_carrier",
+          "t"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "n_carrier \u003e 0 and t \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "t -\u003e 0 makes V_H diverge (idealised infinitely thin sheet)",
+      "n_carrier -\u003e 0 (insulator) makes V_H diverge unphysically",
+      "B = 0 or I = 0 gives zero Hall voltage",
+      "very high B departs from linear formula into quantum Hall plateaus"
+    ]
+  },
+  {
+    "function_name": "applied_inverter_noise_margin",
+    "function_context": "Computes the static high- and low-level DC noise margins of a digital gate as the tuple (V_OH - V_IH, V_IL - V_OL).",
+    "params": {
+      "V_IH": {
+        "precise_description": "Input HIGH threshold voltage in volts: the minimum input the receiving gate reliably interprets as logic 1, the upper unity-gain point (dVout/dVin = -1) of the VTC. It is subtracted from V_OH to give the high-level noise margin NM_H = V_OH - V_IH.",
+        "canonical_names": [
+          "input-high threshold V_IH",
+          "upper unity-gain input voltage"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the output-high V_OH (this is an input receiver threshold)",
+          "not the input-low threshold V_IL (V_IH \u003e V_IL)",
+          "not the switching threshold V_M",
+          "not the supply V_DD"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "volts within the supply rail"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 15,
+          "note": "legacy 12-15 V logic families"
+        },
+        "invalid_conditions": [
+          "V_IH \u003c V_IL (violates VTC ordering)",
+          "V_IH outside [0, V_DD]"
+        ]
+      },
+      "V_IL": {
+        "precise_description": "Input LOW threshold voltage in volts: the maximum input the receiving gate reliably interprets as logic 0, the lower unity-gain point of the VTC. It anchors the low-level margin NM_L = V_IL - V_OL, with V_IL \u003c V_IH.",
+        "canonical_names": [
+          "input-low threshold V_IL",
+          "lower unity-gain input voltage"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the output-low V_OL (this is an input receiver threshold)",
+          "not the input-high threshold V_IH (V_IL \u003c V_IH)",
+          "not the switching threshold V_M",
+          "not ground reference"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "volts within the supply rail"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 15,
+          "note": "legacy higher-voltage families"
+        },
+        "invalid_conditions": [
+          "V_IL \u003e V_IH",
+          "V_IL outside [0, V_DD]"
+        ]
+      },
+      "V_OH": {
+        "precise_description": "Output HIGH voltage in volts: the minimum guaranteed worst-case voltage the driving gate produces for logic 1, the upper anchor of NM_H = V_OH - V_IH. Larger V_OH (closer to V_DD) widens the HIGH margin.",
+        "canonical_names": [
+          "output-high voltage V_OH"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the input-high threshold V_IH (this is a driver output)",
+          "not the output-low V_OL",
+          "not the supply rail V_DD (typically slightly below it)",
+          "not a peak transient overshoot"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "volts, near upper rail for valid HIGH"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 15,
+          "note": "higher-voltage logic families"
+        },
+        "invalid_conditions": [
+          "V_OH \u003c V_IH yields negative NM_H (invalid restoring logic)"
+        ]
+      },
+      "V_OL": {
+        "precise_description": "Output LOW voltage in volts: the maximum guaranteed worst-case voltage the driving gate produces for logic 0, subtracted from V_IL to form NM_L = V_IL - V_OL. Smaller V_OL (closer to ground) widens the LOW margin.",
+        "canonical_names": [
+          "output-low voltage V_OL"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the input-low threshold V_IL (this is a driver output)",
+          "not the output-high V_OH",
+          "not ground exactly (a small positive residual)",
+          "not a transient undershoot"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "volts, near ground for valid LOW"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 15,
+          "note": "negative-logic families or higher rails"
+        },
+        "invalid_conditions": [
+          "V_OL \u003e V_IL yields negative NM_L (invalid restoring logic)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Static (DC) noise-margin definition from the voltage transfer characteristic; dynamic/transient noise immunity not captured.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_OH",
+          "V_IH",
+          "V_IL",
+          "V_OL"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat these as static DC VTC levels rather than dynamic transient margins? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "For valid restoring logic both margins must be strictly positive and the ordering V_OL \u003c V_IL \u003c V_IH \u003c V_OH must hold.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_OH",
+          "V_IH",
+          "V_IL",
+          "V_OL"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "V_OL \u003c V_IL and V_IL \u003c V_IH and V_IH \u003c V_OH"
+      }
+    ],
+    "edge_case_behavior": [
+      "V_OH = V_IH gives zero high margin (marginal logic)",
+      "V_IL = V_OL gives zero low margin",
+      "either margin negative indicates non-restoring/invalid logic",
+      "worst-case static immunity is min(NM_H, NM_L)"
+    ]
+  },
+  {
+    "function_name": "piezoelectric_charge_coefficient",
+    "function_context": "Computes the piezoelectric charge coefficient d = Q/F, the short-circuit electrode charge generated per unit applied mechanical force in the direct piezoelectric effect.",
+    "params": {
+      "F_force": {
+        "precise_description": "Applied mechanical force F in newtons acting along the relevant piezoelement axis (e.g. parallel to poling for d33, transverse for d31). It is the mechanical stimulus and denominator of the coefficient, assumed quasi-static, uniformly distributed over the active electrode area, and below the depoling stress (linear regime).",
+        "canonical_names": [
+          "applied force F",
+          "mechanical load"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the mechanical stress T (this is total force, not force per area)",
+          "not the pressure (newtons, not pascals)",
+          "not the resulting charge Q",
+          "not a dynamic resonant force (assumed quasi-static)"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 100000,
+          "note": "newtons, micro-loads to large transducer forces"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 10000000,
+          "note": "pico-newton AFM forces to high-power ultrasonic drive"
+        },
+        "invalid_conditions": [
+          "F_force = 0 (divergent coefficient)",
+          "force exceeding depoling stress (nonlinear/hysteretic regime)"
+        ]
+      },
+      "Q_charge": {
+        "precise_description": "Electric charge Q in coulombs liberated on the device electrodes under short-circuit (or low-impedance charge-amplifier) conditions in response to the applied force; the surface bound charge from stress-induced change in remanent polarization, the integral of electric displacement over the electrode area. It is the numerator of the coefficient and its sign follows the poling direction.",
+        "canonical_names": [
+          "generated charge Q",
+          "short-circuit piezoelectric charge"
+        ],
+        "source_type": "measured",
+        "economic_type": "charge",
+        "is_not": [
+          "not the open-circuit voltage (this is short-circuit charge)",
+          "not the electric displacement D (this is integrated charge, not per area)",
+          "not the free polarization without electrodes",
+          "not a converse-effect quantity"
+        ],
+        "valid_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "coulombs; pC-to-uC for typical piezoelements"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "high-power transducer charge levels"
+        },
+        "invalid_conditions": [
+          "measured under open circuit instead of short circuit (would give voltage not charge response)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear, small-signal, quasi-static piezoelectric regime below the Curie temperature, away from resonance, below depoling field and stress.",
+        "binding": "soft",
+        "variables_bound": [
+          "Q_charge",
+          "F_force"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the linear, quasi-static, small-signal direct piezoelectric regime below depoling and resonance? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Charge measured under short-circuit (or low-impedance charge-amplifier) electrical conditions.",
+        "binding": "hard",
+        "variables_bound": [
+          "Q_charge"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume short-circuit (charge-mode) electrical boundary conditions? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Applied force must be nonzero to define the coefficient.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_force"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "F_force != 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "F_force -\u003e 0 makes d diverge (undefined)",
+      "sign of Q relative to F sets sign of d (poling direction)",
+      "large F into depoling stress invalidates the linear constitutive ratio",
+      "near resonance the quasi-static d is not meaningful"
+    ]
+  },
+  {
+    "function_name": "applied_piezoresistive_coefficient",
+    "function_context": "Computes the piezoresistive gauge factor GF = (Delta_R/R)/epsilon, the dimensionless strain sensitivity of a resistive strain gauge.",
+    "params": {
+      "delta_R_R": {
+        "precise_description": "Fractional change in electrical resistance Delta_R/R = (R - R_0)/R_0 relative to the unstrained resistance R_0, dimensionless (often in ppm or percent). It is the directly measured electrical signal, typically the unbalanced output of a Wheatstone bridge; its sign tracks strain for positive-GF gauges and is opposite for negative-GF (p-type vs n-type) materials.",
+        "canonical_names": [
+          "fractional resistance change Delta_R/R",
+          "relative resistance change"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute resistance R or R_0 (this is the fractional change)",
+          "not the bridge output voltage directly (it is the derived fractional resistance)",
+          "not the resistivity change d_rho/rho alone (includes geometric term)",
+          "not the strain"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "dimensionless, small-strain fractional change"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "high-GF semiconductor gauges at large strain"
+        },
+        "invalid_conditions": [
+          "values outside linear small-strain elasticity break the constant-GF assumption"
+        ]
+      },
+      "epsilon_strain": {
+        "precise_description": "Applied mechanical longitudinal engineering strain epsilon = Delta_L/L, dimensionless and usually quoted in microstrain (1 ustrain = 1e-6); positive in tension, negative in compression. It is the physical quantity to be inferred, must be nonzero (formula diverges as epsilon -\u003e 0), and is assumed small with full strain transfer to the sensing element.",
+        "canonical_names": [
+          "longitudinal strain epsilon",
+          "engineering strain Delta_L/L"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not stress (this is strain, not pascals)",
+          "not the transverse strain (this is the longitudinal axial strain)",
+          "not true/logarithmic strain (engineering strain)",
+          "not the fractional resistance change"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.01,
+          "note": "dimensionless, small-strain linear-elastic regime"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "near yield strain for ductile materials"
+        },
+        "invalid_conditions": [
+          "epsilon_strain = 0 (divergent GF)",
+          "strain beyond elastic limit (plastic/nonlinear regime)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear elasticity, small uniaxial strain, isothermal operation with temperature drift compensated, and full strain transfer from substrate to sensing element.",
+        "binding": "soft",
+        "variables_bound": [
+          "delta_R_R",
+          "epsilon_strain"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume linear-elastic small uniaxial strain, isothermal, fully transferred to the gauge? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Strain must be nonzero to define the gauge factor.",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_strain"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "epsilon_strain != 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "epsilon_strain -\u003e 0 makes GF diverge (undefined)",
+      "negative-GF semiconductors give opposite-sign delta_R_R for positive strain",
+      "GF ~ 2 for metal foil, ~50-200 for semiconductors",
+      "beyond elastic limit GF is no longer constant"
+    ]
+  }
+]

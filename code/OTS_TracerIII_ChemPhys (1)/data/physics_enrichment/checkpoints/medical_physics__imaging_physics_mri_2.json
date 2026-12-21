@@ -1,0 +1,887 @@
+[
+  {
+    "function_name": "mri_snr_scaling",
+    "function_context": "Computes the new MRI SNR after a protocol change by scaling a reference SNR with the voxel-volume ratio, sqrt of the NEX ratio, and inverse sqrt of the receiver-bandwidth ratio.",
+    "params": {
+      "SNR_ref": {
+        "precise_description": "Baseline signal-to-noise ratio of the original acquisition in arbitrary SNR units (mean signal divided by noise standard deviation). It carries all fixed factors not captured by the three dimensionless ratios: field strength, coil sensitivity/loading, sequence contrast weighting, proton density, and parallel-imaging g-factor.",
+        "canonical_names": [
+          "reference SNR",
+          "SNR_ref",
+          "baseline signal-to-noise ratio"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the returned new SNR (this is the input baseline before scaling)",
+          "not a per-voxel signal amplitude (this is already a signal/noise ratio)",
+          "not the contrast-to-noise ratio CNR",
+          "not the SNR-per-unit-time metric"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "non-negative; typical clinical voxel SNR ~5 to a few hundred"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "very high SNR in averaged or large-voxel acquisitions"
+        },
+        "invalid_conditions": [
+          "negative SNR is unphysical"
+        ]
+      },
+      "bw_ratio": {
+        "precise_description": "Ratio of new-to-old per-pixel receiver readout bandwidth (dimensionless). Enters as 1/sqrt(bw_ratio) because integrated Johnson-Nyquist noise variance is proportional to sampling bandwidth, so narrowing bandwidth raises SNR but lengthens readout time and increases chemical-shift/susceptibility displacement.",
+        "canonical_names": [
+          "bandwidth ratio",
+          "BW_new/BW_old"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute receiver bandwidth in Hz (this is a ratio)",
+          "not the transmit bandwidth or RF pulse bandwidth",
+          "not the readout time ratio (it is the inverse of that)",
+          "not the voxel or NEX ratio"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "strictly positive; commonly 0.5 to 4"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000,
+          "note": "extreme bandwidth retuning"
+        },
+        "invalid_conditions": [
+          "zero or negative ratio (division and sqrt undefined / unphysical)"
+        ]
+      },
+      "nex_ratio": {
+        "precise_description": "Ratio of new-to-old number of excitations / signal averages (NEX/NSA), dimensionless. Enters under a square root because coherent signal grows proportional to N while uncorrelated thermal noise grows proportional to sqrt(N); doubling NEX raises SNR by sqrt(2) at the cost of doubling that portion of scan time.",
+        "canonical_names": [
+          "NEX ratio",
+          "NSA ratio",
+          "averages ratio"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute NEX count (this is a ratio of new/old)",
+          "not the acceleration factor R",
+          "not the bandwidth or voxel ratio",
+          "not the scan-time ratio directly"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "strictly positive; commonly 0.25 to 8"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000,
+          "note": "extreme averaging changes"
+        },
+        "invalid_conditions": [
+          "zero or negative ratio (sqrt undefined / unphysical)"
+        ]
+      },
+      "voxel_ratio": {
+        "precise_description": "Ratio of new-to-old voxel volume (new dx*dy*dz divided by old), dimensionless. Enters linearly because detected signal is proportional to the number of spins in the voxel while thermal noise per voxel is volume-independent; halving voxel volume halves SNR.",
+        "canonical_names": [
+          "voxel volume ratio",
+          "V_new/V_old"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an absolute voxel volume in m^3 (this is a ratio)",
+          "not a linear dimension ratio (this is the full 3D volume ratio)",
+          "not the field-of-view ratio",
+          "not the matrix-size ratio"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "strictly positive; commonly 0.1 to 10"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10000,
+          "note": "extreme resolution changes"
+        },
+        "invalid_conditions": [
+          "zero or negative volume ratio is unphysical"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid only in the thermal-noise-dominated regime where noise is white and Gaussian, not motion-, flow-, or physiological-noise-limited.",
+        "binding": "soft",
+        "variables_bound": [
+          "SNR_ref",
+          "bw_ratio",
+          "nex_ratio",
+          "voxel_ratio"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume Johnson-Nyquist thermal-noise-dominated (white, Gaussian) acquisition rather than physiological/motion-limited SNR? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Field strength, coil geometry/loading, sequence type, T1/T2/PD weighting, and parallel-imaging g-factor are held fixed and enter only through SNR_ref.",
+        "binding": "hard",
+        "variables_bound": [
+          "SNR_ref"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were all fixed factors (B0, coil, sequence, contrast, g-factor) held constant between the two acquisitions? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "All three ratios must be strictly positive for the square root and division to be real and meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "bw_ratio",
+          "nex_ratio",
+          "voxel_ratio"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "bw_ratio \u003e 0 and nex_ratio \u003e 0 and voxel_ratio \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "bw_ratio -\u003e 0 gives diverging SNR (unphysical infinite SNR)",
+      "nex_ratio -\u003e 0 gives zero SNR",
+      "voxel_ratio -\u003e 0 gives zero SNR",
+      "all ratios = 1 returns SNR_ref unchanged",
+      "negative ratios produce NaN under sqrt"
+    ]
+  },
+  {
+    "function_name": "mri_parallel_imaging_g_factor",
+    "function_context": "Computes the dimensionless SNR-retention fraction of accelerated parallel-imaging MRI as 1/(g*sqrt(R)), the Pruessmann SENSE relation, giving the fraction of fully-sampled SNR preserved.",
+    "params": {
+      "R_acceleration": {
+        "precise_description": "Acceleration (reduction) factor R, the integer-like ratio by which phase-encoding lines / acquired k-space samples are reduced (R=1,2,3,...), dimensionless and \u003e= 1. It sets both the time savings (acquisition time ~ 1/R) and the sqrt(R) intrinsic SNR loss from fewer samples; must not exceed the number of independent receive coil elements.",
+        "canonical_names": [
+          "acceleration factor R",
+          "reduction factor",
+          "SENSE factor"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the g-factor (this is the sampling reduction, not noise amplification)",
+          "not the number of coil channels",
+          "not the NEX averages",
+          "not the field-of-view reduction in mm"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 8,
+          "note": "typically 1 to 4 in-plane; up to ~8 with many channels"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 16,
+          "note": "high acceleration with large arrays / multiband combinations"
+        },
+        "invalid_conditions": [
+          "R \u003c 1 is unphysical (would imply oversampling, not acceleration)",
+          "R exceeding coil element count cannot be unfolded"
+        ]
+      },
+      "g_coil": {
+        "precise_description": "Geometry (g) factor at the pixel/region of interest, a dimensionless local noise-amplification factor with g \u003e= 1, set by the conditioning of the coil-sensitivity unfolding inverse (E^H Psi^-1 E). g=1 is the ideal lossless case; g grows where array sensitivity profiles become nearly degenerate (often near image center, rising with R).",
+        "canonical_names": [
+          "geometry factor g",
+          "g-factor",
+          "noise amplification factor"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the acceleration factor R (this is noise-amplification, not sampling reduction)",
+          "not the gyromagnetic ratio gamma",
+          "not a global scalar (it is spatially varying, evaluated at a pixel)",
+          "not the receiver gain"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 5,
+          "note": "g \u003e= 1; typically 1.0 to 2.5 in usable regions"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 20,
+          "note": "very high g near image center at large R"
+        },
+        "invalid_conditions": [
+          "g \u003c 1 violates the noise-amplification lower bound",
+          "g = 0 gives division by zero"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Acceleration factor R must not exceed the number of independent receive coil elements available to unfold aliasing.",
+        "binding": "hard",
+        "variables_bound": [
+          "R_acceleration"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the acceleration factor R less than or equal to the number of independent receive coil channels? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "g-factor is bounded below by 1 (ideal lossless unfolding) and R is bounded below by 1 (no acceleration).",
+        "binding": "hard",
+        "variables_bound": [
+          "g_coil",
+          "R_acceleration"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "g_coil \u003e= 1 and R_acceleration \u003e= 1"
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes linear SENSE/GRAPPA reconstruction with thermal-noise-dominated, white Gaussian noise covariance; not valid for regularized/compressed-sensing reconstructions that trade g for residual aliasing bias.",
+        "binding": "soft",
+        "variables_bound": [
+          "g_coil",
+          "R_acceleration"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume unregularized linear parallel-imaging reconstruction in the thermal-noise regime? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "g=1, R=1 returns 1.0 (no SNR loss)",
+      "g_coil -\u003e 0 produces division-by-zero / infinite retention (unphysical)",
+      "large R or large g drives retention toward 0",
+      "R=0 gives division by zero"
+    ]
+  },
+  {
+    "function_name": "mri_b_value",
+    "function_context": "Computes the Stejskal-Tanner diffusion-weighting b-value for an idealized pair of rectangular pulsed-gradient lobes, b = gamma^2 * G^2 * delta^2 * (Delta - delta/3).",
+    "params": {
+      "Delta_separation": {
+        "precise_description": "Separation Delta between the leading edges of the two diffusion-encoding gradient lobes, in seconds; sets the diffusion (mixing) time over which spins random-walk. The effective diffusion time is t_diff = Delta - delta/3; larger Delta probes larger displacements and increases b. Must be \u003e= delta and positive.",
+        "canonical_names": [
+          "gradient separation Delta",
+          "diffusion gradient spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the pulse duration delta (this is leading-edge-to-leading-edge spacing)",
+          "not the effective diffusion time Delta-delta/3 itself",
+          "not the echo time TE",
+          "not the repetition time TR"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.2,
+          "note": "seconds; typical 10-80 ms"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "very long diffusion times for restricted-diffusion probing"
+        },
+        "invalid_conditions": [
+          "Delta \u003c delta (overlapping lobes)",
+          "Delta \u003c= 0"
+        ]
+      },
+      "G_gradient": {
+        "precise_description": "Amplitude G of each diffusion-encoding gradient lobe, in tesla per metre (T/m); the spatial slope of the magnetic field imprinting position-dependent dephasing. Enters squared, so doubling G quadruples b; hardware-limited by the scanner's maximum gradient strength. Use the effective amplitude along the encoding direction.",
+        "canonical_names": [
+          "diffusion gradient amplitude G",
+          "gradient strength"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the main static field B0 (this is a spatial gradient in T/m)",
+          "not the slew rate (dG/dt)",
+          "not the imaging/crusher gradient",
+          "not a dimensionless ratio"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.08,
+          "note": "T/m; clinical scanners up to ~0.04-0.08 T/m"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "preclinical/Connectome gradients up to ~0.3 T/m"
+        },
+        "invalid_conditions": [
+          "negative magnitude is unphysical (use effective signed amplitude consistently)"
+        ]
+      },
+      "delta_pulse": {
+        "precise_description": "Duration delta of each diffusion-encoding gradient lobe, in seconds; the time the dephasing gradient is on. Appears as delta^2 in the prefactor and as -delta/3 inside the effective diffusion-time correction, reflecting finite pulse width in the narrow-pulse approximation. Must satisfy delta \u003c= Delta and be positive.",
+        "canonical_names": [
+          "gradient pulse duration delta",
+          "diffusion lobe width"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the gradient separation Delta (this is the on-time of each lobe)",
+          "not the echo time TE",
+          "not the rise/ramp time of a trapezoid",
+          "not the readout sampling time"
+        ],
+        "valid_range": {
+          "min": 0.0005,
+          "max": 0.1,
+          "note": "seconds; typical 5-40 ms"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 0.2,
+          "note": "long pulses where narrow-pulse approximation degrades"
+        },
+        "invalid_conditions": [
+          "delta \u003e Delta (lobes overlap, makes t_diff negative)",
+          "delta \u003c= 0"
+        ]
+      },
+      "gamma_gyro": {
+        "precise_description": "Nuclear gyromagnetic ratio gamma of the imaged nucleus, in rad/(s*T); converts the encoding gradient into a spatial phase-winding rate (omega = gamma*B) and enters squared, strongly scaling b. Proton 1H value 2.675e8 rad/(s*T). Must be positive.",
+        "canonical_names": [
+          "gyromagnetic ratio gamma",
+          "magnetogyric ratio"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "other",
+        "is_not": [
+          "not the reduced gamma/(2*pi) in Hz/T (this is the angular rad/(s*T) form)",
+          "not the relaxation rate",
+          "not the g-factor",
+          "not the nuclear g-factor g_N"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 300000000,
+          "note": "rad/(s*T); 1H = 2.675e8"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 1000000000,
+          "note": "various nuclei (13C, 31P, 23Na, 19F, 129Xe)"
+        },
+        "invalid_conditions": [
+          "zero or negative magnitude unphysical for absolute scaling"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Pulse duration must not exceed lobe separation so the effective diffusion time (Delta - delta/3) is positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "Delta_separation",
+          "delta_pulse"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "delta_pulse \u003c= Delta_separation"
+      },
+      {
+        "type": "regime",
+        "constraint": "Assumes idealized rectangular (trapezoid-free) gradient lobes and the narrow-pulse approximation (delta \u003c\u003c Delta), neglecting ramp times and imaging/crusher cross-terms.",
+        "binding": "soft",
+        "variables_bound": [
+          "G_gradient",
+          "delta_pulse",
+          "Delta_separation"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume idealized rectangular gradient lobes (no trapezoidal ramp corrections, single encoding axis, no cross-terms)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "b-value depends only on gradient waveform/timing, not on tissue properties; downstream signal model S=S0*exp(-b*D) assumes Gaussian (mono-exponential, non-restricted, non-kurtosis) diffusion.",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_gyro",
+          "G_gradient",
+          "delta_pulse",
+          "Delta_separation"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the b-value treated as a property of the gradient sequence only (independent of tissue diffusion coefficient)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "G=0 gives b=0 (no diffusion weighting)",
+      "delta=Delta makes t_diff = 2*delta/3 (still positive)",
+      "delta \u003e Delta gives negative (unphysical) b",
+      "delta -\u003e 0 gives b -\u003e 0",
+      "b scales quadratically in both gamma and G"
+    ]
+  },
+  {
+    "function_name": "mri_gradient_echo_signal",
+    "function_context": "Computes the steady-state spoiled gradient-echo (FLASH/SPGR) transverse signal S = M0*sin(theta)*(1-E1)*exp(-TE/T2*)/(1-cos(theta)*E1) with E1=exp(-TR/T1).",
+    "params": {
+      "M0": {
+        "precise_description": "Equilibrium (thermal Boltzmann) longitudinal magnetization available before excitation, proportional to proton spin density, B0, and 1/temperature. It is the linear amplitude prefactor of the signal in arbitrary magnetization/signal units shared with the return value.",
+        "canonical_names": [
+          "equilibrium magnetization M0",
+          "M_0",
+          "proton-density amplitude"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the steady-state longitudinal magnetization (this is the full equilibrium value)",
+          "not the transverse signal itself (this is the prefactor)",
+          "not the static field B0 (M0 is proportional to it)",
+          "not the noise level"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative arbitrary signal units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "arbitrary scaling"
+        },
+        "invalid_conditions": [
+          "negative M0 is unphysical"
+        ]
+      },
+      "T1": {
+        "precise_description": "Spin-lattice (longitudinal) relaxation time in seconds characterizing recovery of magnetization toward M0 along B0. It sets E1 = exp(-TR/T1) and thus the steady-state recovery factor; tissues with short T1 recover faster and appear brighter in T1-weighted GRE.",
+        "canonical_names": [
+          "longitudinal relaxation time T1",
+          "spin-lattice relaxation time"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the transverse relaxation time T2 or T2*",
+          "not the repetition time TR",
+          "not the echo time TE",
+          "not the relaxation rate R1=1/T1"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 5,
+          "note": "seconds; tissue T1 ~50 ms to ~5 s at clinical fields"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 60,
+          "note": "fluids/CSF up to several seconds; specialized media longer"
+        },
+        "invalid_conditions": [
+          "T1 \u003c= 0 is unphysical and gives division/exp errors"
+        ]
+      },
+      "T2_star": {
+        "precise_description": "Effective transverse relaxation time T2* in seconds, with rate 1/T2* = 1/T2 + 1/T2' combining irreversible spin-spin relaxation and reversible dephasing from static B0 inhomogeneity and susceptibility; appears in exp(-TE/T2*). Always T2* \u003c= T2 since gradient echoes do not refocus static dephasing.",
+        "canonical_names": [
+          "effective transverse relaxation time T2*",
+          "T2-star"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the true T2 (this includes reversible dephasing T2', T2* \u003c= T2)",
+          "not T1",
+          "not the echo time TE",
+          "not R2*=1/T2*"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.3,
+          "note": "seconds; tissue T2* ~1 ms to ~300 ms"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 2,
+          "note": "very short near iron/air interfaces; longer in pure fluids"
+        },
+        "invalid_conditions": [
+          "T2_star \u003c= 0 is unphysical",
+          "T2_star \u003e T2 violates the gradient-echo bound"
+        ]
+      },
+      "TE": {
+        "precise_description": "Echo time, the interval (seconds) from the RF excitation pulse to the center of the gradient-recalled echo where signal is sampled. Enters as exp(-TE/T2*), setting T2*-weighted transverse decay; short TE minimizes susceptibility weighting, long TE accentuates T2* contrast. Must be \u003e= 0 and typically TE \u003c TR.",
+        "canonical_names": [
+          "echo time TE"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the repetition time TR",
+          "not the relaxation times T1/T2*",
+          "not the diffusion gradient timing Delta",
+          "not the readout duration"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "seconds; typical 1-50 ms in GRE"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "long TE for SWI/BOLD; ultrashort TE near 0"
+        },
+        "invalid_conditions": [
+          "TE \u003c 0 is unphysical",
+          "TE \u003e TR is generally not physically realizable in a single TR"
+        ]
+      },
+      "TR": {
+        "precise_description": "Repetition time in seconds between successive RF excitation pulses, controlling longitudinal recovery each cycle via E1 = exp(-TR/T1). Short TR drives strong saturation and T1 weighting; long TR approaches full recovery (proton-density weighting). Must be \u003e 0.",
+        "canonical_names": [
+          "repetition time TR"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the echo time TE (TR \u003e= TE)",
+          "not the relaxation times",
+          "not the gradient timing",
+          "not the inversion time TI"
+        ],
+        "valid_range": {
+          "min": 0.002,
+          "max": 10,
+          "note": "seconds; GRE typical 2-100 ms, longer for PD-weighting"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 20,
+          "note": "very short bSSFP-like or very long full-recovery TR"
+        },
+        "invalid_conditions": [
+          "TR \u003c= 0 is unphysical",
+          "TR \u003c TE is non-physical"
+        ]
+      },
+      "theta_flip": {
+        "precise_description": "RF excitation flip angle in radians, the nutation of magnetization away from B0 per pulse. Sets the tip fraction sin(theta) sampled and the saturation denominator (1-cos(theta)*E1); signal is maximized at the Ernst angle arccos(exp(-TR/T1)). Typical range 0 to pi/2 radians.",
+        "canonical_names": [
+          "flip angle theta",
+          "excitation angle alpha"
+        ],
+        "source_type": "defined",
+        "economic_type": "angle",
+        "is_not": [
+          "not the precession-cone angle (this is the per-pulse nutation)",
+          "not the refocusing angle of a spin echo",
+          "not the phase angle",
+          "not expressed in degrees here (radians)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1.5708,
+          "note": "radians; 0 to pi/2 typical"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 3.14159,
+          "note": "up to pi radians for special preparations"
+        },
+        "invalid_conditions": [
+          "negative angle unconventional",
+          "theta beyond physical [0, pi] range"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Assumes perfect RF and/or gradient spoiling of transverse coherence, so only longitudinal magnetization reaches steady state (FLASH/SPGR limit, not balanced SSFP).",
+        "binding": "hard",
+        "variables_bound": [
+          "theta_flip",
+          "TR",
+          "T1"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an ideally spoiled gradient-echo (no retained transverse steady-state coherence)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Steady-state validity requires the sequence has reached dynamic equilibrium after many TR repetitions.",
+        "binding": "soft",
+        "variables_bound": [
+          "TR",
+          "T1",
+          "theta_flip"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the signal evaluated at dynamic steady state (after many TR periods)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "All relaxation and timing parameters must be positive for the exponentials and signal to be physical.",
+        "binding": "hard",
+        "variables_bound": [
+          "T1",
+          "T2_star",
+          "TR",
+          "TE"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T1 \u003e 0 and T2_star \u003e 0 and TR \u003e 0 and TE \u003e= 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Echo time should not exceed repetition time (TE \u003c= TR) for physical realizability.",
+        "binding": "soft",
+        "variables_bound": [
+          "TE",
+          "TR"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "TE \u003c= TR"
+      }
+    ],
+    "edge_case_behavior": [
+      "theta_flip=0 gives zero signal (no transverse magnetization)",
+      "TR\u003e\u003eT1 gives E1-\u003e0, signal -\u003e M0*sin(theta)*exp(-TE/T2*)",
+      "TR-\u003e0 gives E1-\u003e1, numerator (1-E1)-\u003e0 and denominator (1-cos*E1)-\u003e(1-cos), signal-\u003e0",
+      "theta=pi/2 removes cos term from denominator",
+      "TE=0 removes T2* decay (exp=1)",
+      "T2_star-\u003e0 gives signal-\u003e0"
+    ]
+  },
+  {
+    "function_name": "mri_snr_voxel",
+    "function_context": "Computes the relative voxel SNR scaling factor as voxel volume times sqrt(NEX/BW), the geometry-, averaging-, and bandwidth-dependent part of the MRI SNR budget.",
+    "params": {
+      "BW": {
+        "precise_description": "Receiver readout bandwidth per pixel in Hz (Hz/pixel), equal to the inverse of the data-sampling/readout time (BW = 1/T_read). Wider bandwidth admits more white thermal noise (noise amplitude ~ sqrt(BW)), so SNR scales as 1/sqrt(BW). Must be strictly positive.",
+        "canonical_names": [
+          "receiver bandwidth BW",
+          "readout bandwidth per pixel"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not a dimensionless bandwidth ratio (this is absolute Hz)",
+          "not the Larmor frequency",
+          "not the RF transmit bandwidth",
+          "not the readout sampling time (it is the inverse)"
+        ],
+        "valid_range": {
+          "min": 10,
+          "max": 100000,
+          "note": "Hz/pixel; typical 100-1000 Hz/pixel"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "very narrow to very wide bandwidth acquisitions"
+        },
+        "invalid_conditions": [
+          "BW \u003c= 0 (division/sqrt undefined, unphysical)"
+        ]
+      },
+      "NEX": {
+        "precise_description": "Number of excitations / signal averages (repeated acquisitions of the same k-space data; NSA/NA), dimensionless and positive. Coherent signal adds linearly while incoherent thermal noise adds in quadrature, so SNR improves as sqrt(NEX) at the cost of linearly increasing scan time. Appears under the square root.",
+        "canonical_names": [
+          "number of excitations NEX",
+          "signal averages NSA"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a NEX ratio (this is the absolute count)",
+          "not the acceleration factor R",
+          "not the number of phase-encode steps",
+          "not the bandwidth"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 64,
+          "note": "typically 1-16 averages"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 1000,
+          "note": "fractional NEX (partial averaging) to very high averaging"
+        },
+        "invalid_conditions": [
+          "NEX \u003c= 0 (sqrt of non-positive / unphysical)"
+        ]
+      },
+      "voxel_vol": {
+        "precise_description": "Voxel volume V_voxel = dx*dy*dz, the spatial volume of one reconstructed image element in m^3. SNR is directly proportional because the MR signal is the spin density integrated over the voxel; doubling the volume doubles the available transverse magnetization. Must be strictly positive.",
+        "canonical_names": [
+          "voxel volume V_voxel",
+          "voxel size dx*dy*dz"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a voxel volume ratio (this is absolute m^3)",
+          "not a linear voxel dimension",
+          "not the field-of-view volume",
+          "not the slice thickness alone"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.000001,
+          "note": "m^3; e.g. 1 mm^3 = 1e-9 m^3"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 0.0001,
+          "note": "microimaging tiny voxels to large low-res voxels"
+        },
+        "invalid_conditions": [
+          "voxel_vol \u003c= 0 is unphysical"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid in the canonical regime of white thermal (Johnson-Nyquist) noise dominance, linear receive chain, and fully sampled Cartesian k-space; omits B0 polarization, coil sensitivity, relaxation weighting and parallel-imaging g-factor constants.",
+        "binding": "soft",
+        "variables_bound": [
+          "voxel_vol",
+          "NEX",
+          "BW"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as a relative scaling factor (proportional to, not absolute, SNR) under white thermal-noise-dominated, fully-sampled Cartesian conditions? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Bandwidth, NEX, and voxel volume must all be strictly positive for the expression to be real and physical.",
+        "binding": "hard",
+        "variables_bound": [
+          "BW",
+          "NEX",
+          "voxel_vol"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "BW \u003e 0 and NEX \u003e 0 and voxel_vol \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "BW -\u003e 0 gives diverging SNR (unphysical infinite SNR)",
+      "NEX -\u003e 0 gives zero SNR",
+      "voxel_vol -\u003e 0 gives zero SNR",
+      "result is dimensioned (m^3 * sqrt(1/Hz)) and meant for ratios, not absolute SNR",
+      "negative inputs produce NaN under sqrt"
+    ]
+  },
+  {
+    "function_name": "larmor_fn",
+    "function_context": "Computes the Larmor (cyclic) resonance frequency f = gamma*B0/(2*pi) in Hz at which a nuclear/electronic magnetic moment precesses about a static field B0.",
+    "params": {
+      "B0": {
+        "precise_description": "Main static (longitudinal) magnetic field strength B0 along the scanner bore axis, in tesla. The polarizing field that establishes the Zeeman splitting and precession axis; f is directly proportional to B0. Typical clinical 1.5 T and 3 T, research up to 7-11.7 T.",
+        "canonical_names": [
+          "static field B0",
+          "main magnetic field B_0"
+        ],
+        "source_type": "defined",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not a spatial gradient G in T/m (this is a uniform field in T)",
+          "not the RF B1 field",
+          "not the magnetization",
+          "not the susceptibility-induced offset"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 12,
+          "note": "tesla; clinical 1.5-3 T, research up to ~11.7 T"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 45,
+          "note": "low-field/Earth-field NMR to highest research magnets"
+        },
+        "invalid_conditions": [
+          "negative B0 reverses precession sense but magnitude assumed \u003e= 0"
+        ]
+      },
+      "gamma_g": {
+        "precise_description": "Gyromagnetic (magnetogyric) ratio gamma of the precessing species, in rad/(s*T); the nuclide-specific constant relating magnetic moment to spin (gamma = g_N*mu_N/hbar) that sets precession rate per unit field. For 1H, gamma ~ 2.675e8 rad/(s*T). Multiplies B0, so f scales linearly with it.",
+        "canonical_names": [
+          "gyromagnetic ratio gamma",
+          "magnetogyric ratio"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "other",
+        "is_not": [
+          "not the reduced gamma/(2*pi) in Hz/T (this is the angular rad/(s*T) form)",
+          "not the nuclear g-factor g_N",
+          "not the relaxation rate",
+          "not the resulting frequency f"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 300000000,
+          "note": "rad/(s*T); 1H = 2.675e8, other nuclei lower"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 200000000000,
+          "note": "from heavy nuclei to electron (gamma_e ~ 1.76e11)"
+        },
+        "invalid_conditions": [
+          "zero gamma gives zero frequency (no resonance)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes a uniform static field and a single fixed nuclide in the classical rotating-frame/Bloch picture; chemical shift, gradients, and inhomogeneity add small offsets not captured here.",
+        "binding": "soft",
+        "variables_bound": [
+          "B0",
+          "gamma_g"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a uniform static field and a single nuclide (ignoring chemical-shift/gradient/inhomogeneity offsets)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "gamma must be supplied in angular form rad/(s*T), not the cyclic Hz/T form, since the 2*pi divisor converts angular to cyclic frequency.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma_g"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the gyromagnetic ratio given in angular units rad/(s*T) rather than cyclic Hz/T? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "B0=0 gives f=0 (no precession)",
+      "gamma=0 gives f=0",
+      "f scales linearly with both B0 and gamma",
+      "for 1H at 3 T returns ~127.7 MHz",
+      "negative gamma or B0 yields negative f indicating reversed precession sense"
+    ]
+  }
+]

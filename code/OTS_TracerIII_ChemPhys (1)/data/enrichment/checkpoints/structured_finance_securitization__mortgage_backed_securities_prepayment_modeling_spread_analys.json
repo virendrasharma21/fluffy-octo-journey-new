@@ -1,0 +1,942 @@
+[
+  {
+    "function_name": "psa_prepayment_benchmark",
+    "function_context": "Computes the Conditional Prepayment Rate (CPR) at 100% PSA for a given seasoning month, following the Public Securities Association benchmark where CPR ramps linearly from 0.2% per month to 6% at month 30 and remains constant at 6% thereafter.",
+    "params": {
+      "month": {
+        "precise_description": "The seasoning month of the mortgage pool, representing the number of months since the mortgages were originated. Per the PSA benchmark convention (Encyclopedia of Financial Models), month t determines the CPR as min(6%, 0.2% × t), where t=1 is the first month after origination. The weighted average loan age (WALA) is typically used as a proxy for pool age.",
+        "canonical_names": [
+          "mortgage age",
+          "seasoning month",
+          "WALA month",
+          "loan age in months"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the remaining term (WAM) of the mortgage, which counts months until maturity",
+          "not the calendar month or settlement month",
+          "not the number of months since deal issuance (which may differ from loan origination age)",
+          "not a zero-indexed month counter (month 1 is the first period)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 360,
+          "note": "Standard 30-year mortgage has 360 months; month 1 is the first seasoning month"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 480,
+          "note": "Could extend beyond 360 for 40-year mortgages or pools with very young loans analyzed far into the future"
+        },
+        "invalid_conditions": [
+          "month \u003c= 0",
+          "month is not an integer or positive number"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The PSA benchmark is not a prepayment model but a market convention for quoting prepayment speeds. At 100% PSA, CPR = min(6%, 0.2% × month). The 0.002 factor equals 0.2% per month, reaching 6% at month 30. This is the 'ramp' period described in the Encyclopedia of Financial Models.",
+        "binding": "hard",
+        "variables_bound": [
+          "month"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Multiples of PSA (e.g., 150 PSA, 300 PSA) are obtained by multiplying the 100% PSA CPR by the PSA speed factor. The SMM is then derived from the scaled CPR, not by scaling the SMM directly.",
+        "binding": "hard",
+        "variables_bound": [
+          "month"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The PSA benchmark was designed for 30-year fixed-rate agency pass-through securities. Application to other mortgage types (ARMs, 15-year, home equity) requires different conventions.",
+        "binding": "soft",
+        "variables_bound": [
+          "month"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At month=1, CPR = 0.002 (0.2%), the minimum non-zero CPR on the ramp.",
+      "At month=30, CPR = 0.06 (6%), the plateau level where the ramp ends.",
+      "For month \u003e 30, CPR remains constant at 0.06 (6%).",
+      "At month=0 (if allowed), CPR would be 0, but month=0 is not a valid seasoning month."
+    ]
+  },
+  {
+    "function_name": "net_weighted_average_spread",
+    "function_context": "Computes the Net Weighted Average Spread (NWAS) of a securitization, defined as the difference between the weighted average spread earned on the asset pool and the weighted average funding cost spread of the liabilities, representing the net interest margin available to the structure.",
+    "params": {
+      "funding_spread": {
+        "precise_description": "The weighted average funding cost spread of the securitization's liabilities (notes/tranches), typically expressed as a spread over a reference rate (e.g., LIBOR, SOFR). This is the blended cost of all issued tranches weighted by their outstanding balances, representing the all-in cost of debt funding for the SPV.",
+        "canonical_names": [
+          "weighted average cost of funds",
+          "liability spread",
+          "note coupon spread",
+          "funding cost spread"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the spread on a single tranche (it is the weighted average across all tranches)",
+          "not the servicing fee or administrative cost",
+          "not the asset yield or gross coupon on the collateral pool",
+          "not a credit spread on the underlying loans"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typically 0 to 1500 bps expressed as a decimal; most securitizations fund at 50-500 bps"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.25,
+          "note": "Distressed or high-yield securitizations may have very high funding costs"
+        },
+        "invalid_conditions": [
+          "funding_spread \u003c 0 (funding cost cannot be negative in normal markets)"
+        ]
+      },
+      "weighted_avg_asset_spread": {
+        "precise_description": "The weighted average spread of the underlying asset pool in the securitization, computed as the balance-weighted average of the spreads (or yields over a reference rate) on all assets in the collateral pool. This represents the gross income-generating capacity of the securitized assets.",
+        "canonical_names": [
+          "weighted average coupon spread",
+          "WAC spread",
+          "asset pool spread",
+          "collateral spread"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "rate",
+        "is_not": [
+          "not the net spread after deducting funding costs (that is the NWAS itself)",
+          "not the pass-through rate to investors",
+          "not the yield on a single loan but the pool-level weighted average",
+          "not the excess spread (which also deducts servicing fees and losses)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Typically 100-800 bps as a decimal for most ABS/MBS collateral pools"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.35,
+          "note": "Subprime or high-yield collateral pools may have very high weighted average spreads"
+        },
+        "invalid_conditions": [
+          "weighted_avg_asset_spread \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "NWAS = weighted_avg_asset_spread - funding_spread. A positive NWAS indicates the asset pool generates more spread income than the cost of funding, providing a cushion for credit losses and fees.",
+        "binding": "hard",
+        "variables_bound": [
+          "weighted_avg_asset_spread",
+          "funding_spread"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both spreads should be measured over the same reference rate and on the same day-count basis for the subtraction to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "weighted_avg_asset_spread",
+          "funding_spread"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "NWAS does not account for servicing fees, trustee fees, or credit losses. It is a gross measure of the structure's spread income before these deductions, unlike excess spread which nets out servicing and charge-offs.",
+        "binding": "soft",
+        "variables_bound": [
+          "weighted_avg_asset_spread",
+          "funding_spread"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If weighted_avg_asset_spread equals funding_spread, NWAS is zero — the structure generates no net spread income.",
+      "If funding_spread exceeds weighted_avg_asset_spread, NWAS is negative, indicating the structure is underwater on a spread basis.",
+      "If funding_spread is zero (e.g., zero-coupon liabilities), NWAS equals the full asset spread."
+    ]
+  },
+  {
+    "function_name": "single_monthly_mortality_smm",
+    "function_context": "Converts an annual Conditional Prepayment Rate (CPR) to the corresponding Single Monthly Mortality rate (SMM) using the standard MBS convention SMM = 1 - (1 - CPR)^(1/12), which assumes constant monthly prepayment probability compounded over 12 months to produce the annual rate.",
+    "params": {
+      "cpr": {
+        "precise_description": "The annual Conditional Prepayment Rate expressed as a decimal, representing the annualized fraction of the remaining mortgage pool principal balance that is expected to prepay over a one-year period. Per the Encyclopedia of Financial Models, CPR is defined such that CPR = 1 - (1 - SMM)^12, and the SMM is derived by inverting this relationship. For example, a CPR of 0.06 (6%) corresponds to an SMM of approximately 0.005143.",
+        "canonical_names": [
+          "Conditional Prepayment Rate",
+          "constant prepayment rate",
+          "CPR",
+          "annual prepayment rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the Single Monthly Mortality rate (SMM), which is the monthly equivalent this function computes",
+          "not the PSA speed (which is a multiple of the PSA benchmark CPR schedule)",
+          "not the Conditional Default Rate (CDR), which measures defaults rather than voluntary prepayments",
+          "not a cumulative prepayment rate over the life of the pool"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 means no prepayments; 1.0 means 100% of the pool prepays within the year"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.8,
+          "note": "CPRs above 60-80% are extremely rare but theoretically possible in mass refinancing waves"
+        },
+        "invalid_conditions": [
+          "cpr \u003c 0",
+          "cpr \u003e 1.0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The relationship CPR = 1 - (1 - SMM)^12 implies that SMM = 1 - (1 - CPR)^(1/12). This is a compounding relationship analogous to converting an annual rate to a monthly rate, not a simple division by 12.",
+        "binding": "hard",
+        "variables_bound": [
+          "cpr"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Per the Encyclopedia of Financial Models, when using PSA multiples, the CPR at the given PSA speed is first computed (e.g., 165 PSA CPR = 1.65 × base CPR), and then converted to SMM. The SMM at 165 PSA is NOT 1.65 times the SMM at 100 PSA.",
+        "binding": "hard",
+        "variables_bound": [
+          "cpr"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "SMM is the fundamental unit for generating monthly MBS cash flows. Prepayment for month t = SMM × (Beginning balance_t - Scheduled principal_t).",
+        "binding": "hard",
+        "variables_bound": [
+          "cpr"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At CPR = 0, SMM = 0 (no prepayments).",
+      "At CPR = 1.0, SMM = 1.0 (entire pool prepays each month, which is degenerate).",
+      "At CPR = 0.06 (100 PSA plateau), SMM ≈ 0.005143, matching the textbook example.",
+      "Very small CPR values produce SMM approximately equal to CPR/12 (first-order approximation)."
+    ]
+  },
+  {
+    "function_name": "excess_spread",
+    "function_context": "Computes the excess spread in a securitization structure, defined as the residual annualized rate remaining after deducting the weighted average funding cost, servicing fee, and net charge-off rate from the weighted average asset yield, representing the first line of credit protection in ABS/MBS structures.",
+    "params": {
+      "asset_yield": {
+        "precise_description": "The weighted average yield on the securitized asset pool, expressed as an annualized rate (decimal). This is the gross income rate generated by the collateral pool, typically the weighted average coupon (WAC) of the underlying loans or receivables. It represents the total interest income available to the securitization trust before any deductions.",
+        "canonical_names": [
+          "weighted average coupon",
+          "WAC",
+          "gross portfolio yield",
+          "collateral yield"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the pass-through rate paid to investors (which is net of servicing and guarantee fees)",
+          "not the net yield after losses",
+          "not the tranche coupon rate",
+          "not the excess spread itself (which is the output)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Typical range 2-15% for most ABS/MBS collateral; credit card ABS may be higher"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Very high-yield subprime or unsecured consumer loan pools"
+        },
+        "invalid_conditions": [
+          "asset_yield \u003c 0"
+        ]
+      },
+      "charge_offs": {
+        "precise_description": "The net charge-off rate on the securitized pool, expressed as an annualized rate (decimal). This represents the rate at which principal losses are being realized on the collateral after accounting for any recoveries. In ABS structures, charge-offs reduce the excess spread available to absorb further losses or build credit enhancement.",
+        "canonical_names": [
+          "net charge-off rate",
+          "loss rate",
+          "net credit losses",
+          "annualized charge-off rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the gross default rate (CDR) before recoveries",
+          "not the loss severity rate (which is applied to defaults to get losses)",
+          "not the cumulative loss rate over the life of the deal",
+          "not the delinquency rate (which measures late payments, not realized losses)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Typical range 0-5% for prime collateral; higher for subprime"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.4,
+          "note": "Severely distressed pools in economic downturns"
+        },
+        "invalid_conditions": [
+          "charge_offs \u003c 0 (net recoveries exceeding losses would be unusual)"
+        ]
+      },
+      "funding_cost": {
+        "precise_description": "The weighted average cost of funding for the securitization, expressed as an annualized rate (decimal). This is the blended coupon rate paid on all issued notes/tranches, weighted by their outstanding balances. It represents the interest expense of the SPV to its noteholders.",
+        "canonical_names": [
+          "weighted average note rate",
+          "cost of funds",
+          "liability coupon rate",
+          "funding rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the funding spread over a reference rate (this is the all-in rate or could be a spread depending on context)",
+          "not the servicing fee (which is a separate deduction)",
+          "not the asset yield on the collateral",
+          "not the yield demanded by a single tranche investor"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typically 1-8% depending on rate environment and credit quality"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.25,
+          "note": "High-rate environments or distressed structures"
+        },
+        "invalid_conditions": [
+          "funding_cost \u003c 0"
+        ]
+      },
+      "servicing_fee": {
+        "precise_description": "The servicing fee rate charged by the loan servicer, expressed as an annualized rate (decimal) applied to the outstanding pool balance. This covers the cost of collecting payments, managing delinquencies, and performing administrative functions for the securitization trust. Typically ranges from 25-50 bps for prime mortgage pools and higher for subprime or specialty servicing.",
+        "canonical_names": [
+          "servicing fee rate",
+          "servicing strip",
+          "master servicing fee"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the trustee fee (a separate, typically smaller fee)",
+          "not the guarantee fee (charged by agencies like Ginnie Mae, Fannie Mae)",
+          "not the excess servicing spread (which is the difference between WAC and pass-through rate minus base servicing)",
+          "not a one-time fee but an ongoing annualized rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.02,
+          "note": "Typically 0.0025 to 0.0050 (25-50 bps) for standard servicing"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "Special servicing fees for distressed or complex pools can be higher"
+        },
+        "invalid_conditions": [
+          "servicing_fee \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Excess Spread = asset_yield - funding_cost - servicing_fee - charge_offs. All rates must be on the same annualized basis and measured against the same pool balance for the arithmetic to be valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "asset_yield",
+          "funding_cost",
+          "servicing_fee",
+          "charge_offs"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Excess spread serves as the first loss protection mechanism in many ABS structures. When excess spread is positive, it can be used to build overcollateralization, fund reserve accounts, or be released to the residual holder. When negative, the structure is eroding credit enhancement.",
+        "binding": "soft",
+        "variables_bound": [
+          "asset_yield",
+          "funding_cost",
+          "servicing_fee",
+          "charge_offs"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This computation assumes all rates are expressed on the same basis (annualized, same day count). In practice, excess spread is often computed monthly and annualized.",
+        "binding": "hard",
+        "variables_bound": [
+          "asset_yield",
+          "funding_cost",
+          "servicing_fee",
+          "charge_offs"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If charge_offs exceed the net income (asset_yield - funding_cost - servicing_fee), excess spread is negative, indicating the structure is consuming credit enhancement.",
+      "If all deductions equal zero, excess spread equals the full asset yield.",
+      "If asset_yield equals the sum of all deductions, excess spread is exactly zero — the breakeven point."
+    ]
+  },
+  {
+    "function_name": "tranche_yield",
+    "function_context": "Computes the internal rate of return (yield) of a securitization tranche by finding the discount rate y that equates the present value of expected tranche cash flows to the tranche's market purchase price, using annual compounding with PV = Σ CF_t / (1+y)^t, solved numerically via Brent's method or bounded scalar minimization.",
+    "params": {
+      "cash_flows": {
+        "precise_description": "An array of expected cash flows from the securitization tranche, including both interest and principal payments (and potentially loss-adjusted amounts). Each element corresponds to the total cash flow received at the time specified by the corresponding element in time_periods. These are the projected cash flows after applying prepayment, default, and loss severity assumptions as described in the Encyclopedia of Financial Models for private-label MBS yield analysis.",
+        "canonical_names": [
+          "tranche cash flows",
+          "projected cash flows",
+          "expected tranche payments"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the collateral pool cash flows (these are tranche-level after waterfall allocation)",
+          "not coupon payments alone (includes principal returns)",
+          "not undiscounted cumulative cash flows",
+          "not the cash flows before loss adjustment"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Cash flows are typically non-negative for a standard tranche; negative values could represent required payments in unusual structures"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000000,
+          "note": "Very large pools or negative cash flows in IO strips with writedowns"
+        },
+        "invalid_conditions": [
+          "cash_flows is empty",
+          "cash_flows and time_periods have different lengths"
+        ]
+      },
+      "initial_guess": {
+        "precise_description": "The initial guess for the yield used to seed the numerical root-finding algorithm. This parameter is declared in the function signature with a default of 0.05 (5%) but is not directly used in the Brent's method implementation, which searches over the interval [-0.5, 5.0]. It serves as a fallback or documentation of expected yield magnitude.",
+        "canonical_names": [
+          "initial yield estimate",
+          "starting yield guess"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the computed yield (which is the output)",
+          "not a bound on the search interval",
+          "not the coupon rate of the tranche"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 5,
+          "note": "Should be within the search bounds of the solver"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 5,
+          "note": "Matches the Brent's method search interval"
+        },
+        "invalid_conditions": [
+          "Not directly used in computation; no strict invalid conditions"
+        ]
+      },
+      "time_periods": {
+        "precise_description": "An array of time periods expressed in years corresponding to each cash flow in the cash_flows array. Each element represents the time from the valuation date to the receipt of the corresponding cash flow. Used as the exponent in the discounting formula CF_t / (1+y)^t, implying annual compounding.",
+        "canonical_names": [
+          "cash flow timing",
+          "payment dates in years",
+          "time to cash flow"
+        ],
+        "source_type": "temporal",
+        "economic_type": "array",
+        "is_not": [
+          "not months (must be in years for the annual compounding formula to be correct)",
+          "not the remaining term of the tranche",
+          "not the weighted average life",
+          "not period indices (must be actual year fractions)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 40,
+          "note": "Typical MBS tranches have cash flows spanning up to 30 years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Very long-dated tranches or extended workout periods"
+        },
+        "invalid_conditions": [
+          "time_periods contains negative values",
+          "time_periods and cash_flows have different lengths"
+        ]
+      },
+      "tranche_price": {
+        "precise_description": "The current market price (or purchase price) of the securitization tranche, expressed in the same currency units as the cash flows. This is the dirty price (including accrued interest if applicable) that the investor pays to acquire the tranche. The yield is the rate that makes the PV of cash flows equal to this price. Per the Encyclopedia of Financial Models, private-label MBS tranches often trade at significant discounts (e.g., 48-00, 64-12 in the textbook examples).",
+        "canonical_names": [
+          "tranche purchase price",
+          "market price",
+          "dirty price",
+          "settlement price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the par value or face value of the tranche",
+          "not the price as a percentage of par (unless cash flows are also scaled to par)",
+          "not the present value of cash flows (that is what the yield equates to this price)",
+          "not the original issue price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be positive; deeply distressed tranches may trade at pennies on the dollar"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Near-zero prices for severely impaired tranches"
+        },
+        "invalid_conditions": [
+          "tranche_price \u003c= 0",
+          "tranche_price is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The yield y satisfies: tranche_price = Σ cash_flows[i] / (1 + y)^time_periods[i]. This is annual compounding, not continuous or semi-annual. The function uses Brent's root-finding method on the interval [-0.5, 5.0].",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "time_periods",
+          "tranche_price"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "cash_flows and time_periods must have the same length, with each cash flow mapped to its corresponding time period.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "time_periods"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "For loss-adjusted yield analysis of private-label MBS (as described in the Encyclopedia of Financial Models), the cash_flows should already incorporate assumptions about voluntary prepayments (VPR), conditional default rates (CDR), loss severities, and lags. The yield computed is therefore a loss-adjusted yield.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "cash_flows"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "If Brent's method fails to find a root in [-0.5, 5.0] (no sign change), the function falls back to bounded scalar minimization of |PV - price|, which may return an approximate solution.",
+        "binding": "soft",
+        "variables_bound": [
+          "cash_flows",
+          "time_periods",
+          "tranche_price"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If tranche_price equals the sum of undiscounted cash flows, yield is approximately 0.",
+      "If tranche_price is very small relative to cash flows, yield will be very high (approaching the upper bound of 5.0 or 500%).",
+      "If tranche_price exceeds the sum of all cash flows, no positive yield exists; the solver will return a negative yield.",
+      "If cash_flows are all zero, the PV function returns -tranche_price for all y, and the solver will fail or return a boundary value.",
+      "Single cash flow at time 0 equal to tranche_price yields an indeterminate result (division by zero in derivative sense)."
+    ]
+  },
+  {
+    "function_name": "interest_coverage_ratio_tranche",
+    "function_context": "Computes the interest coverage ratio for a specific securitization tranche, measuring the ratio of total interest collections available to the trust relative to the interest due on that tranche, indicating the tranche's ability to meet its coupon obligations from pool income.",
+    "params": {
+      "interest_collections": {
+        "precise_description": "The total interest collections available to the securitization trust for the period, representing the aggregate interest payments received from the underlying collateral pool. This is the gross interest income collected by the servicer and remitted to the trust, before allocation through the waterfall to individual tranches. It may include interest on performing loans and any servicer advances on delinquent loans.",
+        "canonical_names": [
+          "interest collections",
+          "pool interest income",
+          "trust interest receipts",
+          "available interest funds"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the interest due on the tranche (that is the denominator)",
+          "not the net interest after servicing fees",
+          "not the excess spread (which is after all deductions)",
+          "not principal collections"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; zero only if entire pool is non-performing and no advances are made"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Large pools can generate very large interest collections"
+        },
+        "invalid_conditions": [
+          "interest_collections \u003c 0"
+        ]
+      },
+      "note_interest_due": {
+        "precise_description": "The interest payment due on the specific securitization tranche for the period, calculated as the tranche's coupon rate multiplied by its outstanding principal balance (adjusted for the accrual period). This is the contractual obligation of the trust to the tranche noteholders for the current payment period.",
+        "canonical_names": [
+          "tranche interest due",
+          "note coupon payment",
+          "tranche interest obligation",
+          "accrued interest due"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total interest due on all tranches combined",
+          "not the interest collections from the pool (that is the numerator)",
+          "not the coupon rate itself (this is the dollar amount due)",
+          "not the interest shortfall (which is the difference when collections are insufficient)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be positive for the ratio to be defined; zero would cause division by zero"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000000,
+          "note": "Very small for nearly paid-down tranches"
+        },
+        "invalid_conditions": [
+          "note_interest_due \u003c= 0 (division by zero)",
+          "note_interest_due is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Interest Coverage Ratio = interest_collections / note_interest_due. A ratio \u003e 1.0 indicates sufficient interest collections to cover the tranche's interest obligation; \u003c 1.0 indicates a shortfall.",
+        "binding": "hard",
+        "variables_bound": [
+          "interest_collections",
+          "note_interest_due"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "In a sequential-pay structure, senior tranches have higher effective coverage ratios because they are paid first in the interest waterfall. The ratio computed here uses total collections, not the amount allocated to this specific tranche after waterfall priority.",
+        "binding": "soft",
+        "variables_bound": [
+          "interest_collections",
+          "note_interest_due"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both interest_collections and note_interest_due must be for the same payment period and in the same currency units.",
+        "binding": "hard",
+        "variables_bound": [
+          "interest_collections",
+          "note_interest_due"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If note_interest_due approaches zero (tranche nearly paid off), the ratio approaches infinity.",
+      "If interest_collections are zero (complete pool failure with no servicer advances), the ratio is zero.",
+      "A ratio of exactly 1.0 means collections exactly cover the tranche's interest with no surplus.",
+      "Division by zero occurs if note_interest_due is exactly zero."
+    ]
+  },
+  {
+    "function_name": "delinquency_trigger",
+    "function_context": "Evaluates whether a delinquency-based performance trigger has been breached in a securitization structure by comparing the current pool delinquency ratio against a contractual threshold, where a breach typically redirects cash flows to protect senior tranches per the deal's waterfall provisions.",
+    "params": {
+      "delinquency_ratio_val": {
+        "precise_description": "The current delinquency ratio of the securitized pool, expressed as a decimal (e.g., 0.10 for 10%). This is typically computed as the unpaid principal balance of delinquent loans (e.g., 60+ days delinquent) divided by the current outstanding pool balance. Per the Encyclopedia of Financial Models, delinquency classification methods vary (OTS vs. MBA conventions), and the specific definition should match the deal's governing documents.",
+        "canonical_names": [
+          "pool delinquency ratio",
+          "delinquency rate",
+          "DQ ratio",
+          "60+ day delinquency rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the conditional default rate (CDR), which measures actual defaults not delinquencies",
+          "not the cumulative default rate",
+          "not the loss severity rate",
+          "not the trigger threshold itself (that is the separate parameter)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 means no delinquencies; 1.0 means entire pool is delinquent"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.8,
+          "note": "Severely distressed pools in crisis periods; ratios above 50% are extreme"
+        },
+        "invalid_conditions": [
+          "delinquency_ratio_val \u003c 0",
+          "delinquency_ratio_val \u003e 1.0"
+        ]
+      },
+      "threshold": {
+        "precise_description": "The contractual trigger threshold for the delinquency ratio, expressed as a decimal, as specified in the securitization's pooling and servicing agreement (PSA) or indenture. When the pool's delinquency ratio exceeds this threshold, the trigger is breached, which typically causes the deal to lock out subordinate tranches from receiving principal (or other protective cash flow redirections). Per the Encyclopedia of Financial Models, these triggers 'dictate cash flow distributions within individual transactions.'",
+        "canonical_names": [
+          "delinquency trigger level",
+          "trigger threshold",
+          "performance trigger",
+          "step-down trigger"
+        ],
+        "source_type": "contractual",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the current delinquency ratio (that is the input being tested)",
+          "not a cumulative loss trigger (which tests losses, not delinquencies)",
+          "not the credit enhancement level",
+          "not a rating agency downgrade trigger"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Typically set between 0.02 and 0.20 (2-20%) depending on collateral type and deal vintage"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "Very tight triggers for prime deals; looser for subprime"
+        },
+        "invalid_conditions": [
+          "threshold \u003c 0",
+          "threshold \u003e 1.0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "Delinquency triggers are common in private-label (non-agency) MBS and ABS structures. When breached, they typically prevent the deal from 'stepping down' (i.e., releasing credit enhancement to subordinate tranches), thereby protecting senior bondholders.",
+        "binding": "hard",
+        "variables_bound": [
+          "delinquency_ratio_val",
+          "threshold"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The delinquency ratio and threshold must use the same delinquency definition (e.g., 60+ days, 90+ days, MBA method vs. OTS method) as specified in the deal documents.",
+        "binding": "hard",
+        "variables_bound": [
+          "delinquency_ratio_val",
+          "threshold"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "A breached trigger (True) typically means the deal remains in its initial sequential-pay mode, while a non-breached trigger (False) may allow the deal to shift to pro-rata or step-down distributions.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "delinquency_ratio_val",
+          "threshold"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If delinquency_ratio_val exactly equals threshold, the trigger is NOT breached (strict inequality: \u003e).",
+      "If delinquency_ratio_val is 0 (no delinquencies), the trigger is never breached regardless of threshold.",
+      "If threshold is 0, any positive delinquency ratio breaches the trigger.",
+      "If threshold is 1.0, the trigger is effectively never breached under normal conditions."
+    ]
+  },
+  {
+    "function_name": "expected_principal_collection",
+    "function_context": "Computes the expected net principal collection for a securitization tranche or pool in a given period, combining scheduled amortization and prepayments, then subtracting defaults and adding back recoveries on defaulted principal, following the standard ABS/MBS principal waterfall cash flow identity.",
+    "params": {
+      "defaults": {
+        "precise_description": "The dollar amount of principal defaults for the period, representing the unpaid principal balance of loans that have defaulted (i.e., been charged off or liquidated) during the period. Per the Encyclopedia of Financial Models, defaults reduce the principal available to investors and are distinct from delinquencies. This is the gross default amount before any recovery.",
+        "canonical_names": [
+          "default amount",
+          "principal defaults",
+          "gross defaults",
+          "liquidated principal"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the conditional default rate (CDR), which is an annualized rate not a dollar amount",
+          "not the loss amount (which is defaults minus recoveries, i.e., defaults × loss severity)",
+          "not the delinquent balance (delinquent loans have not yet defaulted)",
+          "not the recovery amount (which is a separate parameter)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; zero means no defaults in the period"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Can be very large in distressed pools"
+        },
+        "invalid_conditions": [
+          "defaults \u003c 0"
+        ]
+      },
+      "prepayment": {
+        "precise_description": "The dollar amount of unscheduled principal prepayments for the period, representing voluntary early return of principal by borrowers (e.g., due to refinancing, home sale, or curtailment). Per the Encyclopedia of Financial Models, prepayments are defined as the early return of principal excluding scheduled amortization, and are computed as SMM × (Beginning balance - Scheduled principal).",
+        "canonical_names": [
+          "prepayment amount",
+          "unscheduled principal",
+          "voluntary prepayment",
+          "prepaid principal"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the scheduled principal payment (which is the contractual amortization)",
+          "not the prepayment rate (SMM or CPR), which is a rate not a dollar amount",
+          "not involuntary prepayments from defaults (those are captured in the defaults parameter)",
+          "not the total principal payment (which is the output of this function)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; zero means no prepayments in the period"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Can approach the full remaining balance in extreme prepayment scenarios"
+        },
+        "invalid_conditions": [
+          "prepayment \u003c 0"
+        ]
+      },
+      "recoveries": {
+        "precise_description": "The dollar amount recovered from defaulted loans during the period, representing proceeds from foreclosure, liquidation, or other recovery processes net of associated costs. Per the Encyclopedia of Financial Models, loss severity = 1 - (liquidation proceeds / liquidation balance), so recoveries = defaults × (1 - loss severity). Recoveries add back principal that was initially subtracted as defaults.",
+        "canonical_names": [
+          "recovery amount",
+          "liquidation proceeds",
+          "recovered principal",
+          "default recoveries"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the recovery rate (which is a percentage, not a dollar amount)",
+          "not the loss severity (which is 1 minus the recovery rate)",
+          "not the gross default amount (recoveries are a portion of defaults returned to the trust)",
+          "not interest recoveries (this is principal recovery only)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; cannot exceed the default amount for the same cohort of loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero recoveries when loss severity is 100%"
+        },
+        "invalid_conditions": [
+          "recoveries \u003c 0"
+        ]
+      },
+      "scheduled_principal": {
+        "precise_description": "The scheduled (contractual) principal payment for the period, representing the amortization component of the mortgage payment that reduces the outstanding loan balance according to the original loan terms. Per the Encyclopedia of Financial Models, this is the difference between the total monthly mortgage payment and the gross coupon interest, computed using the WAC, remaining balance, and remaining term.",
+        "canonical_names": [
+          "scheduled principal payment",
+          "amortization",
+          "contractual principal",
+          "scheduled repayment"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the prepayment amount (which is unscheduled principal in excess of amortization)",
+          "not the total principal payment (which includes prepayments and is the output)",
+          "not the interest payment component",
+          "not the outstanding principal balance"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative for amortizing loans; zero for interest-only periods"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero during IO periods; very large near maturity of fully amortizing loans"
+        },
+        "invalid_conditions": [
+          "scheduled_principal \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Expected Principal Collection = scheduled_principal + prepayment - defaults + recoveries. This identity reflects that scheduled and prepaid principal flow to investors, defaults reduce available principal, and recoveries partially offset defaults.",
+        "binding": "hard",
+        "variables_bound": [
+          "scheduled_principal",
+          "prepayment",
+          "defaults",
+          "recoveries"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Recoveries should not exceed defaults for the same period's defaulted loans (recovery rate ≤ 100%). However, timing differences may cause recoveries in one period to relate to defaults from prior periods.",
+        "binding": "soft",
+        "variables_bound": [
+          "defaults",
+          "recoveries"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In agency MBS, defaults are typically not relevant as the agency guarantees timely payment of principal. This formula is most applicable to non-agency/private-label MBS and ABS structures where credit risk is borne by investors.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "defaults",
+          "recoveries"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All amounts must be in the same currency and for the same period. The result can be negative if defaults exceed the sum of scheduled principal, prepayments, and recoveries.",
+        "binding": "hard",
+        "variables_bound": [
+          "scheduled_principal",
+          "prepayment",
+          "defaults",
+          "recoveries"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If defaults and recoveries are both zero (no credit events), the result simplifies to scheduled_principal + prepayment, the standard agency MBS principal cash flow.",
+      "If defaults exceed scheduled_principal + prepayment + recoveries, the result is negative, indicating a net principal loss for the period.",
+      "If all inputs are zero (e.g., IO period with no prepayments or defaults), the result is zero.",
+      "If recoveries equal defaults (100% recovery rate, 0% loss severity), defaults have no net impact on principal collections."
+    ]
+  }
+]

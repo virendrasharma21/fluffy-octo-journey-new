@@ -1,0 +1,657 @@
+[
+  {
+    "function_name": "chern_number_hall_conductance",
+    "function_context": "Computes the first Chern number of a single occupied Bloch band over the 2D Brillouin zone via the Fukui-Hatsugai-Suzuki lattice link-variable method, and the corresponding quantized Hall conductance sigma_xy = C e^2/h.",
+    "params": {
+      "H_of_k": {
+        "precise_description": "A callable mapping a 2D crystal momentum (kx, ky) to the cell-periodic Bloch Hamiltonian H(k), a Hermitian complex matrix whose dimension equals the number of bands/orbitals. Only its eigenvectors (the cell-periodic Bloch states |u_n(k)\u003e), not its eigenvalues, enter the Chern-number computation; it must be smooth and Bravais-periodic over the BZ.",
+        "canonical_names": [
+          "Bloch Hamiltonian H(k)",
+          "cell-periodic Hamiltonian"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the full real-space Hamiltonian (this is the k-space Bloch matrix per unit cell)",
+          "not the eigenvalues/band energies (only eigenvectors are used)",
+          "not the non-periodic part e^{ik.r}H e^{-ik.r} (this is the cell-periodic convention u_n)",
+          "not a single scalar dispersion E(k)"
+        ],
+        "valid_range": {
+          "note": "Hermitian matrix-valued; entries are energies in J (or arbitrary energy units)"
+        },
+        "edge_range": {
+          "note": "near-degenerate bands at gap-closing points make the invariant ill-defined"
+        },
+        "invalid_conditions": [
+          "non-Hermitian matrix",
+          "non-periodic in k",
+          "band gap closes somewhere on the mesh making eigenvector tracking ambiguous"
+        ]
+      },
+      "band": {
+        "precise_description": "Zero-based integer index selecting which single non-degenerate band's eigenvector V[:, band] (from ascending-eigenvalue np.linalg.eigh) is followed across the BZ. It must label a band that stays gapped from its neighbors over the whole mesh for the Chern number to be well defined.",
+        "canonical_names": [
+          "band index n"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an occupation number or filling fraction",
+          "not the total number of occupied bands",
+          "not an energy eigenvalue",
+          "not a spin quantum number"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "0 .. (matrix dimension - 1)"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "highest band index = dimension-1"
+        },
+        "invalid_conditions": [
+          "negative index",
+          "index \u003e= matrix dimension",
+          "band degenerate with neighbors over part of the mesh"
+        ]
+      },
+      "bz": {
+        "precise_description": "Tuple (Lx, Ly) giving the reciprocal-space spans of the Brillouin zone along the two reciprocal axes, used to build the internal mesh over [-Lx/2,Lx/2) x [-Ly/2,Ly/2) when k_grid is None. Units of inverse length (rad/length); the default (2pi, 2pi) is the full BZ of a unit-spacing square lattice.",
+        "canonical_names": [
+          "Brillouin zone span",
+          "reciprocal lattice extent"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a real-space lattice constant (this is a reciprocal-space span)",
+          "not a single wavevector (this is a span/period pair)",
+          "not the area of the BZ"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "positive spans in rad/m; 2pi/a for lattice spacing a"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "very small spans sample only a fraction of the BZ and miss flux"
+        },
+        "invalid_conditions": [
+          "zero or negative span",
+          "span not covering the full periodic BZ torus"
+        ]
+      },
+      "k_grid": {
+        "precise_description": "Optional tuple (kx_array, ky_array) of explicit 1D momentum-sample arrays tiling the BZ; if None, a uniform nk x nk endpoint=False mesh spanning bz is built so the torus wraps. Units of inverse length (rad/length); permits nonuniform/refined meshes near gap-closing points.",
+        "canonical_names": [
+          "k-point mesh",
+          "momentum grid"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not real-space positions (these are reciprocal-space samples)",
+          "not a single k-point (this is a pair of 1D arrays)",
+          "not energies"
+        ],
+        "valid_range": {
+          "note": "arrays of wavenumbers spanning a periodic BZ"
+        },
+        "edge_range": {
+          "note": "coarse meshes near sharp Berry-curvature peaks alias windings"
+        },
+        "invalid_conditions": [
+          "non-periodic coverage of the BZ",
+          "too few points to keep per-plaquette flux below pi"
+        ]
+      },
+      "nk": {
+        "precise_description": "Mesh resolution per dimension (number of k-points along each axis) used only when k_grid is None. Must be large enough that the per-plaquette Berry flux magnitude stays below pi so no 2pi windings are aliased; cost scales as O(nk^2) diagonalizations.",
+        "canonical_names": [
+          "mesh density nk",
+          "k-grid resolution"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical length or momentum (a dimensionless count)",
+          "not the band count",
+          "not the Chern number"
+        ],
+        "valid_range": {
+          "min": 2,
+          "note": "integer \u003e= 2; default 80"
+        },
+        "edge_range": {
+          "min": 10,
+          "max": 1000,
+          "note": "small nk near small gaps may miss windings; large nk costly"
+        },
+        "invalid_conditions": [
+          "nk \u003c 2",
+          "nk too small for sharply peaked Berry curvature"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The selected band must be gapped (non-degenerate) everywhere on the mesh; degenerate multiplets require the non-Abelian U(N) generalization.",
+        "binding": "hard",
+        "variables_bound": [
+          "H_of_k",
+          "band"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the chosen band isolated (gapped from neighbors) over the entire BZ mesh? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The k-mesh must be fine enough that each plaquette's Berry flux magnitude stays well below pi so no 2pi windings are aliased.",
+        "binding": "soft",
+        "variables_bound": [
+          "nk",
+          "k_grid"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the mesh resolution sufficient that per-plaquette Berry flux is below pi? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Bloch theorem holds: a clean periodic crystal with a Bravais-periodic Hamiltonian.",
+        "binding": "hard",
+        "variables_bound": [
+          "H_of_k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is H(k) a periodic Hermitian Bloch Hamiltonian of a clean crystal? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "At a gap-closing point the band eigenvector becomes ambiguous and C is undefined/unstable",
+      "On any finite valid mesh C is exactly integer by gauge-invariant FHS construction",
+      "Too-coarse mesh near sharp curvature gives a wrong (aliased) integer",
+      "sigma_xy is exactly C*e^2/h; C=0 gives zero Hall conductance (trivial insulator)"
+    ]
+  },
+  {
+    "function_name": "topo_z2_wilson_loop",
+    "function_context": "Computes the Z2 topological invariant nu in {0,1} of the 2D time-reversal-invariant BHZ model by tracking the spectral flow (largest-gap crossings) of hybrid Wannier charge centers via the Soluyanov-Vanderbilt Wilson-loop method.",
+    "params": {
+      "A": {
+        "precise_description": "Inter-orbital hybridization amplitude (Dirac velocity) coupling the two orbitals via in-plane momentum through the off-diagonal sin(kx) sx + sin(ky) sy terms of the BHZ Hamiltonian. Must be nonzero so the bands hybridize and the gap is well defined; sets the in-plane group/edge-mode velocity. Energy units (arbitrary).",
+        "canonical_names": [
+          "Dirac velocity A",
+          "BHZ hybridization amplitude"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the mass M (this is the off-diagonal coupling)",
+          "not the curvature B (this is the linear Dirac term)",
+          "not a lattice constant",
+          "not the spin-orbit gap directly"
+        ],
+        "valid_range": {
+          "note": "nonzero real energy units; default 1.0"
+        },
+        "edge_range": {
+          "note": "very small A narrows the hybridization gap"
+        },
+        "invalid_conditions": [
+          "A = 0 (bands fail to hybridize, gap undefined)"
+        ]
+      },
+      "B": {
+        "precise_description": "Quadratic band-curvature (Wilson-term) parameter regularizing the lattice Dirac Hamiltonian and setting the effective-mass dispersion via d3(k)=M-2B(2-cos kx-cos ky). Only the dimensionless ratio M/B matters for the phase; the single-inversion topological window is 0\u003cM/B\u003c4. Energy units (arbitrary), positive by default.",
+        "canonical_names": [
+          "Wilson mass term B",
+          "band curvature parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the magnetic field B (this is a tight-binding curvature parameter)",
+          "not the mass M",
+          "not the hybridization A",
+          "not a magnetic flux density"
+        ],
+        "valid_range": {
+          "note": "nonzero energy units; default 1.0, taken positive"
+        },
+        "edge_range": {
+          "note": "B-\u003e0 removes the regularization and the lattice window"
+        },
+        "invalid_conditions": [
+          "B = 0 (ratio M/B undefined, no Wilson regularization)"
+        ]
+      },
+      "M": {
+        "precise_description": "Band-inversion (Wilson/Dirac mass) parameter: the on-site orbital energy difference at the BZ center Gamma. Its sign relative to the zone-boundary mass controls band inversion; the ratio M/B selects the topological window (0\u003cM/B\u003c4 gives nu=1). M=0 is the bulk Dirac gap-closing critical point. Energy units (arbitrary).",
+        "canonical_names": [
+          "Dirac mass M",
+          "band-inversion parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the curvature B",
+          "not the hybridization A",
+          "not an absolute energy of a band (this is an orbital energy difference at Gamma)",
+          "not a chemical potential"
+        ],
+        "valid_range": {
+          "note": "any real energy units; topological for 0\u003cM/B\u003c4"
+        },
+        "edge_range": {
+          "note": "M=0 (gap closing at Gamma), M/B=4 (second band inversion at M point)"
+        },
+        "invalid_conditions": [
+          "none intrinsically; M=0 yields gapless ill-defined invariant"
+        ]
+      },
+      "Nky": {
+        "precise_description": "Number of ky sample points across the half Brillouin zone [0, pi] used to resolve the WCC flow and count largest-gap crossings. Must be large enough that no WCC branch winds more than once between adjacent ky slices, else the discrete crossing count misses a winding. Default 81.",
+        "canonical_names": [
+          "ky sampling count Nky"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a momentum value (a sample count)",
+          "not the Wilson-loop point count Nloop",
+          "not an energy"
+        ],
+        "valid_range": {
+          "min": 2,
+          "note": "integer \u003e= 2; default 81"
+        },
+        "edge_range": {
+          "min": 10,
+          "max": 1000,
+          "note": "too few slices miss WCC windings"
+        },
+        "invalid_conditions": [
+          "Nky \u003c 2",
+          "too coarse to resolve WCC spectral flow"
+        ]
+      },
+      "Nloop": {
+        "precise_description": "Number of kx points discretizing each Wilson loop over [0, 2pi). Larger Nloop tightens the parallel-transport / path-ordered-product approximation to the continuum non-Abelian Berry holonomy and stabilizes the eigenphases (WCC positions). Default 40.",
+        "canonical_names": [
+          "Wilson-loop discretization Nloop"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the ky count Nky",
+          "not a momentum (a sample count)",
+          "not the number of occupied bands"
+        ],
+        "valid_range": {
+          "min": 2,
+          "note": "integer \u003e= 2; default 40"
+        },
+        "edge_range": {
+          "min": 10,
+          "max": 500,
+          "note": "too few points give inaccurate holonomy eigenphases"
+        },
+        "invalid_conditions": [
+          "Nloop \u003c 2"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "Time-reversal symmetry must hold (the model is Kramers-degenerate), so the Z2 invariant is well defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "A",
+          "B",
+          "M"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the Hamiltonian respect time-reversal symmetry (Kramers degeneracy)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The bulk must be gapped over the whole BZ; at M=0 (or M/B=4) the gap closes and the invariant changes discontinuously.",
+        "binding": "hard",
+        "variables_bound": [
+          "M",
+          "B"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "M != 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The two lowest bands form the occupied subspace (insulating, half-filling of the 4-band model).",
+        "binding": "hard",
+        "variables_bound": [
+          "A",
+          "B",
+          "M"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the two lowest bands fully occupied and gapped from the upper two? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "At M=0 the bulk Dirac gap closes and nu is ill-defined / jumps between 0 and 1",
+      "For M/B\u003c0 returns nu=0 (trivial); for 0\u003cM/B\u003c4 returns nu=1 (QSH)",
+      "At M/B=4 a second band inversion at the M point flips the invariant",
+      "Too coarse Nky or Nloop can miscount the spectral flow and give a wrong parity"
+    ]
+  },
+  {
+    "function_name": "mean_free_path_electron",
+    "function_context": "Computes the Drude-Sommerfeld electron mean free path l = v_F * tau as the product of the Fermi velocity and the momentum relaxation time.",
+    "params": {
+      "fermi_velocity": {
+        "precise_description": "Fermi velocity v_F in m/s -- the group speed of conduction electrons at the Fermi surface, v_F = hbar*k_F/m_eff = (1/hbar) dE/dk at E_F. It is the transport-relevant carrier speed because only states near E_F participate in conduction; strictly positive, typically 1e5-1e6 m/s in metals.",
+        "canonical_names": [
+          "Fermi velocity v_F"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the thermal/mean speed of a classical gas (this is the Fermi-surface group speed)",
+          "not the drift velocity (this is the carrier speed at E_F)",
+          "not the phase velocity",
+          "not the speed of light"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 299792458,
+          "note": "0 \u003c v_F \u003c c; ~1e5-1e6 m/s in metals"
+        },
+        "edge_range": {
+          "min": 10000,
+          "max": 10000000,
+          "note": "high in semimetals/Dirac materials (up to ~1e6) and small-pocket systems"
+        },
+        "invalid_conditions": [
+          "negative velocity",
+          "v_F \u003e= c"
+        ]
+      },
+      "relaxation_time": {
+        "precise_description": "Momentum (transport) relaxation time tau in seconds -- the exponential decay time of the drift momentum/current after the driving field is removed, combining all momentum-randomizing scattering channels via Matthiessen's rule (1/tau = sum_i 1/tau_i). Strictly positive; ~1e-14 s at room temperature to \u003e\u003e1e-12 s in clean metals at low T.",
+        "canonical_names": [
+          "transport relaxation time tau",
+          "momentum scattering time"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the single-particle/quantum lifetime (this is the transport time weighted by 1-cos theta)",
+          "not the energy relaxation time",
+          "not the inelastic dephasing time",
+          "not a cyclotron period"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "tau \u003e 0; ~1e-14 s at 300 K to \u003e1e-12 s clean at low T"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1e-9,
+          "note": "femtoseconds in dirty/bad metals to nanoseconds in ultrapure crystals"
+        },
+        "invalid_conditions": [
+          "negative time",
+          "zero (no scattering, infinite l)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Semiclassical Drude-Sommerfeld picture: well-defined quasiparticles and a single dominant carrier speed v_F (degenerate electron gas).",
+        "binding": "soft",
+        "variables_bound": [
+          "fermi_velocity",
+          "relaxation_time"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume a degenerate Drude-Sommerfeld electron gas with well-defined Fermi velocity? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both inputs strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "fermi_velocity",
+          "relaxation_time"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "fermi_velocity \u003e 0 and relaxation_time \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "tau -\u003e 0 gives l -\u003e 0 (strongly scattered limit)",
+      "tau -\u003e infinity gives l -\u003e infinity (ballistic, no scattering)",
+      "When l becomes comparable to the lattice constant (k_F*l ~ 1) the Boltzmann picture breaks (Ioffe-Regel limit)"
+    ]
+  },
+  {
+    "function_name": "mott_minimum_conductivity",
+    "function_context": "Computes the Mott minimum metallic 3D conductivity sigma_min = 0.03 * e^2/(hbar*a), the bad-metal conductivity scale at the Ioffe-Regel localization edge where the mean free path is pinned to the lattice constant.",
+    "params": {
+      "a_lattice": {
+        "precise_description": "Interatomic (lattice) spacing a in metres, default 3e-10 m (~3 Angstrom). It is the length to which the electron mean free path is pinned at the Ioffe-Regel limit, appearing in the denominator so sigma_min scales as 1/a. Must be positive and of atomic order.",
+        "canonical_names": [
+          "lattice constant a",
+          "interatomic spacing"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the mean free path l (here l is pinned to a)",
+          "not the Fermi wavelength lambda_F",
+          "not the sample size L",
+          "not the localization length"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 1e-9,
+          "note": "atomic order; ~1-10 Angstrom"
+        },
+        "edge_range": {
+          "min": 5e-11,
+          "max": 2e-9,
+          "note": "unusually short bonds or large unit cells"
+        },
+        "invalid_conditions": [
+          "a \u003c= 0",
+          "a much larger than atomic scale (Ioffe-Regel pinning invalid)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Three-dimensional single tight-binding band, strong elastic disorder with mean free path pinned to a, zero-temperature degenerate statistics, neglecting electron-electron correlation.",
+        "binding": "soft",
+        "variables_bound": [
+          "a_lattice"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer treat sigma_min as a 3D Ioffe-Regel bad-metal scale with l~a (not the 2D/1D analogue or a sharp universal discontinuity)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Lattice spacing strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_lattice"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "a_lattice \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "a -\u003e 0 gives diverging sigma_min (unphysical; denser packing raises floor)",
+      "a -\u003e infinity gives sigma_min -\u003e 0",
+      "Modern scaling theory makes the transition continuous, so sigma_min is a characteristic scale not a sharp discontinuity"
+    ]
+  },
+  {
+    "function_name": "residual_resistivity_ratio",
+    "function_context": "Computes the residual resistivity ratio RRR = rho(300 K)/rho(T-\u003e0), the dimensionless purity/crystal-perfection figure-of-merit of a metal.",
+    "params": {
+      "resistivity_300K": {
+        "precise_description": "Electrical resistivity measured at room temperature (conventionally 300 K) in ohm*metre; the 'hot' resistivity dominated by phonon scattering plus the residual impurity contribution per Matthiessen's rule. Must be positive and larger than the residual value; equivalently a resistance R(300 K) since geometry cancels in the ratio.",
+        "canonical_names": [
+          "room-temperature resistivity rho_300",
+          "rho(300 K)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the residual resistivity (this is the high-T value)",
+          "not the phonon-only resistivity (it includes the impurity floor)",
+          "not a conductivity",
+          "not a resistance unless geometry cancels"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "positive ohm*m; e.g. ~1.7e-8 for Cu at 300 K"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.0001,
+          "note": "from pure metals to bad metals/alloys"
+        },
+        "invalid_conditions": [
+          "non-positive resistivity",
+          "smaller than residual resistivity"
+        ]
+      },
+      "resistivity_residual": {
+        "precise_description": "Residual (low-temperature, T-\u003e0) resistivity in ohm*metre; the temperature-independent elastic-scattering floor set by static defects, impurities, vacancies, dislocations and grain boundaries, operationally taken at 4.2 K after phonon scattering freezes out. The denominator setting the purity scale; must be strictly positive (nonzero).",
+        "canonical_names": [
+          "residual resistivity rho_residual",
+          "rho(T-\u003e0)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the room-temperature resistivity (this is the T-\u003e0 floor)",
+          "not the phonon contribution (it is the impurity/defect term)",
+          "not a conductivity",
+          "not the total resistivity at finite T"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "strictly positive ohm*m; tiny in ultrapure crystals"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 0.00001,
+          "note": "1e-13 ohm*m in ultrapure Cu to large values in alloys"
+        },
+        "invalid_conditions": [
+          "zero (division by zero)",
+          "negative resistivity",
+          "larger than rho_300K"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Matthiessen's rule applies: independent scattering channels add resistivities so the residual term is the temperature-independent elastic floor.",
+        "binding": "soft",
+        "variables_bound": [
+          "resistivity_300K",
+          "resistivity_residual"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer rely on Matthiessen's rule (additive residual + phonon resistivities)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both resistivities positive and rho_300K \u003e= rho_residual so RRR \u003e= 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "resistivity_300K",
+          "resistivity_residual"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "resistivity_residual \u003e 0 and resistivity_300K \u003e= resistivity_residual"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho_residual -\u003e 0 gives RRR -\u003e infinity (ever-purer crystal)",
+      "rho_residual = 0 raises division by zero",
+      "RRR = 1 when residual equals total (no phonon contribution or fully dominated by defects)",
+      "RRR \u003c 1 is unphysical"
+    ]
+  },
+  {
+    "function_name": "de_haas_van_alphen_frequency",
+    "function_context": "Computes the de Haas-van Alphen quantum-oscillation frequency F = (hbar/(2*pi*e)) * A_extremal from the extremal Fermi-surface cross-sectional area via the Onsager relation.",
+    "params": {
+      "A_extremal": {
+        "precise_description": "Extremal (stationary) cross-sectional area of the Fermi surface in k-space, taken in the plane perpendicular to the applied magnetic field B, in m^-2 (reciprocal-space area). It is the value where dA/dk_parallel = 0 (stationary-phase condition), so only these orbits dominate the oscillatory magnetization. Must be positive; larger area gives proportionally higher dHvA frequency.",
+        "canonical_names": [
+          "extremal Fermi-surface cross-section A_ext",
+          "extremal orbit area"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a real-space area (this is a reciprocal-space k-area in m^-2)",
+          "not the full Fermi-surface area (this is the extremal cross-section perpendicular to B)",
+          "not the Fermi wavevector k_F (area ~ pi*k_F^2)",
+          "not the Landau-level degeneracy area"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "positive reciprocal-area; ~1e18-1e20 m^-2 for typical metal orbits"
+        },
+        "edge_range": {
+          "min": 10000000000000000,
+          "max": 1e+21,
+          "note": "tiny pockets (cuprates) to large belly orbits"
+        },
+        "invalid_conditions": [
+          "A_extremal \u003c= 0",
+          "not a stationary cross-section"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Strong-field quantum limit omega_c*tau \u003e\u003e 1 (high mobility, long tau) and low temperature k_B*T \u003c\u003c hbar*omega_c so Landau levels are resolved; a coherent well-defined Fermi surface exists.",
+        "binding": "soft",
+        "variables_bound": [
+          "A_extremal"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume the strong-field quantum regime (omega_c*tau\u003e\u003e1, k_B*T\u003c\u003chbar*omega_c) with a coherent Fermi surface? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Extremal area strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "A_extremal"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "A_extremal \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "A_extremal -\u003e 0 gives F -\u003e 0 (orbit vanishing at a Lifshitz transition / pocket disappearing)",
+      "Very large A_extremal gives high frequencies requiring fine 1/B sampling to resolve",
+      "Returns only the geometric frequency; thermal/Dingle damping of amplitude is not included"
+    ]
+  }
+]

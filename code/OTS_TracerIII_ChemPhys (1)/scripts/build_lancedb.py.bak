@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""
+build_lancedb.py — Pass 0: Validate and initialise the TRACER-KB LanceDB store.
+
+Two required tables:
+  chunks    — 2551 textbook passages with 4096-dim embeddings
+  functions — 803 equation entries with 4096-dim embeddings
+
+If the store already exists and is healthy the script just reports status.
+If chunks or functions are missing it re-creates them from source files.
+
+Usage:
+    python3 scripts/build_lancedb.py            # validate / create as needed
+    python3 scripts/build_lancedb.py --rebuild  # force-recreate both tables
+
+Requires: OPENROUTER_API_KEY (only when --rebuild and functions need embedding)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+# Canonical LanceDB location used by the entire ghost protocol pipeline.
+LANCEDB_DIR = REPO_ROOT / "lancedb"
+RAG_INDEX   = REPO_ROOT / "rag_index.json"
+IR_PATH     = REPO_ROOT / "data" / "graph" / "finance_graph_ir.json"
+
+OPENROUTER_EMBED_URL = "https://openrouter.ai/api/v1/embeddings"
+EMBED_MODEL = "qwen/qwen3-embedding-8b"
+EMBED_DIM   = 4096
+EMBED_BATCH = 32
+DOC_PREFIX  = "Instruct: Represent this financial concept for retrieval\nDocument: "
+
+
+# ─── Embedding helpers ────────────────────────────────────────────────────────
+
+def _backoff(n: int) -> None:
+    time.sleep(min(2 ** (n + 1), 8))
+
+
+def _embed_batch(api_key: str, texts: list[str], retries: int = 3) -> list[list[float]]:
+    import httpx
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    for attempt in range(retries):
+        try:
+            with httpx.Client(timeout=120.0) as h:
+                r = h.post(OPENROUTER_EMBED_URL, headers=headers,
+                           json={"model": EMBED_MODEL, "input": texts})
+                r.raise_for_status()
+            items = sorted(r.json().get("data", []), key=lambda x: x.get("index", 0))
+            return [item["embedding"] for item in items]
+        except Exception as exc:
+            if attempt < retries - 1:
+                _backoff(attempt)
+            else:
+                raise RuntimeError(f"embed failed: {exc}") from exc
+    return []  # unreachable
+
+
+def _embed_all(api_key: str, texts: list[str], tag: str = "") -> list[list[float]]:
+    result: list[list[float]] = []
+    n_batches = (len(texts) + EMBED_BATCH - 1) // EMBED_BATCH
+    for bi in range(n_batches):
+        batch = texts[bi * EMBED_BATCH : (bi + 1) * EMBED_BATCH]
+        if bi % 5 == 0 or bi == n_batches - 1:
+            print(f"  [{tag}] embedding batch {bi+1}/{n_batches} …", file=sys.stderr)
+        result.extend(_embed_batch(api_key, batch))
+    return result
+
+
+def _pa_fixed_list(embeddings: list[list[float]]) -> Any:
+    """Return a fixed-size list<float32> PyArrow array."""
+    import pyarrow as pa
+    return pa.array(
+        [pa.array([float(x) for x in (e[:EMBED_DIM] + [0.0] * max(0, EMBED_DIM - len(e)))],
+                  type=pa.float32())
+         for e in embeddings],
+        type=pa.list_(pa.float32(), EMBED_DIM),
+    )
+
+
+# ─── Table builders ───────────────────────────────────────────────────────────
+
+def _build_chunks(db: Any) -> None:
+    """Load chunks from rag_index.json — embeddings already present."""
+    import pyarrow as pa
+
+    if not RAG_INDEX.exists():
+        print(f"  [chunks] {RAG_INDEX} not found — cannot build", file=sys.stderr)
+        return
+
+    raw   = json.loads(RAG_INDEX.read_text())
+    chunks = raw.get("chunks", [])
+    print(f"  [chunks] loading {len(chunks)} rows …", file=sys.stderr)
+
+    schema = pa.schema([
+        ("chunk_id",   pa.string()),
+        ("source",     pa.string()),
+        ("pages_json", pa.string()),
+        ("text",       pa.string()),
+        ("word_count", pa.int32()),
+        ("embedding",  pa.list_(pa.float32(), EMBED_DIM)),
+    ])
+    data = pa.table({
+        "chunk_id":   [c["chunk_id"]                              for c in chunks],
+        "source":     [c["source"]                                for c in chunks],
+        "pages_json": [json.dumps(c.get("pages", []))             for c in chunks],
+        "text":       [c["text"]                                  for c in chunks],
+        "word_count": [int(c.get("word_count", len(c["text"].split()))) for c in chunks],
+        "embedding":  _pa_fixed_list([c.get("embedding", [0.0] * EMBED_DIM) for c in chunks]),
+    }, schema=schema)
+
+    # Drop existing, then create fresh.
+    try:
+        if "chunks" in list(db.list_tables())[0][1]:
+            db.drop_table("chunks")
+    except Exception:
+        pass
+    db.create_table("chunks", data=data, schema=schema)
+    print(f"  [chunks] ✓ {len(chunks)} rows written", file=sys.stderr)
+
+
+def _build_functions(db: Any, api_key: str, skip_embed: bool = False) -> None:
+    """Load equations from finance_graph_ir.json, embed if API key available."""
+    import pyarrow as pa
+
+    if not IR_PATH.exists():
+        print(f"  [functions] {IR_PATH} not found — cannot build", file=sys.stderr)
+        return
+
+    ir    = json.loads(IR_PATH.read_text())
+    eqs   = ir.get("equations", [])
+    print(f"  [functions] loading {len(eqs)} rows …", file=sys.stderr)
+
+    func_names   = [e["func_name"]                  for e in eqs]
+    domains      = [e.get("domain", "")             for e in eqs]
+    sub_domains  = [e.get("sub_domain", "")         for e in eqs]
+    descriptions = [e.get("description", "")        for e in eqs]
+    formulas     = [e.get("formula", "")            for e in eqs]
+
+    if skip_embed or not api_key:
+        print("  [functions] skipping embeddings (no API key or --skip-embed)", file=sys.stderr)
+        embeddings = [[0.0] * EMBED_DIM for _ in eqs]
+    else:
+        texts = [DOC_PREFIX + f"{fn}: {desc}  Formula: {f}"
+                 for fn, desc, f in zip(func_names, descriptions, formulas)]
+        embeddings = _embed_all(api_key, texts, "functions")
+
+    schema = pa.schema([
+        ("func_name",   pa.string()),
+        ("domain",      pa.string()),
+        ("sub_domain",  pa.string()),
+        ("description", pa.string()),
+        ("formula",     pa.string()),
+        ("grounding_score", pa.float32()),
+        ("embedding",   pa.list_(pa.float32(), EMBED_DIM)),
+    ])
+    data = pa.table({
+        "func_name":       func_names,
+        "domain":          domains,
+        "sub_domain":      sub_domains,
+        "description":     descriptions,
+        "formula":         formulas,
+        "grounding_score": [0.0] * len(eqs),
+        "embedding":       _pa_fixed_list(embeddings),
+    }, schema=schema)
+
+    try:
+        existing = list(db.list_tables())[0][1]
+        if "functions" in existing:
+            db.drop_table("functions")
+    except Exception:
+        pass
+    db.create_table("functions", data=data, schema=schema)
+    print(f"  [functions] ✓ {len(eqs)} rows written", file=sys.stderr)
+
+
+# ─── Status report ────────────────────────────────────────────────────────────
+
+def _report(db: Any) -> None:
+    try:
+        table_names = list(db.list_tables())[0][1]
+    except Exception:
+        table_names = db.list_tables()
+
+    print(f"\nLanceDB store: {LANCEDB_DIR}")
+    print(f"Tables ({len(table_names)}):")
+    for t in sorted(table_names):
+        try:
+            n = db.open_table(t).count_rows()
+            status = "✓" if n > 0 else "⚠ empty"
+            print(f"  {t:<22} {n:>6} rows  {status}")
+        except Exception as exc:
+            print(f"  {t:<22}  ERROR: {exc}")
+
+
+# ─── Main ─────────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description="Pass 0 — validate/init TRACER-KB LanceDB store.")
+    ap.add_argument("--rebuild",    action="store_true",
+                    help="Force-recreate chunks and functions tables")
+    ap.add_argument("--skip-embed", action="store_true",
+                    help="Use zero vectors for functions table (no API calls)")
+    args = ap.parse_args()
+
+    api_key = os.environ.get("OPENROUTER_API_KEY", "")
+
+    try:
+        import lancedb  # noqa: PLC0415
+    except ImportError:
+        print("FATAL: lancedb not installed. Run: pip install lancedb pyarrow", file=sys.stderr)
+        sys.exit(1)
+
+    LANCEDB_DIR.mkdir(parents=True, exist_ok=True)
+    db = lancedb.connect(str(LANCEDB_DIR))
+
+    try:
+        existing_tables = list(db.list_tables())[0][1]
+    except Exception:
+        existing_tables = list(db.list_tables())
+
+    needs_chunks    = args.rebuild or "chunks"    not in existing_tables
+    needs_functions = args.rebuild or "functions" not in existing_tables
+
+    if needs_chunks:
+        print("\nBuilding chunks table …", file=sys.stderr)
+        _build_chunks(db)
+    else:
+        n = db.open_table("chunks").count_rows()
+        print(f"  [chunks] already present — {n} rows ✓", file=sys.stderr)
+
+    if needs_functions:
+        print("\nBuilding functions table …", file=sys.stderr)
+        _build_functions(db, api_key, skip_embed=args.skip_embed)
+    else:
+        n = db.open_table("functions").count_rows()
+        print(f"  [functions] already present — {n} rows ✓", file=sys.stderr)
+
+    _report(db)
+
+
+if __name__ == "__main__":
+    main()

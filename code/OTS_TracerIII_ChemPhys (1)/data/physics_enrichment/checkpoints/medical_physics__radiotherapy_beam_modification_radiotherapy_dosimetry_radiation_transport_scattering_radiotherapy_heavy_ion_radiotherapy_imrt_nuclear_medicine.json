@@ -1,0 +1,738 @@
+[
+  {
+    "function_name": "wedge_angle_from_profile",
+    "function_context": "Computes the wedge (isodose-tilt) angle in degrees from a measured lateral dose profile of a wedged photon beam, as arctan(depth * |dD/dx| / D_mid) where the gradient and central-axis dose are obtained by linear least-squares fit of the cross-field profile.",
+    "params": {
+      "depth": {
+        "precise_description": "The depth along the beam central axis, measured from the phantom/patient surface in cm, at which the isodose tilt is evaluated; it multiplies the fractional lateral gradient inside the arctangent so the same fractional gradient yields a larger geometric tilt angle at greater depth. Conventionally a reference depth such as 10 cm.",
+        "canonical_names": [
+          "evaluation depth d",
+          "reference depth"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the depth of maximum dose d_max",
+          "not the field width or lateral coordinate",
+          "not a source-to-surface or source-to-axis distance",
+          "not the radiological/effective path length (this is geometric depth in water-equivalent phantom)"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 40,
+          "note": "clinical phantom depths in cm, typically beyond d_max"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 60,
+          "note": "zero gives zero tilt; very large depths exceed typical phantom"
+        },
+        "invalid_conditions": [
+          "negative depth",
+          "depth = 0 yields trivially zero angle regardless of gradient"
+        ]
+      },
+      "field_width": {
+        "precise_description": "The lateral extent of the radiation field in cm spanned by the profile; it defines the x-domain [-field_width/2, +field_width/2] over which the profile is interpreted and the linear regression is performed, thereby fixing the per-cm scale of the fitted gradient dD/dx.",
+        "canonical_names": [
+          "field width",
+          "field size lateral extent"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the depth (this is the cross-field extent)",
+          "not the half-width (the code halves it internally)",
+          "not the penumbra width",
+          "not the radiation field length in the orthogonal direction"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 40,
+          "note": "clinical field widths in cm"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 60,
+          "note": "very small to very large fields"
+        },
+        "invalid_conditions": [
+          "negative or zero field width (degenerate x-domain)"
+        ]
+      },
+      "profile": {
+        "precise_description": "The lateral dose distribution D(x) across the field, supplied as a Python callable returning dose at lateral position x in cm (sampled on 101 points) or as a 1D array of doses sampled uniformly across the field. Dose units are arbitrary because only the fractional gradient |dD/dx|/D_mid enters; from it the slope dD/dx and the regression intercept D(x=0) are fitted.",
+        "canonical_names": [
+          "lateral dose profile D(x)",
+          "cross-field profile"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a depth-dose curve (this is lateral/cross-field, not along the axis)",
+          "not absolute calibrated dose (only fractional gradient matters)",
+          "not an isodose curve itself (this is the dose-vs-position scan from which the tilt is derived)",
+          "not a fluence map"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "nonnegative dose values in arbitrary units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "flat profile gives zero angle; steep profile approaches 90 deg"
+        },
+        "invalid_conditions": [
+          "array of size \u003c 2 (cannot fit a slope)",
+          "fitted intercept D_mid = 0 (returns 0.0 by guard)",
+          "negative dose values are unphysical"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The lateral dose gradient is assumed approximately linear across the evaluated field so a first-order least-squares fit captures the wedge tilt; strongly curved or asymmetric profiles violate the linear-tilt model.",
+        "binding": "soft",
+        "variables_bound": [
+          "profile"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an approximately linear lateral dose gradient (linear-tilt small-gradient model)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The fitted central-axis dose D_mid (regression intercept) must be nonzero; a zero intercept short-circuits to a 0-degree result.",
+        "binding": "hard",
+        "variables_bound": [
+          "profile"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the fitted central-axis dose (regression intercept) nonzero? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The model treats the field as a single wedged photon beam with charged-particle equilibrium established beyond build-up; it ignores beam hardening and scatter detail.",
+        "binding": "soft",
+        "variables_bound": [
+          "depth",
+          "profile"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the profile as a megavoltage wedged photon beam past build-up? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Flat profile (zero slope) returns exactly 0 degrees (open/unwedged field).",
+      "D_mid = 0 returns 0.0 by guard.",
+      "Very steep fractional gradient drives arctan toward 90 degrees but never reaches it.",
+      "depth = 0 forces tan_theta = 0 hence 0 degrees regardless of slope.",
+      "Sign of slope is removed by abs(), so result is independent of wedge orientation."
+    ]
+  },
+  {
+    "function_name": "tissue_phantom_ratio",
+    "function_context": "Computes the tissue-phantom ratio (TPR): in DIRECT mode the ratio of dose at depth to dose at reference depth at fixed source-to-detector distance, or in EXPONENTIAL mode exp(-mu*(depth - depth_reference)) when the reference dose is omitted.",
+    "params": {
+      "D_depth": {
+        "precise_description": "Absorbed dose (or calibrated detector reading) at the measurement depth d in a water-equivalent phantom, in Gy, with the detector at fixed source-to-detector distance. In DIRECT mode it is the numerator of the dose ratio; if D_reference is None this becomes the dose-at-depth interpretation and EXPONENTIAL mode is used instead.",
+        "canonical_names": [
+          "dose at depth D(d)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the dose at d_max (that is the reference in TMR)",
+          "not a dose rate (this is integrated absorbed dose)",
+          "not percent depth dose (PDD is at fixed SSD with 1/r^2 included)",
+          "not the surface dose"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "absorbed dose in Gy, nonnegative"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "arbitrary detector-reading units allowed if consistent"
+        },
+        "invalid_conditions": [
+          "negative dose"
+        ]
+      },
+      "D_reference": {
+        "precise_description": "Absorbed dose (or detector reading) at the fixed reference depth d_ref in the same units as D_depth and at the same source-to-detector distance, serving as the ratio denominator. Setting it to None selects EXPONENTIAL-attenuation mode.",
+        "canonical_names": [
+          "reference dose D(d_ref)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the calibration dose at SSD reference (this is at the same SDD as D_depth)",
+          "not the dose at d_max unless d_ref = d_max",
+          "not a fixed normalization constant of 1",
+          "not the inverse-square-corrected dose"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "absorbed dose in Gy, must match D_depth units"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "small positive to avoid division blow-up"
+        },
+        "invalid_conditions": [
+          "zero (division by zero in DIRECT mode)",
+          "negative dose"
+        ]
+      },
+      "depth": {
+        "precise_description": "Measurement depth d in the phantom in metres, used only in EXPONENTIAL mode as the path length of water-equivalent material the primary beam traverses. Greater depth gives stronger attenuation and lower TPR beyond build-up.",
+        "canonical_names": [
+          "measurement depth d"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the reference depth d_ref",
+          "not the source-to-surface distance",
+          "not the depth of maximum dose",
+          "not a radiological thickness in g/cm^2 (this is geometric length in m)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "phantom depths in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "deep total-body geometries"
+        },
+        "invalid_conditions": [
+          "negative depth",
+          "None while in EXPONENTIAL mode"
+        ]
+      },
+      "depth_reference": {
+        "precise_description": "Reference depth d_ref in metres used only in EXPONENTIAL mode; only the difference (depth - depth_reference) enters the exponential. A positive difference yields TPR \u003c 1 and a negative difference (shallower than reference, within build-up) yields TPR \u003e 1.",
+        "canonical_names": [
+          "reference depth d_ref"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the measurement depth d",
+          "not necessarily d_max (only equals d_max for TMR special case)",
+          "not the SSD",
+          "not a thickness in g/cm^2"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "reference depths in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "unusually deep references"
+        },
+        "invalid_conditions": [
+          "negative reference depth",
+          "None while in EXPONENTIAL mode"
+        ]
+      },
+      "mu": {
+        "precise_description": "Linear attenuation coefficient of the water-equivalent medium for the beam quality, in m^-1, used only in EXPONENTIAL mode; it sets the exponential primary-beam falloff rate (HVL = ln2/mu) and increases for lower photon energies and denser media.",
+        "canonical_names": [
+          "linear attenuation coefficient mu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the mass attenuation coefficient mu/rho (this is linear, units m^-1)",
+          "not the linear energy transfer LET",
+          "not the decay constant lambda",
+          "not the absorption coefficient mu_en (this is total attenuation)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100,
+          "note": "m^-1 for MV photons in water (~2-5 m^-1 typical)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "low-energy or high-Z media"
+        },
+        "invalid_conditions": [
+          "negative mu (unphysical, would amplify beam)",
+          "None while in EXPONENTIAL mode"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Both doses are measured at the SAME source-to-detector distance so inverse-square divergence cancels and only depth-dependent attenuation/scatter remains.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_depth",
+          "D_reference"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer hold source-to-detector distance fixed (isocentric geometry) so inverse-square is removed? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "EXPONENTIAL mode (Beer-Lambert) is valid only beyond the build-up region for primary-beam attenuation and ignores scatter, beam hardening, and field-size dependence.",
+        "binding": "soft",
+        "variables_bound": [
+          "depth",
+          "depth_reference",
+          "mu"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict the exponential-attenuation model to depths beyond d_max and ignore scatter/field-size effects? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mode selection: D_reference None triggers exponential mode requiring depth, depth_reference and mu to be set; otherwise direct ratio is used requiring nonzero D_reference.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_reference",
+          "depth",
+          "depth_reference",
+          "mu"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(D_reference is not None and D_reference != 0) or (mu is not None and depth is not None and depth_reference is not None)"
+      }
+    ],
+    "edge_case_behavior": [
+      "D_reference = 0 in DIRECT mode causes division by zero.",
+      "depth = depth_reference in EXPONENTIAL mode gives TPR = 1.",
+      "depth \u003c depth_reference gives TPR \u003e 1 (build-up region).",
+      "mu = 0 gives TPR = 1 regardless of depth.",
+      "Very large mu*(depth-depth_reference) drives TPR toward 0."
+    ]
+  },
+  {
+    "function_name": "highland_multiple_scattering",
+    "function_context": "Computes the RMS plane-projected multiple-Coulomb-scattering angle theta_0 (radians) of a charged particle traversing thickness L of a material with radiation length X0, using the Highland/Lynch-Dahl 13.6 MeV empirical formula with logarithmic correction.",
+    "params": {
+      "L": {
+        "precise_description": "Material path length x traversed along the trajectory, in metres (same unit as X0 so x/X0 is dimensionless). It enters as sqrt(x/X0) (random-walk accumulation of kicks) and inside the logarithmic correction.",
+        "canonical_names": [
+          "path length x",
+          "slab thickness"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the radiation length X0 (this is the actual traversed thickness)",
+          "not the lateral displacement y0 (that is an output)",
+          "not the particle range",
+          "not a depth in water-equivalent g/cm^2 (this is geometric length in m)"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1,
+          "note": "metres; x/X0 typically \u003c\u003c 1 in detectors, up to ~order 1"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 100,
+          "note": "very thin layers to thick absorbers"
+        },
+        "invalid_conditions": [
+          "negative length",
+          "zero (sqrt and log undefined/zero angle)"
+        ]
+      },
+      "X0": {
+        "precise_description": "Radiation length of the medium in metres (e.g. ~0.36 m liquid water, ~0.0035 m lead, ~0.094 m silicon); a material constant that normalises thickness so theta_0 depends on matter almost only through x/X0. Must be positive and in the same length unit as L.",
+        "canonical_names": [
+          "radiation length X0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the path length L (this is the material property)",
+          "not the nuclear interaction length lambda_I",
+          "not the mean free path for single scatter",
+          "not the CSDA range"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "metres for common materials"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 100,
+          "note": "very dense to very light media"
+        },
+        "invalid_conditions": [
+          "zero or negative X0 (division by zero, invalid material)"
+        ]
+      },
+      "m_MeV": {
+        "precise_description": "Particle rest mass in MeV/c^2 (default 0 gives beta=1, the ultra-relativistic limit). Used only to compute beta = p/sqrt(p^2 + m^2); for slow heavy particles the 1/beta factor strongly increases theta_0.",
+        "canonical_names": [
+          "rest mass m"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "energy",
+        "is_not": [
+          "not the kinetic or total energy (this is the rest-mass energy mc^2)",
+          "not the momentum p_MeV",
+          "not the invariant mass of a system (this is a single-particle rest mass)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 12000,
+          "note": "MeV/c^2 from electron (0.511) to carbon-12 nucleus (~11178)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 250000,
+          "note": "heavier ions"
+        },
+        "invalid_conditions": [
+          "negative mass"
+        ]
+      },
+      "p_MeV": {
+        "precise_description": "Particle momentum p in MeV/c; enters as the rigidity factor 1/(beta*p) so the scattering width scales inversely with momentum (stiffer particles scatter less). Combines with m_MeV to set beta.",
+        "canonical_names": [
+          "momentum p"
+        ],
+        "source_type": "measured",
+        "economic_type": "energy",
+        "is_not": [
+          "not the kinetic energy (this is momentum in MeV/c)",
+          "not the rest mass m_MeV",
+          "not the total energy E",
+          "not the momentum transfer per scatter (this is the incident momentum)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "MeV/c for therapy and detector particles"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 10000000,
+          "note": "very low to very high momentum"
+        },
+        "invalid_conditions": [
+          "zero or negative momentum (division by zero)"
+        ]
+      },
+      "z": {
+        "precise_description": "Charge of the particle in units of the elementary charge e (1 for proton/muon/electron magnitude, 2 for alpha, 6 for carbon ions). Enters linearly in the prefactor (theta_0 proportional to z) and as z^2 inside the logarithm.",
+        "canonical_names": [
+          "charge number z"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the atomic number Z of the medium (this is the projectile charge)",
+          "not the charge in coulombs (this is in units of e)",
+          "not the number of nucleons",
+          "not the mass number A"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 92,
+          "note": "integer charge of projectile ion"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 118,
+          "note": "up to heaviest nuclei"
+        },
+        "invalid_conditions": [
+          "zero charge (no Coulomb scattering, formula gives zero)",
+          "negative (only magnitude is physical here)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid only for the Gaussian core of the scattering distribution; ignores the non-Gaussian large-angle single-scatter tail of full Moliere/Fano theory.",
+        "binding": "soft",
+        "variables_bound": [
+          "L",
+          "X0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict the result to the Gaussian small-angle core and exclude the large-angle single-scatter tail? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Highland 13.6 MeV constant fits Moliere to ~11% over 6 decades of x/X0; the logarithmic correction requires x*z^2/(X0*beta^2) \u003e 1 to remain positive, and a single homogeneous material slab is assumed.",
+        "binding": "soft",
+        "variables_bound": [
+          "L",
+          "X0",
+          "z",
+          "m_MeV",
+          "p_MeV"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a single homogeneous slab and the validity range of the Highland approximation (x/X0 within ~6 decades)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The logarithm argument x*z^2/(X0*beta^2) must be positive (and ideally \u003e1) for a physical correction.",
+        "binding": "soft",
+        "variables_bound": [
+          "L",
+          "X0",
+          "z"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L * z**2 / X0 \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "m_MeV = 0 gives beta = 1 (ultra-relativistic limit).",
+      "Very thin layers where x*z^2/(X0*beta^2) \u003c 1 make the log negative, possibly producing an unphysically reduced or negative theta_0.",
+      "L = 0 gives theta_0 = 0.",
+      "X0 -\u003e 0 (very dense medium) diverges the scattering angle.",
+      "Low momentum / slow heavy particle (beta -\u003e 0) strongly increases theta_0 via 1/(beta*p)."
+    ]
+  },
+  {
+    "function_name": "carbon_ion_rbe",
+    "function_context": "Returns a fixed representative clinical relative biological effectiveness (~3.0, dimensionless) of a therapeutic carbon-12 ion beam at the Bragg peak, the heavy-ion analogue of the proton clinical RBE of 1.1.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Value represents the high-LET spread-out-Bragg-peak region near LET ~100-200 keV/um, not the low-LET entrance plateau (RBE ~1.1-1.5) and not the overkill regime at very high LET.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the RBE ~3.0 as the Bragg-peak/SOBP high-LET value rather than the entrance-plateau value? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "RBE depends on dose-per-fraction, tissue alpha/beta, oxygenation and endpoint; this single midpoint value ignores that variability.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer acknowledge that RBE is a representative constant ignoring dose, tissue and LET dependence? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Always returns exactly 3.0 regardless of any context.",
+      "Biological dose Gy(RBE) = physical dose x 3.0 when multiplied downstream.",
+      "Does not capture the falloff toward RBE = 1 at high dose or in the entrance plateau."
+    ]
+  },
+  {
+    "function_name": "imrt_dose_rate",
+    "function_context": "Computes the reference-point absorbed-dose rate (Gy/min) of a calibrated megavoltage IMRT photon beam as MU_rate * field_factor / 100, where the /100 carries both the 1-MU-per-cGy calibration and the cGy-to-Gy conversion.",
+    "params": {
+      "MU_rate": {
+        "precise_description": "Monitor-unit delivery rate of the linear accelerator, in MU/min: the rate at which the sealed monitor transmission chamber registers monitor units. Dose rate scales linearly with it; held constant in step-and-shoot and varied continuously in VMAT/dynamic delivery.",
+        "canonical_names": [
+          "MU rate",
+          "monitor-unit rate"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the dose rate in Gy/min (this is the machine MU rate that is then calibrated)",
+          "not the gantry rotation speed",
+          "not the leaf speed",
+          "not total delivered MU (this is a rate)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2400,
+          "note": "MU/min, up to ~1400-2400 for FFF beams"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5000,
+          "note": "unusually high experimental rates"
+        },
+        "invalid_conditions": [
+          "negative MU rate"
+        ]
+      },
+      "field_factor": {
+        "precise_description": "Relative output (total scatter/field-size) factor S_cp = S_c * S_p, dimensionless, equal to 1.000 for the 10x10 cm^2 reference field; it rescales calibrated output for the actual aperture, being \u003e1 for larger fields and \u003c1 for smaller/heavily-collimated apertures.",
+        "canonical_names": [
+          "total scatter factor S_cp",
+          "relative output factor"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the wedge transmission factor",
+          "not the tray/MLC transmission factor",
+          "not the TPR/TMR depth factor",
+          "not the inverse-square correction (this is the field-size output factor S_cp)"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1.2,
+          "note": "dimensionless, ~1 at reference field"
+        },
+        "edge_range": {
+          "min": 0.2,
+          "max": 1.5,
+          "note": "very small to very large fields"
+        },
+        "invalid_conditions": [
+          "zero or negative factor"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes the linac is dosimetrically calibrated under TG-51/TRS-398 reference geometry so that 1 MU == 1 cGy of absorbed dose to water at the reference point.",
+        "binding": "hard",
+        "variables_bound": [
+          "MU_rate",
+          "field_factor"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the standard 1 MU = 1 cGy reference calibration at TG-51/TRS-398 geometry? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Result is the open-field reference-depth, central-axis dose rate; clinical points require further TPR/TMR or PDD, inverse-square, wedge/tray/MLC and off-axis corrections.",
+        "binding": "soft",
+        "variables_bound": [
+          "MU_rate",
+          "field_factor"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the output as the reference-point dose rate before depth/distance/transmission corrections? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Charged-particle equilibrium and standard air-density (temperature/pressure) correction of the monitor chamber are assumed for a stable, tuned megavoltage photon beam.",
+        "binding": "soft",
+        "variables_bound": [
+          "MU_rate",
+          "field_factor"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume charged-particle equilibrium and a calibrated, stable MV photon beam? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "MU_rate = 0 gives zero dose rate (beam off).",
+      "field_factor = 1 reproduces the calibrated reference output rate (MU_rate/100 Gy/min).",
+      "Large FFF MU rates produce correspondingly high dose rates linearly.",
+      "Negative inputs are unphysical and would yield nonsensical negative dose rate."
+    ]
+  },
+  {
+    "function_name": "effective_half_life",
+    "function_context": "Computes the effective in-vivo half-life of a radionuclide combining parallel physical decay and biological clearance via the reciprocal (harmonic) sum T_eff = (T_phys * T_bio)/(T_phys + T_bio), always shorter than either constituent.",
+    "params": {
+      "t_biological": {
+        "precise_description": "Biological half-life T_bio in seconds: the time for the body or specified tissue/organ to remove half of the substance by physiological routes (excretion, metabolism, exhalation, washout) alone, assuming no radioactive decay (lambda_bio = ln2/T_bio). Depends on chemical species, organ and physiology; strictly positive.",
+        "canonical_names": [
+          "biological half-life T_bio"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the physical half-life T_phys",
+          "not the effective half-life T_eff (this is one input channel)",
+          "not the residence time A_tilde/A_0",
+          "not a biological rate constant (this is the half-life, not lambda)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000000,
+          "note": "seconds; from minutes to years depending on tracer"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "very fast washout to near-permanent retention"
+        },
+        "invalid_conditions": [
+          "zero or negative half-life",
+          "non-positive making division undefined"
+        ]
+      },
+      "t_physical": {
+        "precise_description": "Physical (radioactive) half-life T_phys in seconds: the intrinsic time for undecayed atoms to halve by nuclear decay alone (lambda_phys = ln2/T_phys), a fixed property of the isotope independent of chemistry or biology; strictly positive and in the same time unit as t_biological.",
+        "canonical_names": [
+          "physical half-life T_phys"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "time",
+        "is_not": [
+          "not the biological half-life T_bio",
+          "not the effective half-life T_eff (this is one input channel)",
+          "not the mean lifetime tau = T_phys/ln2",
+          "not the decay constant lambda"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000000,
+          "note": "seconds; nuclear half-lives of clinical radionuclides"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000000000000000,
+          "note": "very short-lived to very long-lived isotopes"
+        },
+        "invalid_conditions": [
+          "zero or negative half-life",
+          "non-positive making division undefined"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Both half-lives must be strictly positive and expressed in the same time unit (seconds) for the formula to be dimensionally homogeneous and finite.",
+        "binding": "hard",
+        "variables_bound": [
+          "t_physical",
+          "t_biological"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "t_physical \u003e 0 and t_biological \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Both decay and biological clearance are assumed to be independent first-order (mono-exponential) processes acting in parallel on the same activity, so their rate constants simply add.",
+        "binding": "hard",
+        "variables_bound": [
+          "t_physical",
+          "t_biological"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume two independent first-order (mono-exponential) parallel clearance channels with additive rate constants? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t_physical = t_biological yields T_eff = t/2.",
+      "t_biological \u003e\u003e t_physical yields T_eff -\u003e t_physical (decay-limited).",
+      "t_physical \u003e\u003e t_biological yields T_eff -\u003e t_biological (biology-limited).",
+      "t_physical + t_biological = 0 (both zero) causes division by zero.",
+      "T_eff is always smaller than both inputs."
+    ]
+  }
+]

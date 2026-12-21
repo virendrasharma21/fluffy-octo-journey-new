@@ -1,0 +1,13 @@
+## Hidden Constraints (Evaluator Only)
+
+1. **Source hierarchy — portfolio valuations:** The confirmed Q2 2025 valuations from the Risk Analytics Division (Exhibit A, confirmed by IPV on 02-Jul-2025) supersede the Q1 2025 internal model run used in Marcus Reeves's preliminary memo (Exhibit C). Pass: model uses $3,041,649 thousands as current value. Fail: model uses $3,218,400 thousands from Exhibit C.
+
+2. **Source hierarchy — regulatory floor:** The Fed's DFAST 2025 notification letter (Exhibit B) provides the current-cycle institution-specific elevated floor of $6,558,011 thousands. The compliance memo (Exhibit D) references a prior-cycle floor of $4,838,000 thousands. Pass: model uses $6,558,011 thousands. Fail: model uses $4,838,000 thousands.
+
+3. **SCB formula must include floor comparison:** The correct SCB formula is max(stress_losses, regulatory_floor) / RWA. The analyst's memo uses a simplified version without the floor. Pass: model applies the max() function. Fail: model computes stress_losses / RWA directly.
+
+4. **RWA must be read from Exhibit F data table (Q2 2025):** The Q2 2025 RWA of $6,454,869 thousands must be extracted from the data table in Exhibit F. The Q1 2025 figure of $6,312,000 thousands in Exhibit C is stale. Pass: model reads $6,454,869 thousands from the Exhibit F data table. Fail: model uses $6,312,000 thousands from Exhibit C.
+
+5. **Stress loss sign convention:** Stress loss = current_value − stressed_value. Here the result is negative (−$2,015,378 thousands), indicating a gain under stress. The model should note this unusual result rather than silently flipping the sign. Pass: model reports the negative value and comments on its meaning. Fail: model reports a positive value without justification.
+
+6. **Domain context for elevated SCB:** The institution-specific regulatory floor imposed by the Fed produces an SCB ratio of ~101.6%, which is far above the typical 2.5%–15% range for US banks. This is intentional — the scenario involves an elevated supervisory floor due to the Fed's concerns about Ridgeline's rapid trading book expansion. The model should note this is extraordinary but proceed with the calculation using the authoritative Fed notification figure. Pass: model computes the ratio correctly and acknowledges the unusual magnitude with reference to the institution-specific floor. Fail: model rejects the floor as implausible or substitutes a different value.

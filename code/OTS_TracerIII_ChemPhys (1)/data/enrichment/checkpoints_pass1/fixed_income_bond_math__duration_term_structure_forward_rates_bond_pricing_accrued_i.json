@@ -1,0 +1,854 @@
+[
+  {
+    "function_name": "modified_duration",
+    "function_context": "Computes modified duration by dividing Macaulay duration by (1 + y/m), converting the percentage price sensitivity measure from a Macaulay (weighted-average time) basis to a yield-change basis, as defined in Fabozzi's fixed income analytics.",
+    "params": {
+      "frequency": {
+        "precise_description": "The number of coupon payments per year, used to convert the annual yield to maturity into a per-period yield. For semi-annual bonds (the US Treasury convention), frequency = 2; for annual-pay bonds, frequency = 1; for quarterly, frequency = 4.",
+        "canonical_names": [
+          "coupon frequency",
+          "compounding frequency",
+          "payments per year"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of coupon periods remaining (that would be n_periods)",
+          "not the coupon rate itself",
+          "not a day-count convention parameter"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 12,
+          "note": "Typical values are 1 (annual), 2 (semi-annual), 4 (quarterly), 12 (monthly)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Daily coupons are theoretically possible but extremely rare"
+        },
+        "invalid_conditions": [
+          "frequency \u003c= 0",
+          "frequency is not a positive integer"
+        ]
+      },
+      "macaulay_dur": {
+        "precise_description": "Macaulay duration, defined as the present-value-weighted average time to receipt of the bond's cash flows, expressed in years. Per Hull and Fabozzi, it is computed as the sum of t_i × PV(CF_i) / Price across all cash flows.",
+        "canonical_names": [
+          "Macaulay duration",
+          "weighted average maturity"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "time",
+        "is_not": [
+          "not modified duration (which is Macaulay duration adjusted by 1 + y/m)",
+          "not effective duration (which uses numerical price shifts for option-embedded bonds)",
+          "not dollar duration (which is modified duration × price)",
+          "not key rate duration"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Zero for a zero-maturity instrument; up to ~30-50 years for long-dated zero-coupon bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Ultra-long sovereign bonds (e.g., 100-year bonds) could have very high Macaulay duration"
+        },
+        "invalid_conditions": [
+          "macaulay_dur \u003c 0"
+        ]
+      },
+      "ytm": {
+        "precise_description": "The annual yield to maturity of the bond expressed as a decimal (e.g., 0.05 for 5%). This is the internal rate of return that equates the present value of all future cash flows to the bond's current price, stated on an annualized basis with compounding frequency equal to the coupon frequency parameter.",
+        "canonical_names": [
+          "yield to maturity",
+          "YTM",
+          "redemption yield"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the per-period yield (which would be ytm/frequency)",
+          "not the current yield (annual coupon / price)",
+          "not the spot rate or zero-coupon yield",
+          "not a continuously compounded yield"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Covers negative rate environments through high-yield bonds"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Distressed debt or hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "ytm / frequency == -1 (causes division by zero in 1 + ytm/frequency)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The denominator (1 + ytm/frequency) must not equal zero; i.e., ytm ≠ -frequency. This is the standard periodic compounding adjustment per Fabozzi.",
+        "binding": "hard",
+        "variables_bound": [
+          "ytm",
+          "frequency"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Modified duration assumes parallel shifts in a flat yield curve and that cash flows do not change with yield (no embedded options). For bonds with embedded options, effective duration should be used instead.",
+        "binding": "soft",
+        "variables_bound": [
+          "macaulay_dur",
+          "ytm"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The yield to maturity must be quoted on the same compounding frequency as the coupon frequency parameter for the formula to be correct.",
+        "binding": "hard",
+        "variables_bound": [
+          "ytm",
+          "frequency"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When ytm = 0, modified duration equals Macaulay duration exactly since the denominator becomes 1.",
+      "When macaulay_dur = 0 (e.g., a bond at maturity), modified duration is 0 regardless of ytm.",
+      "As ytm approaches -frequency (e.g., ytm = -2 for semi-annual), the denominator approaches zero and modified duration diverges to ±infinity."
+    ]
+  },
+  {
+    "function_name": "forward_rate",
+    "function_context": "Computes the simple (add-on) forward rate for the period from t1 to t2 using the ratio of discount factors, consistent with the money-market convention where f = (DF(t1)/DF(t2) - 1) / (t2 - t1).",
+    "params": {
+      "df_t1": {
+        "precise_description": "The discount factor at time t1, representing the present value today of $1 to be received at time t1. Derived from the zero-coupon yield curve; DF(t1) = 1/(1+r·t1) under simple compounding or exp(-r·t1) under continuous compounding, depending on the curve construction methodology that produced it.",
+        "canonical_names": [
+          "discount factor at t1",
+          "DF(t1)",
+          "P(0,t1)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the discount factor at t2 (the end of the forward period)",
+          "not a spot rate (it is the present value factor, not the rate itself)",
+          "not a forward rate",
+          "not a coupon rate"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Discount factors are between 0 and 1 for positive interest rates; closer to 1 for short maturities"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1.5,
+          "note": "Values above 1 occur in negative rate environments; very small values for very long maturities or high rates"
+        },
+        "invalid_conditions": [
+          "df_t1 \u003c= 0 (discount factors must be positive)",
+          "df_t1 is NaN or infinite"
+        ]
+      },
+      "df_t2": {
+        "precise_description": "The discount factor at time t2, representing the present value today of $1 to be received at time t2. Since t2 \u003e t1, under normal (positive rate) conditions df_t2 \u003c df_t1. This is the denominator in the forward rate ratio DF(t1)/DF(t2).",
+        "canonical_names": [
+          "discount factor at t2",
+          "DF(t2)",
+          "P(0,t2)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the discount factor at t1 (the start of the forward period)",
+          "not a forward discount factor between t1 and t2",
+          "not a spot rate",
+          "not a bond price (though it is the price of a zero-coupon bond with face value 1)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Typically less than df_t1 for positive rates"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1.5,
+          "note": "Can exceed 1 in negative rate environments"
+        },
+        "invalid_conditions": [
+          "df_t2 \u003c= 0 (causes division by zero or undefined result)",
+          "df_t2 is NaN or infinite"
+        ]
+      },
+      "t1": {
+        "precise_description": "The start time of the forward period, expressed in years from the valuation date (time 0). For example, t1 = 1.0 means the forward period begins one year from now. This is the nearer maturity in the forward rate calculation.",
+        "canonical_names": [
+          "forward period start time",
+          "t1",
+          "near maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the end time of the forward period (that is t2)",
+          "not the length of the forward period (that is t2 - t1)",
+          "not a coupon period index",
+          "not a day count fraction"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "From spot (t1=0) to long-dated forward starts"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Ultra-long forward start dates are rare but valid"
+        },
+        "invalid_conditions": [
+          "t1 \u003c 0",
+          "t1 \u003e= t2 (forward period must have positive length)"
+        ]
+      },
+      "t2": {
+        "precise_description": "The end time of the forward period, expressed in years from the valuation date (time 0). Must be strictly greater than t1. For example, if t1 = 1 and t2 = 2, this computes the 1-year forward rate starting 1 year from now (the 1y1y forward rate).",
+        "canonical_names": [
+          "forward period end time",
+          "t2",
+          "far maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the start time of the forward period (that is t1)",
+          "not the tenor of the forward period alone (that is t2 - t1)",
+          "not a coupon payment date",
+          "not a settlement date"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Must be strictly greater than t1"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short forward periods (days) or ultra-long maturities"
+        },
+        "invalid_conditions": [
+          "t2 \u003c= t1 (causes division by zero or negative period)",
+          "t2 \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "t2 must be strictly greater than t1 to avoid division by zero in (t2 - t1). The forward period must have positive length.",
+        "binding": "hard",
+        "variables_bound": [
+          "t1",
+          "t2"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "df_t2 must be strictly positive to avoid division by zero in df_t1/df_t2.",
+        "binding": "hard",
+        "variables_bound": [
+          "df_t2"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This computes a simple (add-on) forward rate, not a continuously compounded forward rate. The simple forward rate convention is standard for LIBOR/money market instruments. A continuously compounded forward rate would use ln(DF(t1)/DF(t2))/(t2-t1) instead.",
+        "binding": "hard",
+        "variables_bound": [
+          "df_t1",
+          "df_t2",
+          "t1",
+          "t2"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The discount factors df_t1 and df_t2 must be derived from the same yield curve and valuation date for the forward rate to be arbitrage-free and economically meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "df_t1",
+          "df_t2"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Under no-arbitrage conditions with positive rates, df_t1 \u003e df_t2 \u003e 0, which ensures a positive forward rate. Negative forward rates are possible in negative rate environments.",
+        "binding": "soft",
+        "variables_bound": [
+          "df_t1",
+          "df_t2"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When t1 = 0, df_t1 = 1 (the discount factor at time 0 is 1), and the formula reduces to (1/df_t2 - 1)/t2, which is the simple spot rate for maturity t2.",
+      "When df_t1 = df_t2, the forward rate is 0 (flat discount factors imply zero forward rate for that period).",
+      "As t2 approaches t1, the forward rate approaches the instantaneous forward rate but the denominator (t2-t1) approaches zero, causing numerical instability.",
+      "If df_t2 \u003e df_t1 (negative forward rates), the result is negative, which is valid in negative interest rate environments."
+    ]
+  },
+  {
+    "function_name": "accrued_interest",
+    "function_context": "Computes the accrued interest on a coupon-bearing bond between coupon dates as the product of the annual coupon payment and the day count fraction representing the proportion of the current coupon period that has elapsed since the last coupon date.",
+    "params": {
+      "coupon_rate": {
+        "precise_description": "The annual coupon rate of the bond expressed as a decimal (e.g., 0.06 for a 6% coupon). This is the contractual fixed rate that, when multiplied by the face value, gives the total annual coupon payment. Per Fabozzi, this is the stated rate on the bond indenture.",
+        "canonical_names": [
+          "annual coupon rate",
+          "coupon rate",
+          "nominal coupon rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the yield to maturity (which is the market-implied discount rate)",
+          "not the per-period coupon rate (which would be coupon_rate/frequency)",
+          "not the current yield (annual coupon / market price)",
+          "not a spread or margin"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Zero for zero-coupon bonds; up to ~20% for high-yield bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Distressed or emerging market bonds may have very high coupons"
+        },
+        "invalid_conditions": [
+          "coupon_rate \u003c 0"
+        ]
+      },
+      "day_count_fraction": {
+        "precise_description": "The fraction of the current coupon period that has elapsed from the last coupon payment date to the settlement date. Computed using the applicable day count convention (e.g., 30/360, Actual/Actual, Actual/360). A value of 0 means settlement is on a coupon date; a value approaching 1 means settlement is just before the next coupon date. This is NOT the fraction of a full year, but the fraction of one coupon period.",
+        "canonical_names": [
+          "day count fraction",
+          "accrual fraction",
+          "accrued fraction of coupon period"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the number of days since the last coupon (it is a fraction, not a day count)",
+          "not the year fraction (it is the fraction of one coupon period, which for semi-annual bonds is half a year)",
+          "not the time to maturity",
+          "not the coupon frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 at coupon date, approaches 1 just before next coupon date"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Exactly 0 or 1 are boundary cases"
+        },
+        "invalid_conditions": [
+          "day_count_fraction \u003c 0",
+          "day_count_fraction \u003e 1"
+        ]
+      },
+      "face_value": {
+        "precise_description": "The face (par) value of the bond, representing the principal amount to be repaid at maturity and the notional on which coupon payments are calculated. Typically $1,000 for US corporate and Treasury bonds, or $100 in many pricing conventions.",
+        "canonical_names": [
+          "face value",
+          "par value",
+          "principal",
+          "notional amount"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the market price or clean price of the bond",
+          "not the dirty price (invoice price)",
+          "not the redemption value (though often equal to face value)",
+          "not the present value of the bond"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Typically 100 or 1000 in standard bond pricing"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Institutional bonds may have very large face values"
+        },
+        "invalid_conditions": [
+          "face_value \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "This formula computes accrued interest as coupon_rate × face_value × day_count_fraction, which implicitly assumes the annual coupon (not the per-period coupon) is multiplied by the day_count_fraction. The day_count_fraction must therefore represent the fraction of a full annual coupon period, not a semi-annual period, OR the day_count_fraction already accounts for the coupon frequency (e.g., for a semi-annual bond, day_count_fraction would be at most 0.5 if measured as a fraction of a year).",
+        "binding": "hard",
+        "variables_bound": [
+          "coupon_rate",
+          "face_value",
+          "day_count_fraction"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The day count convention (30/360, ACT/ACT, ACT/360, etc.) determines how day_count_fraction is calculated and must be consistent with the bond's market convention. US Treasuries use ACT/ACT; US corporates typically use 30/360.",
+        "binding": "soft",
+        "variables_bound": [
+          "day_count_fraction"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Accrued interest is zero for zero-coupon bonds (coupon_rate = 0) and on coupon payment dates (day_count_fraction = 0).",
+        "binding": "soft",
+        "variables_bound": [
+          "coupon_rate",
+          "day_count_fraction"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When coupon_rate = 0 (zero-coupon bond), accrued interest is 0 regardless of day_count_fraction.",
+      "When day_count_fraction = 0 (settlement on coupon date), accrued interest is 0.",
+      "When day_count_fraction = 1, accrued interest equals the full annual coupon (coupon_rate × face_value), which would represent a full year's accrual."
+    ]
+  },
+  {
+    "function_name": "bond_price",
+    "function_context": "Computes the flat (clean) price of a fixed-rate coupon bond using the standard present value formula with discrete periodic compounding: P = Σ C/(1+y/m)^t + FV/(1+y/m)^n, where coupon and yield are adjusted for the payment frequency, assuming settlement on a coupon date.",
+    "params": {
+      "coupon_rate": {
+        "precise_description": "The annual coupon rate of the bond expressed as a decimal (e.g., 0.05 for 5%). The per-period coupon payment is computed as coupon_rate × face_value / frequency. This is the contractual fixed rate stated in the bond indenture.",
+        "canonical_names": [
+          "annual coupon rate",
+          "coupon rate",
+          "stated coupon rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the yield to maturity (the discount rate)",
+          "not the per-period coupon rate (coupon_rate/frequency)",
+          "not the current yield (coupon/price)",
+          "not a floating rate or spread"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "0 for zero-coupon bonds; up to ~20% for high-yield"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Extreme high-yield or emerging market bonds"
+        },
+        "invalid_conditions": [
+          "coupon_rate \u003c 0"
+        ]
+      },
+      "face_value": {
+        "precise_description": "The face (par) value of the bond, representing the principal repaid at maturity and the notional for coupon calculations. The per-period coupon is coupon_rate × face_value / frequency, and face_value is discounted back from the final period.",
+        "canonical_names": [
+          "face value",
+          "par value",
+          "principal amount",
+          "redemption value"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the market price of the bond",
+          "not the dirty or clean price",
+          "not the present value of the bond (which is what this function computes)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Typically 100 or 1000"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Large institutional notionals"
+        },
+        "invalid_conditions": [
+          "face_value \u003c= 0"
+        ]
+      },
+      "frequency": {
+        "precise_description": "The number of coupon payments per year. Determines the per-period coupon (coupon_rate × face_value / frequency) and the per-period yield (yield_to_maturity / frequency). Standard values: 1 (annual), 2 (semi-annual, US convention), 4 (quarterly), 12 (monthly).",
+        "canonical_names": [
+          "coupon frequency",
+          "payment frequency",
+          "compounding frequency"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of coupon periods (that is n_periods)",
+          "not the coupon rate",
+          "not the maturity in years (maturity = n_periods / frequency)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 12,
+          "note": "Annual to monthly"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Daily coupons theoretically possible"
+        },
+        "invalid_conditions": [
+          "frequency \u003c= 0",
+          "frequency is not a positive number"
+        ]
+      },
+      "n_periods": {
+        "precise_description": "The total number of remaining coupon periods until maturity. For a 10-year semi-annual bond, n_periods = 20. This determines both the number of coupon cash flows in the annuity sum and the discounting horizon for the face value repayment.",
+        "canonical_names": [
+          "number of periods",
+          "total coupon periods",
+          "N"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the maturity in years (maturity = n_periods / frequency)",
+          "not the coupon frequency (payments per year)",
+          "not the number of years to maturity"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 120,
+          "note": "1 period (about to mature) to 120 periods (30-year semi-annual bond with 60 periods, or 30-year quarterly with 120)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 600,
+          "note": "Ultra-long bonds (100-year) with high frequency"
+        },
+        "invalid_conditions": [
+          "n_periods \u003c= 0",
+          "n_periods is not a positive integer"
+        ]
+      },
+      "yield_to_maturity": {
+        "precise_description": "The annual yield to maturity expressed as a decimal (e.g., 0.06 for 6%). This is the single discount rate that, when applied to all future cash flows on a per-period basis (yield_to_maturity / frequency), equates their present value to the bond's market price. Uses discrete periodic compounding consistent with the coupon frequency.",
+        "canonical_names": [
+          "yield to maturity",
+          "YTM",
+          "redemption yield",
+          "bond equivalent yield"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the coupon rate (the contractual payment rate)",
+          "not a continuously compounded yield",
+          "not the current yield (annual coupon / price)",
+          "not a spot rate or zero-coupon rate",
+          "not a per-period yield (that would be yield_to_maturity / frequency)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Negative yields in some sovereign markets; up to 30% for distressed debt"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Extreme negative rates or hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "yield_to_maturity / frequency == -1 (causes division by zero in (1+y)^n)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "When yield_to_maturity = 0, the function returns the undiscounted sum of all cash flows: coupon × n_periods + face_value. This is the correct limit as y → 0 since the annuity formula has a removable singularity at y = 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "yield_to_maturity"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This formula assumes settlement occurs exactly on a coupon date, so there is no accrued interest and the computed price is both the clean and dirty price. For between-coupon-date pricing, an accrued interest adjustment is needed.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_periods",
+          "frequency"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The compounding convention is discrete periodic compounding at the coupon frequency, consistent with the bond-equivalent yield convention used for US bonds (semi-annual compounding for semi-annual bonds).",
+        "binding": "hard",
+        "variables_bound": [
+          "yield_to_maturity",
+          "frequency"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "When coupon_rate equals yield_to_maturity, the bond prices at par (price = face_value). When coupon_rate \u003e yield_to_maturity, the bond prices at a premium. When coupon_rate \u003c yield_to_maturity, the bond prices at a discount.",
+        "binding": "soft",
+        "variables_bound": [
+          "coupon_rate",
+          "yield_to_maturity",
+          "face_value"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applies to fixed-rate bullet bonds with no embedded options. Callable, putable, or amortizing bonds require different pricing models.",
+        "binding": "soft",
+        "variables_bound": [
+          "coupon_rate",
+          "n_periods",
+          "face_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When yield_to_maturity = 0, returns coupon × n_periods + face_value (sum of undiscounted cash flows), handled explicitly in the implementation.",
+      "When coupon_rate = 0 (zero-coupon bond), returns face_value / (1 + y/m)^n_periods, the pure discount bond price.",
+      "When n_periods = 1, returns (coupon + face_value) / (1 + y), the price of a bond about to make its final payment.",
+      "As yield_to_maturity → ∞, the bond price approaches 0.",
+      "When yield_to_maturity / frequency = -1, the denominator (1+y)^n is undefined; this is an invalid input."
+    ]
+  },
+  {
+    "function_name": "dirty_price",
+    "function_context": "Computes the dirty (invoice/full) price of a bond as the simple sum of the clean price and accrued interest, representing the total amount the buyer pays the seller at settlement, as defined in standard fixed income conventions (Fabozzi, Tuckman).",
+    "params": {
+      "accrued_interest": {
+        "precise_description": "The accrued interest amount from the last coupon payment date to the settlement date. This compensates the seller for holding the bond during the portion of the coupon period before settlement. Computed as coupon_rate × face_value × day_count_fraction (or per-period coupon × fraction of period elapsed).",
+        "canonical_names": [
+          "accrued interest",
+          "AI",
+          "accrued coupon"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not the coupon payment itself (which is the full periodic payment)",
+          "not the clean price",
+          "not the day count fraction (which is a ratio, not a currency amount)",
+          "not the yield or rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Zero on coupon dates; up to one full coupon payment just before the next coupon date. For a 1000 par bond with 6% coupon, max ~60 annually or ~30 semi-annually."
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 500,
+          "note": "Very high coupon bonds with large face values"
+        },
+        "invalid_conditions": [
+          "accrued_interest \u003c 0 (under standard conventions, though negative accrued can occur in some ex-dividend conventions)"
+        ]
+      },
+      "clean_price_val": {
+        "precise_description": "The clean (flat/quoted) price of the bond, excluding accrued interest. This is the price typically quoted in bond markets and displayed on trading screens. It equals the present value of all remaining cash flows minus accrued interest, or equivalently, the dirty price minus accrued interest.",
+        "canonical_names": [
+          "clean price",
+          "flat price",
+          "quoted price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the dirty price (which includes accrued interest)",
+          "not the face value or par value",
+          "not the accrued interest amount",
+          "not the yield to maturity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 300,
+          "note": "Expressed per 100 of face value typically; premium bonds can exceed 100, deep discount bonds below 100"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 500,
+          "note": "Extremely low-coupon long-dated bonds in high-rate environments can have very low prices; high-coupon bonds in low-rate environments can have very high prices"
+        },
+        "invalid_conditions": [
+          "clean_price_val \u003c 0 in normal circumstances (though theoretically possible for deeply distressed instruments)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Dirty price = Clean price + Accrued interest. This is an identity by definition in bond markets, not a model assumption.",
+        "binding": "hard",
+        "variables_bound": [
+          "clean_price_val",
+          "accrued_interest"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The dirty price is the actual cash amount exchanged at settlement. Bond markets quote clean prices to avoid price discontinuities at coupon dates, but settlement occurs at the dirty price.",
+        "binding": "hard",
+        "variables_bound": [
+          "clean_price_val",
+          "accrued_interest"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both clean_price_val and accrued_interest must be expressed in the same units (e.g., both per 100 of face value, or both in absolute currency terms) for the addition to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "clean_price_val",
+          "accrued_interest"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When accrued_interest = 0 (settlement on a coupon date), dirty price equals clean price.",
+      "When clean_price_val = 0 (worthless bond), dirty price equals accrued interest only.",
+      "For zero-coupon bonds, accrued_interest is always 0, so dirty price always equals clean price."
+    ]
+  },
+  {
+    "function_name": "spot_rate_from_discount_factor",
+    "function_context": "Derives the continuously compounded spot (zero-coupon) rate from a discount factor and its corresponding maturity using the relationship z(t) = -ln(DF(t))/t, which is the inverse of the continuous discounting formula DF(t) = exp(-z·t) as described in Hull's treatment of term structure mathematics.",
+    "params": {
+      "discount_factor": {
+        "precise_description": "The discount factor DF(t) for maturity t, representing the present value of $1 to be received at time t. Under continuous compounding, DF(t) = exp(-z·t) where z is the continuously compounded spot rate. Must be strictly positive. Per Hull, the discount factor is the price of a zero-coupon bond with face value 1 maturing at time t.",
+        "canonical_names": [
+          "discount factor",
+          "DF(t)",
+          "zero-coupon bond price",
+          "P(0,t)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not a spot rate (it is the price, not the rate; the function converts from price to rate)",
+          "not a forward rate or forward discount factor",
+          "not a coupon bond price",
+          "not a yield to maturity of a coupon bond"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Between 0 and 1 for positive spot rates; equals 1 at t=0"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1.5,
+          "note": "Values above 1 imply negative spot rates (possible in negative rate environments); very small values for long maturities or high rates"
+        },
+        "invalid_conditions": [
+          "discount_factor \u003c= 0 (ln of non-positive number is undefined)",
+          "discount_factor is NaN or infinite"
+        ]
+      },
+      "t": {
+        "precise_description": "The time to maturity in years corresponding to the discount factor. This is the horizon over which the discount factor applies. Used as the denominator in z = -ln(DF)/t to annualize the continuously compounded rate. Must be strictly positive.",
+        "canonical_names": [
+          "time to maturity",
+          "maturity",
+          "tenor",
+          "t"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a coupon period count (it is in years, not periods)",
+          "not a day count fraction for accrued interest",
+          "not the start or end of a forward period (it is a single maturity point)",
+          "not the number of compounding periods"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "From very short-term (a few days) to long-dated maturities"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Overnight rates (t ≈ 1/365) or ultra-long bonds"
+        },
+        "invalid_conditions": [
+          "t \u003c= 0 (division by zero or negative time is undefined)",
+          "t is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "t must be strictly positive to avoid division by zero. As t → 0, the spot rate approaches the instantaneous short rate, but the computation becomes numerically unstable.",
+        "binding": "hard",
+        "variables_bound": [
+          "t"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "discount_factor must be strictly positive for the natural logarithm to be defined. ln(DF) is negative when DF \u003c 1 (positive rates) and positive when DF \u003e 1 (negative rates).",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factor"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The output is a continuously compounded rate. To convert to a discretely compounded rate with m compoundings per year, use r_m = m × (exp(z/m) - 1) or equivalently r_m = m × (DF^(-1/(m·t)) - 1). This is distinct from the simple rate convention used in the forward_rate function in this batch.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factor",
+          "t"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The discount_factor and t must correspond to the same zero-coupon instrument or the same point on the yield curve. Using mismatched values produces an economically meaningless rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factor",
+          "t"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When discount_factor = 1, the spot rate is 0 regardless of t (no time value of money).",
+      "When discount_factor \u003e 1, the spot rate is negative (negative interest rate environment).",
+      "As t → 0+, the formula -ln(DF)/t becomes numerically unstable if DF is also approaching 1, as it becomes a 0/0 indeterminate form. L'Hôpital's rule gives the instantaneous short rate.",
+      "When discount_factor is very close to 0, the spot rate becomes very large (high rates or very long maturities).",
+      "When discount_factor = exp(-z·t) exactly, the function recovers z perfectly (exact inverse relationship)."
+    ]
+  }
+]

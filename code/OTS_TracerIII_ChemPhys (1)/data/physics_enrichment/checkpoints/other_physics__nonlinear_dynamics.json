@@ -1,0 +1,648 @@
+[
+  {
+    "function_name": "poincare_map_intersection",
+    "function_context": "Detects transversal crossings of the hyperplane y = section_value along a sampled phase-space trajectory and returns the linearly-interpolated x-coordinate of each puncture, building the iterates of a Poincare return map.",
+    "params": {
+      "section_value": {
+        "precise_description": "The constant level of the ordinate state variable trajectory_y that defines the Poincare surface of section, i.e. the hyperplane y = section_value. Carries the same physical units as trajectory_y (a state-variable level, not a coordinate of x). Default 0; selecting a transversal level yields well-defined punctures.",
+        "canonical_names": [
+          "section value",
+          "surface-of-section level c",
+          "Sigma level"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a value in the trajectory_x abscissa space (it is a level of trajectory_y)",
+          "not the crossing time or sample index",
+          "not the section's slope or orientation (this is a fixed scalar level for an axis-aligned section)",
+          "not a frequency or rotation number"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any value within the range spanned by trajectory_y so that at least one crossing exists"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "values outside the range of trajectory_y produce no crossings (empty output)"
+        },
+        "invalid_conditions": [
+          "NaN or infinite section level",
+          "level chosen tangent (non-transversal) to the flow, yielding ill-defined or grazing crossings"
+        ]
+      },
+      "trajectory_x": {
+        "precise_description": "Time-ordered array of the abscissa state variable sampled along the continuous trajectory (e.g. a position, angle, momentum, or any chosen coordinate plotted on the horizontal axis of the section). These are the values linearly interpolated at each detected crossing and returned. Must be the same length as trajectory_y.",
+        "canonical_names": [
+          "abscissa state x(t)",
+          "section coordinate",
+          "x-component of phase-space trajectory"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the ordinate y that defines the section (this is the variable returned at each puncture)",
+          "not a sample index or time array",
+          "not the interpolated output itself (it is the raw sampled input)",
+          "not the velocity/derivative dx/dt"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any real-valued state coordinate samples; length \u003e= 2"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "extreme magnitudes still valid if finite and same length as trajectory_y"
+        },
+        "invalid_conditions": [
+          "array length differs from trajectory_y",
+          "contains NaN/inf at a crossing interval",
+          "fewer than 2 samples"
+        ]
+      },
+      "trajectory_y": {
+        "precise_description": "Time-ordered array of the ordinate state variable whose level set y = section_value defines the section. The algorithm forms g = trajectory_y - section_value and flags sign changes between consecutive samples as crossings. Carries the units of section_value; must be densely sampled so each transversal crossing falls in one sampling interval.",
+        "canonical_names": [
+          "ordinate state y(t)",
+          "section-defining variable",
+          "y-component of phase-space trajectory"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the returned crossing coordinate (that is interpolated from trajectory_x)",
+          "not the section level itself (this is the trajectory; section_value is the constant)",
+          "not the abscissa x",
+          "not a time array"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any real-valued samples that cross section_value at least once"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "extreme magnitudes valid if finite; coarse sampling risks aliasing multiple crossings"
+        },
+        "invalid_conditions": [
+          "array length differs from trajectory_x",
+          "samples land exactly on section_value causing degenerate sign handling",
+          "undersampled so multiple crossings collapse into one interval"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "trajectory_y and section_value must share the same physical units; trajectory_x carries the units inherited by the output.",
+        "binding": "hard",
+        "variables_bound": [
+          "trajectory_y",
+          "section_value",
+          "trajectory_x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are trajectory_y and section_value expressed in the same units, distinct from trajectory_x's units? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "trajectory_x and trajectory_y must have equal length and be ordered consistently in time/sample index.",
+        "binding": "hard",
+        "variables_bound": [
+          "trajectory_x",
+          "trajectory_y"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(trajectory_x) == len(trajectory_y)"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The section must be crossed transversally (g changes sign cleanly, not grazing), and sampling must be fine enough that no interval contains more than one crossing (no aliasing).",
+        "binding": "soft",
+        "variables_bound": [
+          "trajectory_y",
+          "section_value"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the trajectory sampled densely enough that each section crossing is transversal and isolated within one sampling interval? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "No sign change in g -\u003e empty output array (no crossings detected).",
+      "Sample lands exactly on the section (g=0) -\u003e np.sign returns 0, may double-count or skip depending on neighbor signs.",
+      "y1 == y0 (denominator y1-y0 = 0) -\u003e division by zero producing inf/NaN in frac (degenerate parallel segment).",
+      "Coarse sampling -\u003e multiple true crossings within one interval are aliased into a single interpolated point.",
+      "Only one sample or empty input -\u003e np.diff yields nothing, output empty."
+    ]
+  },
+  {
+    "function_name": "kam_theorem_condition",
+    "function_context": "Returns a qualitative boolean predicting survival of KAM invariant tori, True only if the perturbation strength is below 0.1 AND the two-frequency winding ratio lies within 0.5 of the golden mean.",
+    "params": {
+      "epsilon_perturbation": {
+        "precise_description": "Dimensionless perturbation strength epsilon, the small parameter multiplying the non-integrable part H1 in H = H0 + epsilon*H1, quantifying departure from the exactly integrable limit (epsilon=0). Pure number, typically \u003e=0; compared against an illustrative smallness threshold of 0.1 standing in for the system-specific KAM critical coupling.",
+        "canonical_names": [
+          "perturbation strength epsilon",
+          "coupling parameter",
+          "near-integrability parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the frequency ratio (that is omega_ratio)",
+          "not the Chirikov resonance-overlap parameter K directly (it is the generic Hamiltonian perturbation epsilon)",
+          "not the Greene critical coupling Kc~0.9716 (it is the value being tested against a threshold)",
+          "not a Lyapunov exponent"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "non-negative; small values (\u003c0.1 here) favor torus survival"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "large epsilon means strong perturbation / global chaos; still numerically valid"
+        },
+        "invalid_conditions": [
+          "negative perturbation strength is unphysical for a magnitude parameter",
+          "NaN/inf"
+        ]
+      },
+      "omega_ratio": {
+        "precise_description": "Dimensionless ratio of the two fundamental torus frequencies omega1/omega2 (the rotation/winding number). KAM survival requires it be badly approximable by rationals; proximity to the golden mean phi=(1+sqrt5)/2~1.618 (the most irrational value) is taken as most robust, tested via |omega_ratio - phi| \u003c 0.5.",
+        "canonical_names": [
+          "frequency ratio omega1/omega2",
+          "winding number",
+          "rotation number"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the perturbation strength (that is epsilon_perturbation)",
+          "not an individual frequency (it is a ratio of two)",
+          "not the golden mean constant itself (it is the value being compared to it)",
+          "not an angle theta on the torus"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "positive ratio; near phi~1.618 favors survival in this heuristic"
+        },
+        "edge_range": {
+          "min": -10,
+          "max": 100,
+          "note": "negative or large ratios are mathematically allowed but far from the golden-mean window"
+        },
+        "invalid_conditions": [
+          "NaN/inf",
+          "exactly rational low-order ratios (e.g. 1/2, 2/3) correspond to destroyed resonant tori"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Applies to near-integrable Hamiltonian systems H = H0(I) + epsilon*H1(I,theta) with at least two degrees of freedom where a two-frequency torus and winding number are defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_perturbation",
+          "omega_ratio"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the system being analyzed have a Hamiltonian near-integrable structure with a well-defined two-frequency torus? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The 0.1 epsilon threshold and 0.5 golden-mean window are illustrative heuristics standing in for system-specific Diophantine/Greene-criterion thresholds, not exact KAM bounds.",
+        "binding": "soft",
+        "variables_bound": [
+          "epsilon_perturbation",
+          "omega_ratio"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the 0.1 and 0.5 cutoffs as heuristic illustrations rather than exact KAM theorem constants? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Frequency ratio should be irrational (badly approximable) for the non-resonance condition |k.omega| \u003e= gamma/|k|^tau to hold; rational ratios denote resonant, non-surviving tori.",
+        "binding": "soft",
+        "variables_bound": [
+          "omega_ratio"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the frequency ratio treated as a strongly irrational (Diophantine) number rather than a low-order rational resonance? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "epsilon exactly 0 -\u003e integrable limit, returns True if omega_ratio near golden.",
+      "epsilon exactly 0.1 -\u003e False (strict less-than threshold).",
+      "omega_ratio exactly phi -\u003e |diff|=0 \u003c 0.5, passes irrationality test.",
+      "omega_ratio at edge phi+/-0.5 -\u003e boundary of acceptance window.",
+      "Large epsilon (\u003e0.1) always returns False regardless of frequency ratio (global chaos regime)."
+    ]
+  },
+  {
+    "function_name": "logistic_fn",
+    "function_context": "Performs a single forward iteration of the logistic map, returning x_{n+1} = r*x*(1-x), the elementary update of the canonical 1D discrete-time chaos model.",
+    "params": {
+      "r": {
+        "precise_description": "Dimensionless growth/control (bifurcation) parameter, the intrinsic per-generation reproduction rate of the logistic map; canonical range [0,4] keeps the unimodal map invariant on [0,1]. It sets the dynamical regime (extinction r\u003c1, stable fixed point 1\u003cr\u003c3, period-doubling cascade up to r_inf~3.5699, chaos to r=4) and is the quantity swept for bifurcation diagrams.",
+        "canonical_names": [
+          "growth parameter r",
+          "control parameter",
+          "bifurcation parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the continuous-time rate of the Verhulst ODE dx/dt=r*x*(1-x) (this is the discrete-map multiplier)",
+          "not the state variable x",
+          "not the complex-map parameter c of z-\u003ez^2+c",
+          "not a Lyapunov exponent or Feigenbaum constant"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 4,
+          "note": "canonical range keeping orbits bounded in [0,1]"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 4,
+          "note": "r\u003e4 lets orbits escape [0,1] to -infinity; r\u003c0 unconventional"
+        },
+        "invalid_conditions": [
+          "r\u003e4 with x in [0,1] generally diverges out of the unit interval",
+          "negative r outside the standard model interpretation"
+        ]
+      },
+      "x": {
+        "precise_description": "Current dimensionless normalized state x_n at iteration n, conventionally in the unit interval [0,1], interpreted as population (or saturating variable) as a fraction of carrying capacity. It both drives linear growth (factor x) and self-limits via the crowding factor (1-x).",
+        "canonical_names": [
+          "state x_n",
+          "normalized population",
+          "iterate"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the control parameter r",
+          "not the next-iterate output x_{n+1} (this is the input current state)",
+          "not an absolute population count (it is normalized to carrying capacity)",
+          "not a continuous-time coordinate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "unit interval keeps the map invariant for r in [0,4]"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "values just outside [0,1] are computable but typically diverge under iteration"
+        },
+        "invalid_conditions": [
+          "x outside [0,1] combined with r\u003e4 leads to escape to -infinity",
+          "NaN/inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "For the map to remain invariant on [0,1] (bounded orbits), require 0\u003c=r\u003c=4 and 0\u003c=x\u003c=1.",
+        "binding": "soft",
+        "variables_bound": [
+          "r",
+          "x"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0.0 \u003c= r \u003c= 4.0 and 0.0 \u003c= x \u003c= 1.0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Both r and x are pure dimensionless numbers; the output is dimensionless.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are both the control parameter and state treated as dimensionless quantities? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "x=0 -\u003e output 0 (extinction fixed point).",
+      "x=1 -\u003e output 0 (full crowding collapses next state).",
+      "x=0.5 -\u003e maximum of the parabola, output r/4 (=1 at r=4).",
+      "r=0 -\u003e output 0 regardless of x.",
+      "x outside [0,1] or r\u003e4 -\u003e output may exceed 1 and iterate to -infinity."
+    ]
+  },
+  {
+    "function_name": "lorenz_fn",
+    "function_context": "Integrates the Lorenz 1963 ODE system with a DOP853 solver, returning either the final phase-space state [x,y,z] (lyapunov=False) or the estimated largest Lyapunov exponent via the Benettin tangent-vector algorithm (lyapunov=True).",
+    "params": {
+      "T": {
+        "precise_description": "Total integration horizon in dimensionless Lorenz time units. With lyapunov=True it is the long averaging window over which ln(tangent growth) is accumulated (longer reduces statistical scatter); with lyapunov=False it is the orbit end time over [0,T]. Must exceed t_trans for any Lyapunov averaging to occur.",
+        "canonical_names": [
+          "integration horizon T",
+          "total time",
+          "averaging window"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the renormalization interval tau",
+          "not the transient time t_trans",
+          "not a physical SI time (it is dimensionless Lorenz time)",
+          "not the Lyapunov time 1/lambda1"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 100000,
+          "note": "should be many Lorenz times for converged Lyapunov estimates"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "very long T improves convergence but costs compute; very short gives no averaging"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0",
+          "T \u003c= t_trans (no averaging interval) when lyapunov=True",
+          "NaN/inf"
+        ]
+      },
+      "beta_l": {
+        "precise_description": "Dimensionless geometric aspect-ratio parameter beta = 4/(1+a^2) with a the convection-cell horizontal wavenumber; appears as the linear decay rate of the vertical-gradient distortion in dz/dt = x*y - beta*z. Classic value 8/3, positive.",
+        "canonical_names": [
+          "beta",
+          "aspect-ratio parameter",
+          "Lorenz beta"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Prandtl number sigma",
+          "not the Rayleigh ratio rho",
+          "not an inverse temperature 1/kT",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "positive; classic 8/3~2.667"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "non-standard values still integrable"
+        },
+        "invalid_conditions": [
+          "beta \u003c= 0 (loses dissipative structure)",
+          "NaN/inf"
+        ]
+      },
+      "lyapunov": {
+        "precise_description": "Boolean mode flag. If True, co-integrate the orbit plus one tangent (variational) vector under the exact Jacobian and return the estimated largest Lyapunov exponent lambda1 (inverse Lorenz time; positive =\u003e chaos). If False, integrate only the nonlinear ODEs and return the final phase-space state [x,y,z].",
+        "canonical_names": [
+          "lyapunov mode flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a numeric exponent value (it selects the return mode)",
+          "not a tolerance",
+          "not a count of Lyapunov exponents computed (always one, the largest)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean True/False"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "only two valid states"
+        },
+        "invalid_conditions": [
+          "non-boolean values"
+        ]
+      },
+      "rho_l": {
+        "precise_description": "Dimensionless reduced Rayleigh number rho = Ra/Ra_c, thermal driving relative to convective onset; appears in dy/dt = x*(rho - z) - y. rho\u003c1 conduction, 1\u003crho\u003crho_H steady convection, rho\u003erho_H~24.74 chaotic butterfly. Classic value 28, positive.",
+        "canonical_names": [
+          "rho",
+          "reduced Rayleigh number",
+          "Lorenz rho"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Prandtl number sigma",
+          "not the aspect ratio beta",
+          "not the absolute Rayleigh number Ra (it is the ratio Ra/Ra_c)",
+          "not a density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "positive; classic 28; \u003e24.74 gives chaos for sigma=10,beta=8/3"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "very large rho can give periodic windows; still integrable"
+        },
+        "invalid_conditions": [
+          "rho \u003c 0 (unphysical thermal driving)",
+          "NaN/inf"
+        ]
+      },
+      "sigma": {
+        "precise_description": "Dimensionless Prandtl number sigma, the ratio of kinematic viscosity to thermal diffusivity; appears in dx/dt = sigma*(y - x) as the relaxation rate of the velocity field toward thermal forcing. Classic chaotic value 10, positive; larger values stiffen the coupling.",
+        "canonical_names": [
+          "sigma",
+          "Prandtl number",
+          "Lorenz sigma"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the reduced Rayleigh number rho",
+          "not the aspect ratio beta",
+          "not a standard deviation",
+          "not a conductivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "positive; classic 10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "large sigma stiffens ODE, may need finer tolerances"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (loses physical meaning)",
+          "sigma - beta - 1 = 0 makes rho_H formula singular",
+          "NaN/inf"
+        ]
+      },
+      "state": {
+        "precise_description": "Initial phase-space point [x,y,z] in dimensionless Lorenz coordinates: x ~ convective roll/streamfunction amplitude, y ~ horizontal temperature difference between ascending and descending fluid, z ~ distortion of the vertical temperature profile. Sets the orbit (lyapunov=False) or the Benettin reference trajectory (lyapunov=True); on the chaotic attractor it matters only transiently.",
+        "canonical_names": [
+          "initial state [x,y,z]",
+          "Lorenz phase-space point",
+          "initial condition"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a velocity or time derivative (it is a phase-space position)",
+          "not the tangent/variational vector delta (which is set internally to [1,0,0])",
+          "not physical fluid velocity in SI units (dimensionless modal amplitudes)"
+        ],
+        "valid_range": {
+          "min": -50,
+          "max": 50,
+          "note": "any finite triple; classic attractor lives within roughly |x|,|y|\u003c20, 0\u003cz\u003c50"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "far-off initial points still converge onto the attractor after a transient"
+        },
+        "invalid_conditions": [
+          "not a length-3 array",
+          "contains NaN/inf"
+        ]
+      },
+      "t_trans": {
+        "precise_description": "Initial transient in Lorenz time units discarded before Lyapunov averaging begins, allowing the reference orbit and tangent direction to relax onto the attractor and align with the most-expanding (Oseledets) subspace; growth accumulated only for t \u003e t_trans. Ignored when lyapunov=False; should be a small fraction of T.",
+        "canonical_names": [
+          "transient time t_trans",
+          "burn-in time",
+          "spin-up time"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the total horizon T",
+          "not the renormalization interval tau",
+          "not the Lyapunov time",
+          "not a physical SI time"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "non-negative and less than T; classic ~50"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "if \u003e= T no averaging occurs (count=0, returns 0.0)"
+        },
+        "invalid_conditions": [
+          "t_trans \u003c 0",
+          "t_trans \u003e= T causing zero accumulation",
+          "NaN/inf"
+        ]
+      },
+      "tau": {
+        "precise_description": "Renormalization interval in Lorenz time units between successive Gram-Schmidt rescalings of the tangent vector back to unit length in the Benettin algorithm; short enough to avoid overflow yet long enough to capture local stretching. The estimate sums ln(growth) over each interval and divides by count*tau. Ignored when lyapunov=False.",
+        "canonical_names": [
+          "renormalization interval tau",
+          "rescaling time step",
+          "Benettin step"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the transient time t_trans",
+          "not the total horizon T",
+          "not the solver's internal step size (it is the renormalization cadence)",
+          "not a relaxation time of the physical system"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 5,
+          "note": "small relative to T; classic 0.5"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "too large lets tangent overflow before renormalization; too small wastes compute"
+        },
+        "invalid_conditions": [
+          "tau \u003c= 0 (n_steps undefined / infinite loop)",
+          "NaN/inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "All Lorenz control parameters (sigma, rho, beta) must be positive for the system to be dissipative (volume-contracting at rate -(sigma+1+beta)).",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "rho_l",
+          "beta_l"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "sigma \u003e 0 and rho_l \u003e 0 and beta_l \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "For a meaningful Lyapunov estimate the averaging window must exceed the transient (T \u003e t_trans) and tau must be a small positive fraction of T.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "t_trans",
+          "tau"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e t_trans and 0 \u003c tau \u003c T"
+      },
+      {
+        "type": "regime",
+        "constraint": "A positive returned Lyapunov exponent certifies chaos only in the chaotic regime (e.g. rho\u003erho_H~24.74 for sigma=10,beta=8/3); in conduction/steady-convection regimes lambda1\u003c=0.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma",
+          "rho_l",
+          "beta_l"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the chosen parameters in the chaotic regime where a positive largest Lyapunov exponent is expected? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The single-tangent Benettin algorithm yields only the LARGEST Lyapunov exponent, not the full spectrum; the tangent must align with the most-expanding Oseledets subspace after the transient.",
+        "binding": "soft",
+        "variables_bound": [
+          "lyapunov",
+          "t_trans"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the returned exponent as the single largest Lyapunov exponent rather than the full spectrum? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "count==0 (e.g. t_trans \u003e= T) -\u003e returns 0.0 rather than a valid exponent.",
+      "lyapunov=False -\u003e returns final [x,y,z] of the orbit, bounded on the attractor for chaotic parameters.",
+      "rho\u003c1 -\u003e origin stable, orbit decays to [0,0,0], lambda1 negative.",
+      "tau too large -\u003e tangent vector magnitude over/underflows before renormalization, biasing the estimate.",
+      "sigma - beta - 1 -\u003e 0 -\u003e the Hopf threshold rho_H = sigma*(sigma+beta+3)/(sigma-beta-1) diverges (parameter degeneracy).",
+      "norm of tangent vector -\u003e 0 (degenerate contraction) -\u003e ln term skipped to avoid log(0)."
+    ]
+  }
+]

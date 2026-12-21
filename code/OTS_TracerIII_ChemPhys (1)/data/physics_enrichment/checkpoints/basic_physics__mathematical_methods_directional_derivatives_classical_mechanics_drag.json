@@ -1,0 +1,994 @@
+[
+  {
+    "function_name": "directional_derivative_scalar",
+    "function_context": "Computes the directional derivative D_u f = u_hat . grad f of a scalar field f at a given point along a chosen direction, by restricting f to the one-parameter line x+s*u_hat and numerically differentiating g(s)=f(x+s*u_hat) at s=0 (without assembling the full gradient).",
+    "params": {
+      "direction": {
+        "precise_description": "The direction vector (array-like of length n) along which the scalar field f is differentiated; only its orientation matters when normalize=True, while its magnitude scales the result when normalize=False. It selects the line x+s*direction through the evaluation point. Given in metres (coordinate units), but it is a direction selector, not a position.",
+        "canonical_names": [
+          "direction vector",
+          "u",
+          "u_hat (after normalization)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the position/evaluation point x (that is 'point')",
+          "not necessarily a unit vector (normalized internally only if normalize=True)",
+          "not the gradient grad f itself (it is the direction onto which grad f is projected)",
+          "not a velocity field"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any nonzero real n-vector; components in coordinate units"
+        },
+        "edge_range": {
+          "min": -1e-30,
+          "max": 1e+30,
+          "note": "very small or large magnitudes allowed; irrelevant when normalize=True except zero"
+        },
+        "invalid_conditions": [
+          "zero vector when normalize=True (unit direction undefined, raises ValueError)",
+          "length not matching the dimension n of point/f"
+        ]
+      },
+      "f": {
+        "precise_description": "Callable scalar field f(*coords)-\u003ereal, accepting the n coordinates positionally (e.g. f(x,y,z)) and returning a real number representing some physical scalar (potential in V, temperature in K, pressure in Pa, concentration). It must be differentiable (C^1) in a neighborhood of the evaluation point along the chosen direction.",
+        "canonical_names": [
+          "scalar field f",
+          "potential phi",
+          "f(x)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a vector field (use directional_derivative_vector for that)",
+          "not the gradient of the field",
+          "not the precomputed value f(point); it is the callable itself",
+          "does not return units of force"
+        ],
+        "valid_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "returns any finite real scalar"
+        },
+        "edge_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "near cusps or kinks the finite-difference estimate degrades to a secant"
+        },
+        "invalid_conditions": [
+          "returns non-finite (NaN/inf) near the point",
+          "non-differentiable at the evaluation point"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial central-difference step in the scalar path parameter s (default 1e-6, in the length units of the displacement) handed to scipy.differentiate.derivative. It only seeds the adaptive, error-controlled differentiation (and the fixed-step fallback); the algorithm refines it, so it sets the starting scale rather than the final accuracy.",
+        "canonical_names": [
+          "finite-difference step h",
+          "step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the final adaptive step actually used",
+          "not a physical length of the system",
+          "not the magnitude of 'direction'",
+          "not a tolerance on the output value"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "small relative to the field's variation length scale but above roundoff"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 100,
+          "note": "extreme steps risk roundoff (too small) or truncation/curvature error (too large)"
+        },
+        "invalid_conditions": [
+          "zero or negative step",
+          "non-finite step"
+        ]
+      },
+      "normalize": {
+        "precise_description": "Boolean flag (default True) selecting whether the derivative is the true metric directional derivative along the unit vector u_hat=direction/|direction| (units [f] per metre) or the Gateaux derivative along the raw vector d/ds f(x+s*direction) which scales with |direction|.",
+        "canonical_names": [
+          "normalize flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a numeric step",
+          "not a scaling factor applied to the output magnitude directly",
+          "not the magnitude of 'direction'"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean True/False"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "only two values"
+        },
+        "invalid_conditions": [
+          "non-boolean truthiness ambiguity"
+        ]
+      },
+      "point": {
+        "precise_description": "The evaluation point x (array-like of length n) at which the local rate of change is probed; s=0 corresponds to this base position. Coordinate units, typically metres, must match the arguments expected by f.",
+        "canonical_names": [
+          "evaluation point x",
+          "base point",
+          "x0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the direction of motion (that is 'direction')",
+          "not the value f(point)",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any finite n-vector of coordinates where f is defined"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near singularities of f the derivative may be ill-defined"
+        },
+        "invalid_conditions": [
+          "dimension mismatch with direction/f",
+          "point where f is undefined or singular"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "f must be differentiable (C^1) near the evaluation point for the finite-difference estimate to converge to the true directional derivative.",
+        "binding": "soft",
+        "variables_bound": [
+          "f",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the scalar field assumed smooth/differentiable at the evaluation point (no cusp or discontinuity)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The length of 'direction' and 'point' must equal the number of arguments accepted by f (the dimension n).",
+        "binding": "hard",
+        "variables_bound": [
+          "direction",
+          "point",
+          "f"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do direction, point, and f's argument count share the same dimension n? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "When normalize=True the direction vector must be nonzero so the unit vector is defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "direction",
+          "normalize"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "If normalize is True, is the direction vector nonzero? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Zero direction with normalize=True raises ValueError.",
+      "With normalize=False and zero direction returns 0 (no displacement).",
+      "At a level surface where u_hat is tangent to f=const, returns ~0.",
+      "Maximum |result| equals |grad f| when u_hat is parallel to grad f (normalize=True).",
+      "Near cusps/kinks the finite-difference yields a secant/one-sided approximation, not the true derivative.",
+      "Too-small h causes roundoff dominance; the safe fallback handles non-finite adaptive evaluations."
+    ]
+  },
+  {
+    "function_name": "directional_derivative_vector",
+    "function_context": "Computes the vector directional derivative (u_hat . grad)A of an n-component vector field A along a chosen direction, equal in Cartesian coordinates to the Jacobian-vector product J . u_hat, by differentiating each component A_i along the path parameter s.",
+    "params": {
+      "A_func": {
+        "precise_description": "Callable A(*coords)-\u003evector (array-like), e.g. A(x,y,z)-\u003e(Ax,Ay,Az); the n-dimensional vector field being differentiated. Its output length sets the returned vector length; it must be C^1 near the point along the direction. Units are arbitrary (velocity, force, magnetic field, displacement) and propagate to the result divided by length.",
+        "canonical_names": [
+          "vector field A",
+          "A(x)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a scalar field (use directional_derivative_scalar)",
+          "not the Jacobian matrix itself (it is the field whose Jacobian is contracted)",
+          "not a precomputed vector value; it is the callable"
+        ],
+        "valid_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "returns any finite real vector"
+        },
+        "edge_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "components may vary by large factors"
+        },
+        "invalid_conditions": [
+          "returns non-finite components",
+          "non-differentiable at the point",
+          "inconsistent output length across nearby evaluations"
+        ]
+      },
+      "direction": {
+        "precise_description": "Direction vector (array-like length n) specifying the displacement direction u along which A is differentiated; orientation only when normalize=True, magnitude scales the result when normalize=False. Sign sets the direction of increasing s, so reversing it negates the derivative. Given in metres.",
+        "canonical_names": [
+          "direction vector",
+          "u",
+          "u_hat"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the velocity field (though physically often v in (v.grad)v)",
+          "not necessarily a unit vector",
+          "not the evaluation point",
+          "not the field value A(point)"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any nonzero finite n-vector"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "magnitude irrelevant when normalize=True except zero"
+        },
+        "invalid_conditions": [
+          "zero vector when normalize=True (raises ValueError)",
+          "dimension mismatch with point"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial central-difference step along the direction parameter s (default 1e-6, in the same length units as the displacement) seeding the adaptive, error-controlled scheme; a fixed-step central difference is the safe fallback if adaptive evaluation is non-finite.",
+        "canonical_names": [
+          "finite-difference step h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the final adaptive step",
+          "not a system length scale",
+          "not a tolerance on the output",
+          "not the magnitude of direction"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "small vs field curvature scale but above roundoff"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 100,
+          "note": "extreme values risk roundoff or truncation error"
+        },
+        "invalid_conditions": [
+          "zero/negative/non-finite step"
+        ]
+      },
+      "normalize": {
+        "precise_description": "Boolean (default True): if True the derivative is taken along the Euclidean-unit direction giving the per-unit-length rate (u_hat.grad)A independent of |direction|; if False it is taken along the raw vector giving (direction.grad)A which scales with |direction|.",
+        "canonical_names": [
+          "normalize flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a numeric scale",
+          "not a step size",
+          "not direction magnitude"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "only True/False"
+        },
+        "invalid_conditions": [
+          "ambiguous non-boolean input"
+        ]
+      },
+      "point": {
+        "precise_description": "Evaluation point x (array-like length n) where the directional derivative is taken; s=0 corresponds to this location and is where the gradient tensor (Jacobian) J is sampled. Coordinate units must match A_func's arguments.",
+        "canonical_names": [
+          "evaluation point x",
+          "base point"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the direction vector",
+          "not the field value A(point)",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any finite n-vector where A_func is defined"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near singularities derivative may be ill-defined"
+        },
+        "invalid_conditions": [
+          "A_func undefined/singular at the point",
+          "dimension mismatch with direction"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "A_func must be C^1 (continuously differentiable) near the evaluation point for the componentwise derivatives to be meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "A_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the vector field assumed differentiable at the evaluation point? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Length of direction and point must equal the number of arguments of A_func (spatial dimension n); the returned vector length matches A's output length.",
+        "binding": "hard",
+        "variables_bound": [
+          "A_func",
+          "direction",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do direction, point, and A_func's argument count share the same dimension n? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Direction must be nonzero when normalize=True.",
+        "binding": "hard",
+        "variables_bound": [
+          "direction",
+          "normalize"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "If normalize is True, is the direction nonzero? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Zero direction with normalize=True raises ValueError.",
+      "Returns a vector of the same length as A's output.",
+      "With normalize=False and zero direction returns the zero vector.",
+      "Reversing direction negates each component.",
+      "Near singularities or kinks of A the finite differences degrade.",
+      "Safe fallback used when adaptive evaluation is non-finite."
+    ]
+  },
+  {
+    "function_name": "constrained_partial_derivative",
+    "function_context": "Computes the constrained partial derivative (df/dq_i) of a scalar field along ONE curvilinear chart coordinate q_i with the other chart coordinates held fixed, returning the value grad f . (dx/dq_i), the held-constant indices, the coordinate tangent vector dx/dq_i, and its norm (the Lame scale factor h_i).",
+    "params": {
+      "coord_map": {
+        "precise_description": "Callable (q_1,...,q_n)-\u003eCartesian position (array-like), e.g. spherical_to_cartesian or cylindrical_to_cartesian, defining the chart whose coordinate q_i is varied. Its column derivatives dx/dq_i are the covariant coordinate basis vectors and their norms are the Lame scale factors h_i. Returns Cartesian coordinates in metres.",
+        "canonical_names": [
+          "coordinate map x(q)",
+          "chart map"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the scalar field f",
+          "not the inverse (Cartesian-\u003ecurvilinear) map",
+          "not a precomputed Jacobian; it is the callable producing positions",
+          "not the metric tensor itself"
+        ],
+        "valid_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "returns finite Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "near chart singularities (r=0, theta=0/pi) tangents degenerate"
+        },
+        "invalid_conditions": [
+          "non-differentiable at coords",
+          "returns non-finite",
+          "degenerate at coordinate-system poles where scale factor vanishes"
+        ]
+      },
+      "coords": {
+        "precise_description": "Current chart coordinate values (q_1,...,q_n), array-like, at which the constrained partial and local tangent/scale-factor are evaluated. Units are mixed per the chart (some entries lengths in metres, some angles in radians).",
+        "canonical_names": [
+          "chart coordinates q",
+          "(q_1,...,q_n)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not Cartesian coordinates (those come from coord_map(coords))",
+          "not the index of the varied coordinate (that is vary_index)",
+          "mixed-unit, not uniformly length"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "within the chart's valid domain (e.g. r\u003e0, 0\u003c=theta\u003c=pi)"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "near chart boundaries/poles where Lame factors -\u003e 0"
+        },
+        "invalid_conditions": [
+          "outside chart domain (negative radius)",
+          "at a coordinate singularity making the tangent/scale factor undefined"
+        ]
+      },
+      "f": {
+        "precise_description": "Callable f(*x)-\u003escalar where x are Cartesian coordinates (e.g. f(x,y,z)); the scalar field being differentiated. Must be C^1 near the evaluation point. Units of f are arbitrary; the returned value carries [f] per unit of q_i.",
+        "canonical_names": [
+          "scalar field f",
+          "potential phi"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a function of chart coordinates (it takes Cartesian arguments)",
+          "not a vector field",
+          "not the value f at the point; it is the callable"
+        ],
+        "valid_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "returns any finite real scalar"
+        },
+        "edge_range": {
+          "min": -1e+308,
+          "max": 1e+308,
+          "note": "near singularities of f the derivative degrades"
+        },
+        "invalid_conditions": [
+          "non-differentiable at the point",
+          "returns non-finite"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial central-difference step in q_i (default 1e-6) passed to scipy.differentiate.derivative via _safe_derivative; a seeding scale for the adaptive scheme (with fixed-step fallback), used both for the tangent dx/dq_i and the value df/dq_i. Should be small relative to the curvature scale of f and coord_map in q_i but above roundoff.",
+        "canonical_names": [
+          "finite-difference step h"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the final adaptive step",
+          "not a physical length scale",
+          "step is in the units of q_i (may be length or angle)",
+          "not a tolerance on output"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "small vs field/chart curvature in q_i but above roundoff"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 100,
+          "note": "extreme values risk roundoff or truncation"
+        },
+        "invalid_conditions": [
+          "zero/negative/non-finite step"
+        ]
+      },
+      "vary_index": {
+        "precise_description": "Integer 0-based index i selecting which chart coordinate q_i is varied while ALL others are held constant, fixing the constraint surface (and hence the physical meaning of the partial) and determining which Lame factor h_i is returned.",
+        "canonical_names": [
+          "vary index i",
+          "coordinate index"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the value of q_i",
+          "not the held-constant indices (those are derived as all others)",
+          "0-based, not 1-based",
+          "not a component of the position vector"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "0 \u003c= i \u003c n (number of chart coordinates)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "any valid coordinate index"
+        },
+        "invalid_conditions": [
+          "i \u003e= n or i \u003c 0 (out of range)",
+          "non-integer"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Both f and coord_map must be smooth (C^1) near the evaluation point for the chain-rule derivative and tangent to be valid.",
+        "binding": "soft",
+        "variables_bound": [
+          "f",
+          "coord_map",
+          "coords"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are both the field f and the coordinate map assumed differentiable at the evaluation point? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Away from chart singularities the scale factor h_i = |dx/dq_i| is strictly positive; at coordinate poles (r=0, theta=0/pi) it may vanish and the arc-length derivative value/scale_factor is undefined.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "coord_map",
+          "coords",
+          "vary_index"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the evaluation point away from coordinate-system singularities so that the Lame scale factor is nonzero? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "vary_index must be a valid 0-based index within the chart's coordinate count.",
+        "binding": "hard",
+        "variables_bound": [
+          "vary_index",
+          "coords"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c= vary_index \u003c len(coords)"
+      }
+    ],
+    "edge_case_behavior": [
+      "At chart poles (r=0 in spherical/cylindrical, theta=0/pi) the tangent and scale_factor can be zero or degenerate, making the arc-length derivative singular.",
+      "If f is constant, value=0 regardless of chart.",
+      "The same f at the same point yields different value for different charts (e.g. (df/dtheta) vs (df/dx)), reflecting which coordinates are held fixed.",
+      "Too-small h causes roundoff; the safe fallback handles non-finite adaptive evaluations.",
+      "scale_factor returned as the Euclidean norm of the tangent, always \u003e= 0."
+    ]
+  },
+  {
+    "function_name": "stokes_drag_force",
+    "function_context": "Computes the Stokes' creeping-flow drag force magnitude F_d = 6*pi*mu*R*v on a rigid sphere of radius R moving at relative speed v through a fluid of dynamic viscosity mu in the low-Reynolds-number (Re\u003c\u003c1) regime.",
+    "params": {
+      "R": {
+        "precise_description": "Radius of the rigid sphere in metres; the Stokes drag is linear in R (single power of size, unlike inertial drag's R^2). R also fixes the particle Reynolds number Re = rho*v*(2R)/mu used to check creeping-flow validity and the continuum (Knudsen) condition. Must be strictly positive.",
+        "canonical_names": [
+          "sphere radius R",
+          "particle radius"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the diameter (2R)",
+          "not the Stokes/hydrodynamic radius derived from diffusion (this is the geometric sphere radius)",
+          "not an areal/projected dimension"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "nanometres to millimetres for typical Stokes-regime particles"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 1,
+          "note": "molecular scale (slip correction needed) up to large spheres only valid at very low v"
+        },
+        "invalid_conditions": [
+          "R \u003c= 0",
+          "non-finite R"
+        ]
+      },
+      "mu_visc": {
+        "precise_description": "Dynamic (shear) viscosity mu of the surrounding host fluid in Pa*s (= kg/(m*s)); it sets the strength of viscous resistance and enters linearly, so doubling viscosity doubles the drag. For a fluid droplet the internal viscosity instead modifies the prefactor via the Hadamard-Rybczynski formula.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu = mu/rho (units m^2/s)",
+          "not the internal droplet viscosity (use host-fluid value)",
+          "not the bulk/volume viscosity",
+          "not the fluid density"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "gases ~1e-5 Pa*s, water ~1e-3, glycerol/honey ~1-100 Pa*s"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 1000000,
+          "note": "rarefied gas (slip regime) to highly viscous melts"
+        },
+        "invalid_conditions": [
+          "mu \u003c= 0",
+          "non-finite"
+        ]
+      },
+      "v": {
+        "precise_description": "Relative speed (magnitude) v between the sphere and the undisturbed fluid far away, in m/s; the drag is linear in v, the defining signature of the Stokes/low-Re regime. At terminal velocity v equals v_t where this drag balances net body forces. The drag vector is antiparallel to the relative velocity.",
+        "canonical_names": [
+          "relative speed v",
+          "settling velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the fluid velocity field",
+          "not the terminal velocity unless at balance",
+          "not a vector here (magnitude used)",
+          "not the speed of sound or any wave speed"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "non-negative; small enough that Re = rho*v*2R/mu \u003c\u003c 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "higher speeds invalidate the creeping-flow assumption"
+        },
+        "invalid_conditions": [
+          "negative magnitude",
+          "speed so high that Re \u003e~ 1 (formula no longer valid)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Creeping-flow / low-Reynolds-number regime: Re = rho*v*(2R)/mu \u003c\u003c 1, so inertial term rho*(v.grad)v is negligible.",
+        "binding": "hard",
+        "variables_bound": [
+          "R",
+          "mu_visc",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the particle Reynolds number assumed much less than 1 (creeping/Stokes flow)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Continuum fluid with no-slip boundary (Knudsen number Kn = lambda/R \u003c\u003c 1); otherwise the Cunningham slip correction applies.",
+        "binding": "soft",
+        "variables_bound": [
+          "R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the sphere large compared to the fluid mean free path so the continuum no-slip assumption holds? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Rigid impermeable sphere in an unbounded quiescent fluid (no wall/Faxen corrections, steady motion with no Basset/added-mass terms).",
+        "binding": "soft",
+        "variables_bound": [
+          "R",
+          "mu_visc",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the sphere rigid, in an unbounded fluid, undergoing steady (non-accelerating) motion? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Physical inputs must be non-negative (R\u003e0, mu\u003e0, v\u003e=0).",
+        "binding": "hard",
+        "variables_bound": [
+          "R",
+          "mu_visc",
+          "v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "R \u003e 0 and mu_visc \u003e 0 and v \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "v=0 gives F_d=0 (no relative motion, no drag).",
+      "R-\u003e0 gives F_d-\u003e0 (vanishing particle), though slip correction matters for very small R.",
+      "mu-\u003e0 gives F_d-\u003e0 (inviscid limit where Stokes law fails entirely).",
+      "Large v drives Re\u003e=1, breaking the linear law (drag becomes quadratic).",
+      "Formula returns magnitude only; sign/direction (antiparallel to v) must be applied separately."
+    ]
+  },
+  {
+    "function_name": "turbulent_drag_force",
+    "function_context": "Computes the quadratic (form) drag force magnitude F_d = (1/2)*C_d*rho*A*v^2 on a body in the high-Reynolds-number turbulent regime via the standard drag equation.",
+    "params": {
+      "A": {
+        "precise_description": "Reference (frontal / cross-sectional) area in m^2, the projected area normal to the relative velocity. Combined with C_d it forms the drag area C_d*A; the force scales linearly with A.",
+        "canonical_names": [
+          "reference area A",
+          "frontal area",
+          "cross-sectional area"
+        ],
+        "source_type": "measured",
+        "economic_type": "area",
+        "is_not": [
+          "not the total wetted/surface area (this is the projected frontal area)",
+          "not the planform/lifting area (that is for lift)",
+          "not a length or radius"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "tiny particles to large structures"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 100000000,
+          "note": "molecular scale to bridge/building scale"
+        },
+        "invalid_conditions": [
+          "A \u003c= 0",
+          "non-finite"
+        ]
+      },
+      "C_d": {
+        "precise_description": "Dimensionless drag coefficient, the ratio of drag force to dynamic-pressure force F_d/((1/2)*rho*A*v^2); it packages shape, surface roughness, and wake/separation structure (sphere ~0.47, cylinder/plate ~1.0-1.2, streamlined airfoil ~0.04) with weak Reynolds-number dependence.",
+        "canonical_names": [
+          "drag coefficient C_d"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the lift coefficient C_L",
+          "not the skin-friction coefficient alone (C_d includes form/pressure drag too)",
+          "not the Stokes 24/Re value unless in transition",
+          "not a force"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "typical bodies 0.04-1.2; bluff bodies up to ~2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 4,
+          "note": "concave/parachute-like shapes can exceed 1.3; very high for some geometries"
+        },
+        "invalid_conditions": [
+          "C_d \u003c 0 (unphysical negative drag)"
+        ]
+      },
+      "rho": {
+        "precise_description": "Fluid mass density in kg/m^3 (air ~1.225 at sea level, water ~1000); enters linearly because drag arises from accelerating fluid mass, so denser media or altitude/temperature changes scale the force proportionally.",
+        "canonical_names": [
+          "fluid density rho",
+          "mass density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the body's density (this is the surrounding fluid's)",
+          "not number density",
+          "not dynamic viscosity"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 20000,
+          "note": "rarefied upper atmosphere to dense liquids/metals"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 100000,
+          "note": "near-vacuum thermosphere to extreme high-pressure fluids"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0",
+          "non-finite"
+        ]
+      },
+      "v": {
+        "precise_description": "Relative flow speed in m/s, the magnitude of the velocity difference |v_body - v_fluid|; it appears squared so drag grows as v^2 and drag power as v^3, making it dominant at high speed. The resulting force acts opposite to this relative-velocity direction.",
+        "canonical_names": [
+          "relative speed v",
+          "flow speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the body's absolute velocity (it is relative to fluid)",
+          "not a vector here (magnitude used)",
+          "not the speed of sound (though Mach matters for C_d at high speed)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "non-negative; high enough that Re\u003e\u003e1 for the quadratic law"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "hypersonic speeds where compressibility further modifies C_d"
+        },
+        "invalid_conditions": [
+          "negative magnitude",
+          "speed so low that Re\u003c\u003c1 (Stokes regime applies instead)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "High-Reynolds-number turbulent regime: Re = rho*v*L/mu \u003e\u003e 1, so inertial forces dominate viscous forces and drag scales as v^2.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "v",
+          "A",
+          "C_d"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the Reynolds number assumed much greater than 1 (turbulent/inertial regime) rather than creeping flow? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All inputs physical: C_d\u003e=0, rho\u003e0, A\u003e0, v\u003e=0.",
+        "binding": "hard",
+        "variables_bound": [
+          "C_d",
+          "rho",
+          "A",
+          "v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "C_d \u003e= 0 and rho \u003e 0 and A \u003e 0 and v \u003e= 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "C_d is treated as approximately constant over the velocity range (weak Re-dependence ignored; no drag-crisis transition modeled).",
+        "binding": "soft",
+        "variables_bound": [
+          "C_d",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the drag coefficient assumed constant (not varying through a drag crisis or compressibility transition)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "v=0 gives F_d=0.",
+      "Force grows as v^2; drag power F_d*v grows as v^3.",
+      "rho-\u003e0 (vacuum) gives F_d-\u003e0.",
+      "At low v the formula overestimates relative to Stokes drag and is invalid in the creeping regime.",
+      "Returns magnitude only; direction (antiparallel to relative velocity) applied separately."
+    ]
+  },
+  {
+    "function_name": "linear_drag_force",
+    "function_context": "Computes the linear (velocity-proportional) drag force F = -gamma*v, returning a force antiparallel to the velocity (scalar or vector) with magnitude proportional to speed, using an abstract free damping coefficient gamma.",
+    "params": {
+      "gamma": {
+        "precise_description": "Linear drag / damping coefficient in kg/s (equivalently N per m/s), non-negative; the force per unit speed. Its microscopic Stokes realization is gamma=6*pi*mu*R, and it fixes the terminal velocity m*g/gamma and the relaxation time m/gamma.",
+        "canonical_names": [
+          "damping coefficient gamma",
+          "drag coefficient c",
+          "friction coefficient"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the dimensionless drag coefficient C_d",
+          "not the Lorentz factor",
+          "not a frequency or rate in 1/s (units are kg/s)",
+          "not the spring constant k"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative; depends on fluid, particle size, system"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "very strong damping in overdamped/highly viscous systems"
+        },
+        "invalid_conditions": [
+          "gamma \u003c 0 (would represent energy injection, not dissipation)"
+        ]
+      },
+      "v": {
+        "precise_description": "Velocity in m/s, either a scalar (1-D speed with sign) or an array-like 2-/3-vector; the drag is returned antiparallel to it (F=-gamma*v). Only velocity (not position) enters; magnitude sets the force magnitude and direction sets the opposed line of action.",
+        "canonical_names": [
+          "velocity v",
+          "velocity vector"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the position or displacement",
+          "not the speed magnitude only (sign/direction retained)",
+          "not an acceleration",
+          "not the relative-to-fluid magnitude stripped of direction (direction is preserved here)"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "any finite real scalar or vector component"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "non-relativistic mechanics assumed; |v|\u003c\u003cc"
+        },
+        "invalid_conditions": [
+          "non-finite components",
+          "speeds approaching c where the non-relativistic model breaks down"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Low-Reynolds-number / Stokes (linear) drag regime where resistance is proportional to the first power of velocity, not v^2.",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the drag assumed linear in velocity (low-Re/Stokes regime) rather than quadratic? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "The drag is strictly dissipative: F.v = -gamma*|v|^2 \u003c= 0, removing kinetic energy at rate gamma*v^2.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma",
+          "v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "gamma \u003e= 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Damping coefficient must be non-negative for physically dissipative drag.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "gamma \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "v=0 (or zero vector) gives F=0.",
+      "gamma=0 gives F=0 (no damping).",
+      "Output preserves the shape of v (scalar-\u003escalar, vector-\u003evector).",
+      "Force always antiparallel to v, sign flips with v.",
+      "Negative gamma would yield non-physical anti-damping (energy injection)."
+    ]
+  }
+]

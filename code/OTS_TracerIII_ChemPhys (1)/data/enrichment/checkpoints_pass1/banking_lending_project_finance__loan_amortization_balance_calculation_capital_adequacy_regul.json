@@ -1,0 +1,846 @@
+[
+  {
+    "function_name": "outstanding_loan_balance",
+    "function_context": "Computes the outstanding principal balance of an amortizing loan at a given point in time using the future value identity: Balance_t = PV*(1+r)^t - PMT*[((1+r)^t - 1)/r], implemented via numpy_financial.fv with sign conventions appropriate for a loan.",
+    "params": {
+      "periods_elapsed": {
+        "precise_description": "The number of payment periods that have already occurred since loan origination. For example, if a 30-year monthly mortgage has been serviced for 5 years, periods_elapsed = 60. This is the 't' in the outstanding balance formula Balance_t = PV*(1+r)^t - PMT*[((1+r)^t - 1)/r].",
+        "canonical_names": [
+          "periods elapsed",
+          "number of payments made",
+          "t"
+        ],
+        "source_type": "temporal",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of periods in the loan (nper)",
+          "not the remaining number of periods (nper - t)",
+          "not a 1-based period index for a specific payment (per in ipmt)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 600,
+          "note": "0 to total number of periods; 600 covers a 50-year monthly loan"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1200,
+          "note": "Very long-dated amortizing instruments"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Non-integer values in most practical contexts",
+          "Exceeds total loan term"
+        ]
+      },
+      "pmt": {
+        "precise_description": "The fixed periodic payment amount for the amortizing loan, following the numpy_financial sign convention where cash outflows from the borrower are negative. This is the annuity payment PMT in the standard amortization formula. Typically computed via npf.pmt(rate, nper, pv).",
+        "canonical_names": [
+          "periodic payment",
+          "annuity payment",
+          "PMT"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the interest-only portion of the payment (ipmt)",
+          "not the principal portion of the payment (ppmt)",
+          "not a positive number when representing borrower outflows under standard convention"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 0,
+          "note": "Negative under standard convention for borrower outflows"
+        },
+        "edge_range": {
+          "min": -10000000,
+          "max": 0,
+          "note": "Very large loan payments"
+        },
+        "invalid_conditions": [
+          "Zero payment with positive rate and finite nper implies no amortization"
+        ]
+      },
+      "pv": {
+        "precise_description": "The original present value of the loan, i.e., the initial principal amount borrowed at origination. Entered as a positive number representing the cash inflow to the borrower. This is negated inside the function (passed as -pv to npf.fv) to align with numpy_financial's sign convention.",
+        "canonical_names": [
+          "present value",
+          "loan principal",
+          "original loan amount",
+          "PV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the outstanding balance at time t (which is the output)",
+          "not the future value of the loan",
+          "not a negative number in this function's convention"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Positive loan amounts up to $100M for typical loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Very large project finance or syndicated loans"
+        },
+        "invalid_conditions": [
+          "Negative values (would reverse cash flow direction)",
+          "Zero (no loan exists)"
+        ]
+      },
+      "rate": {
+        "precise_description": "The periodic interest rate applied to the outstanding balance each period. Must match the compounding frequency of the payment periods (e.g., monthly rate for monthly payments). This is the 'r' in the discrete compounding formula (1+r)^t, not a continuously compounded rate.",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "r"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual percentage rate (APR) unless payments are annual",
+          "not a continuously compounded rate (the formula uses (1+r)^t, not e^(rt))",
+          "not the yield to maturity of a bond",
+          "not the effective annual rate unless periods are annual"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "0% to 5% per period; for monthly, 5% monthly = 60% annual"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "High-rate environments or subprime lending"
+        },
+        "invalid_conditions": [
+          "Negative rates (though mathematically possible, economically unusual for loans)",
+          "Rate exactly zero requires special handling in the formula but npf.fv handles it"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The payment (pmt) must be consistent with the loan parameters: pmt should equal npf.pmt(rate, nper, pv) for a fully amortizing loan. If pmt is inconsistent, the balance may not reach zero at maturity.",
+        "binding": "soft",
+        "variables_bound": [
+          "pmt",
+          "pv",
+          "rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "numpy_financial sign convention: pv is positive (cash inflow to borrower), pmt is negative (cash outflow from borrower). The function passes -pv to npf.fv to compute the remaining balance as a positive number.",
+        "binding": "hard",
+        "variables_bound": [
+          "pv",
+          "pmt"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "periods_elapsed must not exceed the total number of periods (nper) of the loan; otherwise the balance becomes negative (overpayment).",
+        "binding": "soft",
+        "variables_bound": [
+          "periods_elapsed"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Uses discrete compounding: (1+r)^t. The rate must be expressed per period matching the payment frequency.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "periods_elapsed"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When periods_elapsed = 0, the balance equals the original loan amount pv.",
+      "When rate = 0, the balance reduces linearly: Balance_t = PV + PMT * t (npf.fv handles this).",
+      "When periods_elapsed equals the total loan term and pmt is the correct annuity payment, balance approaches zero (may have small floating-point residual).",
+      "If pmt = 0, the balance grows as PV*(1+r)^t (interest-only with no payments, i.e., pure compounding)."
+    ]
+  },
+  {
+    "function_name": "cet1_ratio",
+    "function_context": "Computes the Common Equity Tier 1 (CET1) capital ratio as defined under Basel III, which is the ratio of CET1 capital to total risk-weighted assets, serving as the primary measure of a bank's core equity capital adequacy.",
+    "params": {
+      "cet1_capital": {
+        "precise_description": "Common Equity Tier 1 capital as defined under Basel III, comprising common shares issued by the bank, stock surplus (share premium), retained earnings, accumulated other comprehensive income (AOCI) subject to regulatory adjustments, and minority interests meeting CET1 criteria, minus regulatory deductions such as goodwill, deferred tax assets, and other intangible assets.",
+        "canonical_names": [
+          "Common Equity Tier 1 capital",
+          "CET1 capital",
+          "core equity capital"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not total Tier 1 capital (which also includes Additional Tier 1 instruments like contingent convertibles)",
+          "not total regulatory capital (which includes Tier 1 + Tier 2)",
+          "not tangible common equity (a non-regulatory accounting measure)",
+          "not shareholders' equity before regulatory deductions"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 500000000000,
+          "note": "Positive capital; up to ~$500B for the largest global banks"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Theoretical maximum for systemically important institutions"
+        },
+        "invalid_conditions": [
+          "Negative CET1 capital indicates insolvency and the ratio loses practical meaning"
+        ]
+      },
+      "risk_weighted_assets": {
+        "precise_description": "Total risk-weighted assets (RWA) as computed under Basel III framework, representing the sum of credit risk-weighted assets, market risk-weighted assets, and operational risk-weighted assets. Each on- and off-balance-sheet exposure is multiplied by a risk weight reflecting its credit risk profile (e.g., 0% for sovereign, 20% for interbank, 100% for corporate, 150% for substandard).",
+        "canonical_names": [
+          "risk-weighted assets",
+          "RWA",
+          "total risk-weighted assets"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not total assets (unweighted balance sheet assets)",
+          "not the total exposure measure used in the leverage ratio (which is not risk-weighted)",
+          "not credit risk-weighted assets alone (RWA includes market and operational risk components)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 3000000000000,
+          "note": "Must be positive; largest banks have RWA in trillions"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 5000000000000,
+          "note": "Extreme values for the very largest global banks"
+        },
+        "invalid_conditions": [
+          "Zero or negative RWA (division by zero or economically meaningless)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Under Basel III, the minimum CET1 ratio is 4.5%. Banks must also maintain a capital conservation buffer of 2.5%, bringing the effective minimum to 7.0%. G-SIBs face additional surcharges of 1.0%–3.5%.",
+        "binding": "hard",
+        "variables_bound": [
+          "cet1_capital",
+          "risk_weighted_assets"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This ratio applies to banking institutions subject to Basel III regulatory framework. It is not applicable to non-bank financial institutions or insurance companies (which use different solvency frameworks).",
+        "binding": "hard",
+        "variables_bound": [
+          "cet1_capital",
+          "risk_weighted_assets"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "CET1 capital ≤ Tier 1 capital ≤ Total regulatory capital. The CET1 ratio ≤ Tier 1 ratio ≤ Total capital ratio for the same institution.",
+        "binding": "hard",
+        "variables_bound": [
+          "cet1_capital"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If risk_weighted_assets approaches zero (e.g., a bank holding only zero-risk-weight sovereign bonds), the ratio approaches infinity, which is mathematically valid but practically unrealistic.",
+      "If cet1_capital is zero, the ratio is zero, indicating complete absence of core equity capital.",
+      "A ratio below 4.5% triggers regulatory intervention under Basel III (Pillar 2 actions, restrictions on distributions)."
+    ]
+  },
+  {
+    "function_name": "interest_payment",
+    "function_context": "Computes the interest portion of a specific periodic payment for a standard amortizing loan using numpy_financial's ipmt function, which calculates interest based on the outstanding balance at the beginning of the specified period.",
+    "params": {
+      "fv": {
+        "precise_description": "The future value or remaining balance desired after the final payment. For a fully amortizing loan, this is 0. For a balloon loan, this would be the balloon amount remaining at maturity. Default is 0.",
+        "canonical_names": [
+          "future value",
+          "balloon amount",
+          "FV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the present value (loan amount at origination)",
+          "not the outstanding balance at an intermediate period",
+          "not the total interest paid over the life of the loan"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Zero for fully amortizing; positive for balloon loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Large balloon payments in project finance"
+        },
+        "invalid_conditions": [
+          "Negative future value in standard loan context is unusual"
+        ]
+      },
+      "nper": {
+        "precise_description": "The total number of payment periods over the entire life of the loan. For a 30-year monthly mortgage, nper = 360. This defines the amortization schedule length and must match the compounding frequency of the rate parameter.",
+        "canonical_names": [
+          "number of periods",
+          "total payment periods",
+          "n",
+          "nper"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of periods elapsed (periods_elapsed in outstanding_loan_balance)",
+          "not the specific period for which interest is being computed (per)",
+          "not the remaining number of periods"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "1 to 600 periods; 600 = 50-year monthly loan"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1200,
+          "note": "Very long-dated amortization schedules"
+        },
+        "invalid_conditions": [
+          "Zero or negative (no loan term)",
+          "Non-positive integer"
+        ]
+      },
+      "per": {
+        "precise_description": "The specific period number (1-based) for which the interest portion of the payment is being computed. Period 1 is the first payment period. The interest payment for period 'per' equals rate times the outstanding balance at the end of period (per-1). Must satisfy 1 ≤ per ≤ nper.",
+        "canonical_names": [
+          "period number",
+          "payment period",
+          "per"
+        ],
+        "source_type": "temporal",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of periods (nper)",
+          "not zero-based (it is 1-based per numpy_financial convention)",
+          "not the number of periods elapsed (a cumulative count from origination)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "1-based index; must be between 1 and nper inclusive"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1200,
+          "note": "For very long-dated loans"
+        },
+        "invalid_conditions": [
+          "Zero or negative",
+          "Greater than nper",
+          "Non-integer values"
+        ]
+      },
+      "pv": {
+        "precise_description": "The present value of the loan, i.e., the original principal amount at origination. Under numpy_financial convention, a positive pv represents a cash inflow to the borrower (loan received), and the resulting interest payment will be negative (cash outflow). This is the same PV used in the annuity payment formula PMT = r*PV/[1-(1+r)^(-n)].",
+        "canonical_names": [
+          "present value",
+          "loan principal",
+          "loan amount",
+          "PV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the outstanding balance at period per (which is derived)",
+          "not the future value (fv)",
+          "not the total amount repaid over the life of the loan"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "Typically positive for a loan from borrower's perspective"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Large project finance loans"
+        },
+        "invalid_conditions": [
+          "Zero PV means no loan exists and interest payment is zero"
+        ]
+      },
+      "rate": {
+        "precise_description": "The periodic interest rate matching the payment frequency. For a monthly payment loan with a 6% annual rate, rate = 0.005. This is the discrete per-period rate used in the amortization formula; numpy_financial's ipmt uses (1+rate)^per compounding, not continuous compounding.",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "r"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual percentage rate (APR) unless payments are annual",
+          "not a continuously compounded rate",
+          "not the effective annual rate unless the period is one year",
+          "not a spread or margin over a reference rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "0% to 5% per period"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "High-rate or short-period loans"
+        },
+        "invalid_conditions": [
+          "Negative rate is unusual for standard loans"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The interest payment for period per equals rate × outstanding_balance(per-1). For period 1, this is rate × pv. The sum of interest and principal portions equals the total periodic payment (PMT).",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "per",
+          "pv",
+          "nper"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "numpy_financial sign convention: if pv is positive (loan received), ipmt returns a negative value (interest outflow from borrower). The sign of the interest payment is opposite to the sign of pv.",
+        "binding": "hard",
+        "variables_bound": [
+          "pv"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "per must be between 1 and nper inclusive. Values outside this range are undefined for the amortization schedule.",
+        "binding": "hard",
+        "variables_bound": [
+          "per",
+          "nper"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The rate and nper must use the same time unit (e.g., both monthly or both annual). Mixing annual rate with monthly nper produces incorrect results.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "nper"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At per = 1, the interest payment is rate × pv (the full principal bears interest).",
+      "At per = nper for a fully amortizing loan (fv=0), the interest payment is minimal as most of the balance has been repaid.",
+      "When rate = 0, the interest payment is 0 for all periods (all payments are principal).",
+      "When fv = pv (interest-only loan effectively), the interest payment is constant across all periods."
+    ]
+  },
+  {
+    "function_name": "loan_loss_coverage_ratio",
+    "function_context": "Computes the loan loss coverage ratio (also called provision coverage ratio or reserve coverage ratio), which measures the adequacy of a bank's loan loss reserves relative to its non-performing loans, indicating the bank's ability to absorb potential credit losses.",
+    "params": {
+      "loan_loss_reserves": {
+        "precise_description": "Total loan loss reserves (also called loan loss provisions or allowance for loan and lease losses, ALLL), representing the cumulative amount set aside on the balance sheet to cover expected credit losses on the loan portfolio. Under IFRS 9, this includes expected credit loss (ECL) provisions across all stages. Under US GAAP (CECL), this is the current expected credit loss allowance.",
+        "canonical_names": [
+          "loan loss reserves",
+          "loan loss provisions",
+          "allowance for loan losses",
+          "ALLL",
+          "allowance for credit losses"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not the provision expense for the period (which is the income statement charge)",
+          "not total equity or capital reserves",
+          "not specific provisions for individual loans only (includes both specific and general provisions)",
+          "not charge-offs or write-offs (which reduce both the reserve and the loan balance)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Non-negative; large banks may have tens of billions in reserves"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 500000000000,
+          "note": "Extreme stress scenarios for the largest banks"
+        },
+        "invalid_conditions": [
+          "Negative reserves are not meaningful in standard accounting"
+        ]
+      },
+      "non_performing_loans": {
+        "precise_description": "Total non-performing loans (NPLs), typically defined as loans that are 90+ days past due or where the borrower is unlikely to repay in full without recourse to collateral realization. The exact definition may vary by jurisdiction but generally follows Basel Committee guidance. This is the gross NPL amount before any provisions or write-downs.",
+        "canonical_names": [
+          "non-performing loans",
+          "NPLs",
+          "impaired loans",
+          "non-performing assets"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not total loans (performing + non-performing)",
+          "not loan loss reserves or provisions",
+          "not net NPLs (which are NPLs minus specific provisions)",
+          "not restructured or watch-list loans that are still performing"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 500000000000,
+          "note": "Must be positive to avoid division by zero; denominator of the ratio"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Near-zero NPLs in benign credit environments"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values are not meaningful"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "A coverage ratio above 100% indicates that reserves fully cover non-performing loans. Regulators generally expect ratios above 100% as a sign of adequate provisioning. Ratios significantly below 100% may trigger supervisory action.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_loss_reserves",
+          "non_performing_loans"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This ratio is specific to banking institutions and their loan portfolios. It is a key asset quality metric used by bank regulators, credit rating agencies, and equity analysts.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_loss_reserves",
+          "non_performing_loans"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The definition of non-performing loans varies by jurisdiction: some use 90 days past due, others use 60 days. The EBA definition (used in Europe) includes unlikely-to-pay criteria beyond just days past due.",
+        "binding": "soft",
+        "variables_bound": [
+          "non_performing_loans"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If non_performing_loans approaches zero, the ratio approaches infinity, indicating excellent asset quality but the ratio becomes less informative.",
+      "If loan_loss_reserves equals zero, the ratio is zero, indicating no provisioning coverage.",
+      "A ratio exactly equal to 1.0 (100%) means reserves exactly match NPLs.",
+      "Ratios above 2.0 (200%) may indicate over-provisioning or conservative accounting."
+    ]
+  },
+  {
+    "function_name": "loan_payment_annuity",
+    "function_context": "Computes the fixed periodic payment for an ordinary annuity loan using the standard formula PMT = r × PV / [1 − (1+r)^(−n)], implemented via numpy_financial's pmt function, returning a negative value under standard sign convention to represent borrower cash outflow.",
+    "params": {
+      "fv": {
+        "precise_description": "The future value or lump-sum amount remaining after the last payment. For a fully amortizing loan, fv = 0. For a balloon loan, fv equals the balloon payment due at maturity. Under numpy_financial convention, a positive fv represents a future cash inflow.",
+        "canonical_names": [
+          "future value",
+          "balloon payment",
+          "residual value",
+          "FV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the present value (loan principal at origination)",
+          "not the periodic payment amount (which is the output)",
+          "not the outstanding balance at an intermediate period"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Zero for fully amortizing; positive for balloon loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Large balloon payments in commercial lending"
+        },
+        "invalid_conditions": [
+          "Negative fv in standard loan context is unusual"
+        ]
+      },
+      "nper": {
+        "precise_description": "The total number of equal payment periods over the life of the loan. For a 30-year monthly mortgage, nper = 360. For a 5-year quarterly loan, nper = 20. Must be consistent with the compounding frequency implied by the rate parameter.",
+        "canonical_names": [
+          "number of periods",
+          "total payment periods",
+          "loan term in periods",
+          "n",
+          "nper"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the loan term in years (unless payments are annual)",
+          "not the number of periods elapsed",
+          "not the specific period number for interest calculation (per in ipmt)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "1 to 600; 360 is standard for 30-year monthly mortgage"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1200,
+          "note": "Very long amortization schedules"
+        },
+        "invalid_conditions": [
+          "Zero or negative (undefined loan term)",
+          "Non-positive values"
+        ]
+      },
+      "pv": {
+        "precise_description": "The present value of the loan, representing the total principal amount borrowed at origination. Under numpy_financial sign convention, a positive pv means cash received by the borrower, and the resulting PMT will be negative (cash outflow). This is the PV in the annuity formula PMT = r × PV / [1 − (1+r)^(−n)].",
+        "canonical_names": [
+          "present value",
+          "loan principal",
+          "loan amount",
+          "PV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the future value (fv)",
+          "not the periodic payment (PMT, which is the output)",
+          "not the outstanding balance at a future date",
+          "not the total amount repaid (which is PMT × nper)"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "Typically positive for a loan from borrower's perspective"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Large syndicated or project finance loans"
+        },
+        "invalid_conditions": [
+          "Zero PV with zero FV results in zero payment"
+        ]
+      },
+      "rate": {
+        "precise_description": "The periodic interest rate corresponding to each payment period. For a 6% annual rate with monthly payments, rate = 0.06/12 = 0.005. This is the discrete per-period rate used in the annuity formula with (1+r)^n compounding, not a continuously compounded rate.",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "r"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual percentage rate (APR) unless payments are annual",
+          "not a continuously compounded rate (uses discrete compounding)",
+          "not the effective annual rate unless the period is one year",
+          "not a real rate (it is the nominal periodic rate)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "0% to 5% per period; typical monthly rates are 0.2%–0.8%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "High-rate environments, microfinance, or very short periods"
+        },
+        "invalid_conditions": [
+          "Negative rate is unusual for standard loans but mathematically handled by npf.pmt"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "When rate \u003e 0 and fv = 0: PMT = rate × pv / [1 − (1+rate)^(−nper)]. The payment is negative when pv is positive (borrower outflow).",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "pv",
+          "nper",
+          "fv"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "numpy_financial sign convention: cash inflows are positive, outflows are negative. If pv \u003e 0 (loan received), PMT \u003c 0 (payments made). The sum pv + PMT×nper + fv ≠ 0 in general due to time value of money.",
+        "binding": "hard",
+        "variables_bound": [
+          "pv",
+          "fv"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The rate and nper must use the same time unit. A monthly rate requires nper in months; an annual rate requires nper in years.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "nper"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "When rate = 0, the formula simplifies to PMT = -(pv + fv) / nper (straight-line repayment). numpy_financial handles this edge case.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "pv",
+          "nper",
+          "fv"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When rate = 0, PMT = -(pv + fv) / nper (equal principal payments with no interest).",
+      "When nper = 1, PMT = -(pv × (1 + rate) + fv), a single lump-sum repayment.",
+      "When fv = 0 (fully amortizing), the standard annuity formula applies.",
+      "When pv = 0 and fv \u003e 0, the function computes a sinking fund payment.",
+      "As nper → ∞, PMT → -rate × pv (interest-only perpetuity payment)."
+    ]
+  },
+  {
+    "function_name": "leverage_ratio",
+    "function_context": "Computes the Basel III leverage ratio, defined as Tier 1 capital divided by the total exposure measure (including both on-balance-sheet and off-balance-sheet exposures without risk weighting), serving as a non-risk-based backstop to the risk-weighted capital ratios.",
+    "params": {
+      "exposure_measure": {
+        "precise_description": "The total exposure measure as defined under Basel III leverage ratio framework, comprising on-balance-sheet exposures (excluding items deducted from Tier 1 capital), derivative exposures (using SA-CCR or CEM), securities financing transaction exposures, and off-balance-sheet items converted using credit conversion factors. Crucially, exposures are NOT risk-weighted — this is the key distinction from risk-weighted assets used in the CET1 ratio.",
+        "canonical_names": [
+          "total exposure measure",
+          "leverage exposure",
+          "total leverage ratio exposure"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not risk-weighted assets (RWA), which apply risk weights to exposures",
+          "not total assets alone (the exposure measure includes off-balance-sheet items and derivative adjustments)",
+          "not Tier 1 capital",
+          "not total liabilities"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 5000000000000,
+          "note": "Must be positive; largest banks have trillions in total exposure"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000000000,
+          "note": "G-SIBs with very large derivative books"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values are not meaningful"
+        ]
+      },
+      "tier1_capital": {
+        "precise_description": "Tier 1 capital under Basel III, comprising Common Equity Tier 1 (CET1) capital plus Additional Tier 1 (AT1) capital. CET1 includes common shares, retained earnings, and AOCI (with regulatory adjustments). AT1 includes instruments such as contingent convertible bonds (CoCos) and non-cumulative perpetual preferred stock that meet Basel III eligibility criteria.",
+        "canonical_names": [
+          "Tier 1 capital",
+          "T1 capital",
+          "core capital"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not CET1 capital alone (Tier 1 = CET1 + AT1)",
+          "not total regulatory capital (which includes Tier 2)",
+          "not total equity on the balance sheet (regulatory adjustments apply)",
+          "not the exposure measure (denominator)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 500000000000,
+          "note": "Non-negative; largest banks have hundreds of billions"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Theoretical maximum for the largest institutions"
+        },
+        "invalid_conditions": [
+          "Negative Tier 1 capital indicates severe distress"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Under Basel III, the minimum leverage ratio is 3%. G-SIBs face an additional leverage ratio buffer of 50% of their G-SIB surcharge. In the US, bank holding companies must maintain a supplementary leverage ratio (SLR) of at least 3%, with enhanced SLR of 5% for G-SIBs.",
+        "binding": "hard",
+        "variables_bound": [
+          "tier1_capital",
+          "exposure_measure"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Tier 1 capital = CET1 capital + Additional Tier 1 capital. Therefore, the leverage ratio ≥ (CET1 capital / exposure_measure).",
+        "binding": "hard",
+        "variables_bound": [
+          "tier1_capital"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The leverage ratio is a non-risk-based measure designed as a backstop to risk-weighted capital ratios. It prevents excessive leverage even when risk weights are low (e.g., for sovereign exposures).",
+        "binding": "hard",
+        "variables_bound": [
+          "tier1_capital",
+          "exposure_measure"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The exposure measure typically exceeds total on-balance-sheet assets due to the inclusion of off-balance-sheet items and gross derivative exposures.",
+        "binding": "soft",
+        "variables_bound": [
+          "exposure_measure"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If exposure_measure approaches zero (theoretically, a bank with no assets or exposures), the ratio approaches infinity — practically impossible for an operating bank.",
+      "If tier1_capital is zero, the leverage ratio is zero, indicating no capital buffer.",
+      "A ratio below 3% triggers regulatory intervention under Basel III.",
+      "The leverage ratio is always less than or equal to the Tier 1 risk-based capital ratio (since exposure_measure ≥ RWA for most banks, though this is not guaranteed)."
+    ]
+  }
+]

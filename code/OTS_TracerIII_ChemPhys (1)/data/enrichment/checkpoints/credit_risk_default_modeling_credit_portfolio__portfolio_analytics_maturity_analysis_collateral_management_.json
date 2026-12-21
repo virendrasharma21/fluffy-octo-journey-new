@@ -1,0 +1,902 @@
+[
+  {
+    "function_name": "weighted_average_life_of_loan_portfolio",
+    "function_context": "Computes the weighted average life (WAL) of a loan portfolio, defined as the principal-weighted average time to receipt of principal repayments, used in maturity analysis and prepayment risk assessment for amortizing loan pools.",
+    "params": {
+      "principal_payments": {
+        "precise_description": "Array of principal repayment amounts received at each corresponding time period across all loans in the portfolio. Each element represents the aggregate principal cash flow (not interest) scheduled or projected to be received at the corresponding time in time_periods. These are absolute currency amounts, not fractions of outstanding balance.",
+        "canonical_names": [
+          "principal cash flows",
+          "scheduled principal repayments",
+          "principal amortization amounts"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not total cash flows (which include interest payments)",
+          "not outstanding principal balance at each period",
+          "not coupon payments",
+          "not present values of principal payments"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative principal repayment amounts in currency units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Very large portfolios or sovereign debt pools"
+        },
+        "invalid_conditions": [
+          "Negative principal payments",
+          "Array length differs from time_periods array length"
+        ]
+      },
+      "time_periods": {
+        "precise_description": "Array of time points (in years) corresponding to each principal payment in principal_payments. Each element represents the time from the valuation date at which the corresponding principal cash flow is received. Must be the same length as principal_payments.",
+        "canonical_names": [
+          "payment times",
+          "time to principal receipt",
+          "payment periods in years"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the number of periods (count)",
+          "not the maturity of individual loans",
+          "not period lengths (intervals between payments)",
+          "not discount factors"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Typical loan portfolio horizons from immediate to 30+ years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Infrastructure or very long-dated project finance loans"
+        },
+        "invalid_conditions": [
+          "Negative time values",
+          "Array length differs from principal_payments array length"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "principal_payments and time_periods must be arrays of equal length, with a one-to-one correspondence between each principal amount and its receipt time.",
+        "binding": "hard",
+        "variables_bound": [
+          "principal_payments",
+          "time_periods"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Total principal (sum of principal_payments) must be positive for a meaningful WAL; if zero, the function returns 0.0 as a degenerate case.",
+        "binding": "hard",
+        "variables_bound": [
+          "principal_payments"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "WAL is expressed in the same time units as time_periods (typically years). It is not a duration measure (no discounting is applied) but a simple weighted average of payment times.",
+        "binding": "hard",
+        "variables_bound": [
+          "time_periods"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all principal_payments are zero, returns 0.0 (degenerate portfolio with no principal).",
+      "If all principal is received at a single time point, WAL equals that time point exactly.",
+      "If time_periods contains zeros (immediate repayment), those payments contribute zero to the numerator, pulling WAL toward zero.",
+      "Negative time_periods would produce nonsensical results but are not explicitly guarded against."
+    ]
+  },
+  {
+    "function_name": "collateral_haircut",
+    "function_context": "Computes the collateral haircut as the percentage discount applied to the market value of collateral to arrive at its lending (or margin) value, reflecting the risk that collateral value may decline before liquidation in a default scenario.",
+    "params": {
+      "lending_value": {
+        "precise_description": "The value at which the collateral is accepted for lending, margin, or secured financing purposes. This is the effective credit given for the collateral after applying risk adjustments, representing the maximum amount a lender would advance against the collateral. Expressed in the same currency units as market_value.",
+        "canonical_names": [
+          "lending value",
+          "collateral value for lending",
+          "advance value",
+          "margin value"
+        ],
+        "source_type": "institutional",
+        "economic_type": "price",
+        "is_not": [
+          "not the market value of the collateral (which is the pre-haircut value)",
+          "not the loan amount outstanding",
+          "not the recovery value in default",
+          "not the liquidation value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative, typically less than or equal to market_value"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Very large collateral pools in institutional lending"
+        },
+        "invalid_conditions": [
+          "Negative lending value",
+          "Lending value exceeding market value would imply a negative haircut (unusual but not mathematically invalid)"
+        ]
+      },
+      "market_value": {
+        "precise_description": "The current fair market value of the collateral asset before any haircut or risk adjustment is applied. This is the observable or appraised value at which the collateral could be sold in an orderly market. Must be non-zero to avoid division by zero.",
+        "canonical_names": [
+          "market value",
+          "fair market value",
+          "collateral market value",
+          "current value"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the lending value (which is the post-haircut value)",
+          "not the book value or historical cost",
+          "not the notional or face value of the collateral",
+          "not the liquidation or distressed sale value"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000000,
+          "note": "Very small or very large collateral values"
+        },
+        "invalid_conditions": [
+          "Zero market value (division by zero)",
+          "Negative market value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "market_value must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "market_value"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Haircut is typically between 0 and 1 (0% to 100%). A haircut of 0 means lending_value equals market_value (no discount). A haircut of 1 means the collateral has zero lending value.",
+        "binding": "soft",
+        "variables_bound": [
+          "lending_value",
+          "market_value"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "If lending_value \u003e market_value, the haircut becomes negative, which is economically unusual but could occur in certain over-collateralization or subsidy scenarios.",
+        "binding": "soft",
+        "variables_bound": [
+          "lending_value",
+          "market_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If lending_value equals market_value, haircut is 0 (no discount applied).",
+      "If lending_value is 0, haircut is 1 (100% haircut, collateral has no lending value).",
+      "If market_value approaches zero, the result diverges (division by near-zero).",
+      "If lending_value exceeds market_value, haircut is negative (unusual but mathematically valid)."
+    ]
+  },
+  {
+    "function_name": "credit_portfolio_variance_independent_defaults",
+    "function_context": "Computes the variance of total credit losses for a portfolio of obligors under the assumption that defaults are statistically independent across obligors, using the Bernoulli default model where each obligor's loss contribution variance is EAD²×LGD²×PD×(1−PD), consistent with the unexpected loss framework in the Encyclopedia of Financial Models (Eq. 27-29).",
+    "params": {
+      "ead": {
+        "precise_description": "Array of exposure at default (EAD) values for each obligor in the portfolio. EAD represents the total credit exposure (in currency units) that the lender has to each obligor at the time of potential default. This corresponds to the nominal exposure (NE) in the Encyclopedia of Financial Models' credit risk framework.",
+        "canonical_names": [
+          "exposure at default",
+          "EAD",
+          "nominal exposure",
+          "credit exposure"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the loss given default (which is the fraction lost)",
+          "not the expected loss (which is EAD×LGD×PD)",
+          "not the market value of the position",
+          "not the notional amount of a derivative"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative exposure amounts per obligor"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Sovereign or large corporate exposures"
+        },
+        "invalid_conditions": [
+          "Negative EAD values",
+          "Array length inconsistent with lgd and pd arrays"
+        ]
+      },
+      "lgd": {
+        "precise_description": "Array of loss given default (LGD) fractions for each obligor, representing the proportion of exposure that is lost if the obligor defaults. LGD = 1 − recovery rate. In the Encyclopedia of Financial Models, this corresponds to the 'loss on default' (LD) concept when the dirty price equals par; otherwise LD = Pdirty − RR which differs from LGD = 1 − RR.",
+        "canonical_names": [
+          "loss given default",
+          "LGD",
+          "loss severity",
+          "loss rate given default"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the recovery rate (which is 1 − LGD)",
+          "not the probability of default",
+          "not the expected loss amount",
+          "not the loss on default (LD) when bond trades away from par"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Fraction between 0 (full recovery) and 1 (total loss)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1.5,
+          "note": "LGD \u003e 1 possible in rare cases with costs exceeding exposure"
+        },
+        "invalid_conditions": [
+          "Negative LGD values",
+          "Array length inconsistent with ead and pd arrays"
+        ]
+      },
+      "pd": {
+        "precise_description": "Array of probability of default (PD) values for each obligor over the relevant time horizon (typically one year). PD is the probability that the obligor will default, modeled as a Bernoulli random variable where σ²_PD = PD×(1−PD) as per the Encyclopedia of Financial Models Eq. 27.",
+        "canonical_names": [
+          "probability of default",
+          "PD",
+          "default probability",
+          "one-year PD"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the cumulative multi-year default probability",
+          "not the hazard rate (instantaneous default intensity)",
+          "not the loss given default",
+          "not the expected default frequency (EDF) unless calibrated to PD"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Probability bounded between 0 and 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "PD near 0 for investment grade, near 1 for distressed obligors"
+        },
+        "invalid_conditions": [
+          "PD \u003c 0 or PD \u003e 1",
+          "Array length inconsistent with ead and lgd arrays"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "All three arrays (ead, lgd, pd) must have the same length, with each index representing the same obligor.",
+        "binding": "hard",
+        "variables_bound": [
+          "ead",
+          "lgd",
+          "pd"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This formula assumes defaults are independent across obligors (zero default correlation). In practice, default correlation is typically positive due to common systematic risk factors, making this an underestimate of true portfolio variance. The Encyclopedia of Financial Models discusses this independence assumption extensively.",
+        "binding": "hard",
+        "variables_bound": [
+          "pd"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Each obligor's loss is modeled as a Bernoulli random variable (default/no-default) with deterministic LGD. The variance of each obligor's loss is EAD²×LGD²×PD×(1−PD). Under independence, portfolio variance is the sum of individual variances.",
+        "binding": "hard",
+        "variables_bound": [
+          "ead",
+          "lgd",
+          "pd"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "LGD is treated as deterministic (non-random) for each obligor. The more general formula from the Encyclopedia of Financial Models (Eq. 29) includes recovery rate volatility: UL = NE × sqrt(PD×σ²_RR + LD²×PD×(1−PD)). This function uses the simplified version with σ_RR = 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "lgd"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all PD values are 0, portfolio variance is 0 (no default risk).",
+      "If all PD values are 1, portfolio variance is 0 (certain default, no uncertainty).",
+      "If any EAD is 0, that obligor contributes nothing to portfolio variance.",
+      "Maximum individual variance contribution occurs at PD = 0.5 for a given EAD and LGD.",
+      "Single obligor portfolio reduces to EAD²×LGD²×PD×(1−PD), the square of the unexpected loss formula."
+    ]
+  },
+  {
+    "function_name": "credit_spread",
+    "function_context": "Computes the credit spread as the yield differential between a corporate (risky) bond and a risk-free government bond of the same maturity, representing the additional compensation investors demand for bearing credit risk, as described in the Encyclopedia of Financial Models' discussion of yield spreads across rating grades (Table 3).",
+    "params": {
+      "corporate_yield": {
+        "precise_description": "The yield to maturity (or yield to worst) on a corporate bond, expressed as a decimal (e.g., 0.05 for 5%). This is the total yield including compensation for credit risk, liquidity risk, and tax effects, observed in the market or derived from the bond's traded price.",
+        "canonical_names": [
+          "corporate bond yield",
+          "risky bond yield",
+          "corporate yield to maturity"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the credit spread itself (which is the difference)",
+          "not the coupon rate of the bond",
+          "not the current yield (coupon/price)",
+          "not the risk-free rate"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.5,
+          "note": "Typical corporate yields from near-zero to high-yield territory"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 1,
+          "note": "Distressed bonds can have very high yields; negative yields possible in some regimes"
+        },
+        "invalid_conditions": [
+          "Non-numeric values"
+        ]
+      },
+      "risk_free_yield": {
+        "precise_description": "The yield to maturity on a risk-free government bond of the same maturity as the corporate bond, expressed as a decimal. This serves as the benchmark against which the credit spread is measured. In the Encyclopedia of Financial Models, yield spreads in Table 3 are stated 'relative to government bonds.'",
+        "canonical_names": [
+          "risk-free yield",
+          "government bond yield",
+          "Treasury yield",
+          "benchmark yield"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the corporate bond yield",
+          "not the OIS rate (though sometimes used as an alternative risk-free proxy)",
+          "not the LIBOR/SOFR rate",
+          "not the real yield (which strips inflation)"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.2,
+          "note": "Government yields can be negative in some markets"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Extreme monetary policy environments"
+        },
+        "invalid_conditions": [
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both yields must be quoted on the same basis (same compounding frequency, same day count convention) and for the same maturity for the spread to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "corporate_yield",
+          "risk_free_yield"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Credit spread is typically positive for investment-grade and high-yield bonds, reflecting compensation for default risk. A negative spread would be economically unusual but not mathematically impossible.",
+        "binding": "soft",
+        "variables_bound": [
+          "corporate_yield",
+          "risk_free_yield"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The credit spread captures not only default risk but also liquidity premium, tax effects, and other non-default components, as noted by Elton, Gruber, Agrawal, and Mann (2002) referenced in the Encyclopedia of Financial Models.",
+        "binding": "soft",
+        "variables_bound": [
+          "corporate_yield",
+          "risk_free_yield"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If corporate_yield equals risk_free_yield, credit spread is 0 (no credit risk premium).",
+      "If corporate_yield is less than risk_free_yield, spread is negative (unusual, may indicate flight-to-quality distortions or different liquidity).",
+      "For distressed bonds, the spread can be extremely large (thousands of basis points)."
+    ]
+  },
+  {
+    "function_name": "cure_rate",
+    "function_context": "Computes the cure rate as the proportion of delinquent loan accounts that return to current (performing) status during a given period, a key metric in delinquency analysis and loan performance monitoring that measures the self-correcting tendency of a loan portfolio.",
+    "params": {
+      "cured_delinquent_accounts": {
+        "precise_description": "The number (count) of loan accounts that were delinquent at the beginning of the period and subsequently returned to current (non-delinquent, performing) status by the end of the period. 'Curing' means the borrower has brought the account up to date on payments. This is a non-negative integer count.",
+        "canonical_names": [
+          "cured accounts",
+          "cured delinquencies",
+          "accounts returned to current"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of performing accounts in the portfolio",
+          "not the number of accounts that defaulted",
+          "not the number of newly delinquent accounts",
+          "not the number of accounts that rolled to deeper delinquency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Non-negative count, bounded by total delinquent accounts"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Very large consumer loan portfolios"
+        },
+        "invalid_conditions": [
+          "Negative count",
+          "Exceeds total_delinquent_accounts (would imply cure rate \u003e 1)"
+        ]
+      },
+      "total_delinquent_accounts": {
+        "precise_description": "The total number of loan accounts that were classified as delinquent (past due) at the beginning of the measurement period. This is the denominator for the cure rate calculation and represents the population at risk of either curing, remaining delinquent, or transitioning to default.",
+        "canonical_names": [
+          "total delinquent accounts",
+          "delinquent account count",
+          "past-due accounts"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of accounts in the portfolio",
+          "not the number of defaulted accounts",
+          "not the number of accounts that cured",
+          "not the number of nonperforming assets (which may include defaulted loans)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "Must be positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000,
+          "note": "Very large retail portfolios"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative count"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "cured_delinquent_accounts must be less than or equal to total_delinquent_accounts for the cure rate to be bounded between 0 and 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "cured_delinquent_accounts",
+          "total_delinquent_accounts"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The cure rate is typically measured over a fixed period (e.g., one month or one quarter) and is specific to a delinquency bucket (e.g., 30-59 days past due). The function does not specify the delinquency bucket or time period.",
+        "binding": "soft",
+        "variables_bound": [
+          "cured_delinquent_accounts",
+          "total_delinquent_accounts"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "total_delinquent_accounts must be strictly positive to produce a valid result.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_delinquent_accounts"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If cured_delinquent_accounts equals total_delinquent_accounts, cure rate is 1.0 (all delinquent accounts cured).",
+      "If cured_delinquent_accounts is 0, cure rate is 0 (no accounts cured).",
+      "If total_delinquent_accounts is 0, division by zero occurs (undefined).",
+      "Cure rate \u003e 1 is mathematically possible if inputs are inconsistent but economically invalid."
+    ]
+  },
+  {
+    "function_name": "coverage_ratio",
+    "function_context": "Computes the coverage ratio as the ratio of the allowance for loan and lease losses (ALLL) to total nonperforming assets (NPAs), measuring the adequacy of a financial institution's loan loss reserves to absorb potential losses from impaired assets.",
+    "params": {
+      "allowance": {
+        "precise_description": "The allowance for loan and lease losses (ALLL), also known as the loan loss reserve or provision for credit losses. This is a contra-asset account on the balance sheet representing management's estimate of probable incurred (or expected) credit losses in the loan portfolio. Expressed in currency units.",
+        "canonical_names": [
+          "allowance for loan losses",
+          "ALLL",
+          "loan loss reserve",
+          "provision for credit losses",
+          "allowance for credit losses"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not the provision expense (which is the income statement charge that builds the reserve)",
+          "not the actual charge-offs (which are realized losses)",
+          "not the nonperforming asset balance",
+          "not the total equity capital"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Non-negative reserve amount, typically a fraction of total loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large banking institutions"
+        },
+        "invalid_conditions": [
+          "Negative allowance (economically meaningless)"
+        ]
+      },
+      "nonperforming_assets": {
+        "precise_description": "Total nonperforming assets (NPAs), which typically include nonaccrual loans, loans past due 90+ days and still accruing, restructured troubled debt, and other real estate owned (OREO). This represents the aggregate balance of impaired or problem assets against which the allowance is measured. Expressed in currency units. Must be non-zero.",
+        "canonical_names": [
+          "nonperforming assets",
+          "NPAs",
+          "impaired assets",
+          "problem assets"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not nonperforming loans only (NPAs include OREO and other impaired assets)",
+          "not total loans outstanding",
+          "not the allowance for loan losses",
+          "not charge-offs or write-downs"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000000000,
+          "note": "Strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Stress periods may see very large NPA balances"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "A coverage ratio above 1.0 (or 100%) indicates that the allowance fully covers nonperforming assets, which is generally considered adequate. Ratios below 1.0 may signal insufficient reserves.",
+        "binding": "soft",
+        "variables_bound": [
+          "allowance",
+          "nonperforming_assets"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This ratio is specific to depository institutions (banks, credit unions, thrifts) and is a key regulatory and analyst metric for assessing asset quality and reserve adequacy.",
+        "binding": "soft",
+        "variables_bound": [
+          "allowance",
+          "nonperforming_assets"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "nonperforming_assets must be strictly positive; a portfolio with zero NPAs would make the ratio undefined and the metric irrelevant.",
+        "binding": "hard",
+        "variables_bound": [
+          "nonperforming_assets"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If allowance equals nonperforming_assets, coverage ratio is 1.0 (reserves exactly cover NPAs).",
+      "If allowance is 0, coverage ratio is 0 (no reserves against NPAs).",
+      "If nonperforming_assets approaches 0, the ratio diverges to infinity.",
+      "Very high coverage ratios (e.g., \u003e3x) may indicate over-provisioning or very low NPA levels."
+    ]
+  },
+  {
+    "function_name": "unexpected_loss",
+    "function_context": "Computes the unexpected loss (UL) for a single credit exposure as the standard deviation of the Bernoulli loss distribution, defined as UL = sqrt(PD×(1−PD)) × LGD × EAD, which is a simplified form of the Encyclopedia of Financial Models Eq. 29 assuming deterministic (non-random) LGD (i.e., σ_RR = 0).",
+    "params": {
+      "exposure_at_default_ead": {
+        "precise_description": "Exposure at default (EAD), the total credit exposure amount (in currency units) that the lender stands to lose from if the obligor defaults. This corresponds to the nominal exposure (NE) in the Encyclopedia of Financial Models' unexpected loss formula (Eq. 29): UL = NE × sqrt(PD×σ²_RR + LD²×σ²_PD).",
+        "canonical_names": [
+          "exposure at default",
+          "EAD",
+          "nominal exposure",
+          "NE"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the loss given default (which is a fraction)",
+          "not the expected loss (which is EAD×LGD×PD)",
+          "not the market value of the asset",
+          "not the drawn amount only (EAD may include undrawn commitments)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative exposure in currency units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Sovereign or very large corporate exposures"
+        },
+        "invalid_conditions": [
+          "Negative EAD"
+        ]
+      },
+      "loss_given_default": {
+        "precise_description": "Loss given default (LGD), the fraction of exposure at default that is lost upon default of the obligor. LGD = 1 − recovery rate. In this simplified formula, LGD is treated as deterministic (σ_RR = 0). The Encyclopedia of Financial Models distinguishes between LGD (1 − RR) and 'loss on default' LD (Pdirty − RR), noting they are equal only when the bond trades at par (Eq. 21).",
+        "canonical_names": [
+          "loss given default",
+          "LGD",
+          "loss severity",
+          "1 minus recovery rate"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the recovery rate (which is 1 − LGD)",
+          "not the loss on default LD (which equals Pdirty − RR and differs from LGD when bond is not at par)",
+          "not the probability of default",
+          "not the expected loss"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Fraction between 0 (full recovery) and 1 (total loss)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1.5,
+          "note": "LGD \u003e 1 possible with workout costs exceeding exposure"
+        },
+        "invalid_conditions": [
+          "Negative LGD"
+        ]
+      },
+      "probability_of_default": {
+        "precise_description": "Probability of default (PD) of the obligor over the relevant horizon (typically one year). PD is the parameter of the Bernoulli default indicator variable δ, where σ²_PD = PD×(1−PD) as defined in the Encyclopedia of Financial Models Eq. 27. This is the key driver of the unexpected loss formula.",
+        "canonical_names": [
+          "probability of default",
+          "PD",
+          "default probability",
+          "one-year default probability"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the hazard rate (instantaneous default intensity)",
+          "not the cumulative multi-year default probability",
+          "not the loss given default",
+          "not the transition probability to a non-default state"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Probability bounded between 0 and 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "PD near 0 for AAA-rated, near 1 for imminent default"
+        },
+        "invalid_conditions": [
+          "PD \u003c 0 or PD \u003e 1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The formula UL = sqrt(PD×(1−PD)) × LGD × EAD is a special case of the Encyclopedia of Financial Models Eq. 29: UL = NE × sqrt(PD×σ²_RR + LD²×PD×(1−PD)), obtained by setting σ_RR = 0 (deterministic recovery) and LD = LGD (bond at par).",
+        "binding": "hard",
+        "variables_bound": [
+          "exposure_at_default_ead",
+          "loss_given_default",
+          "probability_of_default"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Unexpected loss is defined as the standard deviation (not variance) of the credit loss distribution, following credit market convention as stated in the Encyclopedia of Financial Models.",
+        "binding": "hard",
+        "variables_bound": [
+          "exposure_at_default_ead",
+          "loss_given_default",
+          "probability_of_default"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This is a default-mode (two-state) model. It does not account for credit migration risk (rating upgrades/downgrades). The migration-mode unexpected loss formula (Eq. 38) is more comprehensive.",
+        "binding": "hard",
+        "variables_bound": [
+          "probability_of_default"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The independence assumption between default process and recovery rate process is implicitly embedded. The Encyclopedia of Financial Models notes that empirical evidence suggests negative correlation between PD and RR, which this formula ignores.",
+        "binding": "soft",
+        "variables_bound": [
+          "loss_given_default",
+          "probability_of_default"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If PD = 0, UL = 0 (no default risk, no uncertainty).",
+      "If PD = 1, UL = 0 (certain default, no uncertainty about whether default occurs).",
+      "Maximum UL for given EAD and LGD occurs at PD = 0.5 where sqrt(PD×(1−PD)) = 0.5.",
+      "If LGD = 0, UL = 0 (full recovery, no loss regardless of default).",
+      "If EAD = 0, UL = 0 (no exposure)."
+    ]
+  },
+  {
+    "function_name": "probability_of_default_from_hazard_rate",
+    "function_context": "Computes the cumulative probability of default over a time horizon [0, T] from a hazard rate (default intensity) using the reduced-form credit model relationship PD(0,T) = 1 − exp(−∫₀ᵀ λ(t)dt), supporting both constant and time-varying hazard rate specifications via numerical integration (trapezoidal rule).",
+    "params": {
+      "hazard_rate": {
+        "precise_description": "The hazard rate (default intensity) λ, representing the instantaneous conditional probability of default per unit time given survival to that point. If scalar, it is treated as a constant hazard rate over [0, T]. If array-like, it represents a time-varying hazard rate function λ(t) evaluated at the time points specified in time_horizon. In reduced-form credit models, the hazard rate is the key parameter governing the default process, assumed independent of the recovery process.",
+        "canonical_names": [
+          "hazard rate",
+          "default intensity",
+          "instantaneous default rate",
+          "lambda"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the probability of default (which is derived from the hazard rate)",
+          "not the credit spread (though related via risk-neutral pricing)",
+          "not the annual default rate (which is a discrete-time concept)",
+          "not the recovery rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Non-negative; typical values 0.001 to 0.20 for investment grade to high yield"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Extremely distressed credits may have very high hazard rates"
+        },
+        "invalid_conditions": [
+          "Negative hazard rate (intensity must be non-negative)",
+          "Array length inconsistent with time_horizon when time-varying"
+        ]
+      },
+      "time_horizon": {
+        "precise_description": "The time horizon T (in years) over which the cumulative default probability is computed. If hazard_rate is scalar, this is a single scalar representing the endpoint of the interval [0, T]. If hazard_rate is array-like (time-varying), time_horizon must be an array of the same length representing the time grid points at which the hazard rate is evaluated, and numerical integration (trapezoidal rule via np.trapz) is used to compute ∫₀ᵀ λ(t)dt.",
+        "canonical_names": [
+          "time horizon",
+          "maturity",
+          "T",
+          "time to maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the hazard rate itself",
+          "not the number of periods (it is in years)",
+          "not the payment frequency",
+          "not the time step size (though the array implicitly defines step sizes)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "Typical credit horizons from days (as fraction of year) to 30 years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Very long-dated infrastructure or sovereign exposures"
+        },
+        "invalid_conditions": [
+          "Negative time horizon",
+          "Array length inconsistent with hazard_rate when time-varying",
+          "Non-monotonic time array for time-varying case"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The relationship PD = 1 − exp(−λT) for constant hazard rate, or PD = 1 − exp(−∫₀ᵀ λ(t)dt) for time-varying hazard rate, is derived from the survival function of an exponential (or inhomogeneous Poisson) process. This is a fundamental result in reduced-form credit models.",
+        "binding": "hard",
+        "variables_bound": [
+          "hazard_rate",
+          "time_horizon"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The hazard rate is assumed to be the risk-neutral default intensity when used for pricing (e.g., CDS valuation), or the physical default intensity when used for risk measurement. The function does not distinguish between these two measures.",
+        "binding": "soft",
+        "variables_bound": [
+          "hazard_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "For the time-varying case, numerical integration uses the trapezoidal rule (np.trapz), which requires the time_horizon array to be ordered and the hazard_rate array to be evaluated at those same time points.",
+        "binding": "hard",
+        "variables_bound": [
+          "hazard_rate",
+          "time_horizon"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This is a reduced-form (intensity-based) model approach. In reduced-form models, the default and recovery processes are assumed independent, as noted in the Encyclopedia of Financial Models. This contrasts with structural models (Merton) where default is driven by firm asset value.",
+        "binding": "hard",
+        "variables_bound": [
+          "hazard_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If hazard_rate is 0 (constant), PD = 0 for any time horizon (no default risk).",
+      "If time_horizon is 0, PD = 0 (no time for default to occur).",
+      "As hazard_rate × time_horizon → ∞, PD → 1 (certain default over long enough horizon or high enough intensity).",
+      "For very small hazard_rate × time_horizon, PD ≈ hazard_rate × time_horizon (first-order approximation).",
+      "If hazard_rate array contains zeros at all points, cumulative hazard is 0 and PD = 0."
+    ]
+  }
+]

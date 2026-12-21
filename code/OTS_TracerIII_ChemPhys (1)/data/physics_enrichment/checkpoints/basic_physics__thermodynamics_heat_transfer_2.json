@@ -1,0 +1,853 @@
+[
+  {
+    "function_name": "heat_transport_equation",
+    "function_context": "Computes the local temperature rate dT/dt of the generalized advection-diffusion heat equation rho*cp*(dT/dt + v.grad T) = div(k grad T) + Q at a single spatial point, returning a decomposition into conduction, convection, and source contributions plus the Fourier flux.",
+    "params": {
+      "T_field": {
+        "precise_description": "Callable T(x,y,z) returning the scalar temperature field in kelvin; it is sampled at the evaluation point and its neighbours by central differences to form the gradient (for advection) and, via differentiation of the Fourier flux, the conduction term. This is the dependent field of the PDE, not a fixed scalar.",
+        "canonical_names": [
+          "temperature field T(x,y,z)",
+          "scalar temperature field"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a single temperature value (this is a callable field returning T at any point)",
+          "not the ambient/reservoir temperature",
+          "not a temperature difference",
+          "not a time-series temperature (this is purely spatial)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "absolute temperature in K; field values must be non-negative on the absolute scale"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000,
+          "note": "plasma/astrophysical temperatures or near-absolute-zero cryogenics"
+        },
+        "invalid_conditions": [
+          "returns negative absolute temperature",
+          "field non-differentiable or discontinuous at the evaluation point",
+          "field not callable with three positional arguments"
+        ]
+      },
+      "cp": {
+        "precise_description": "Specific heat capacity at constant pressure in J/(kg*K), scalar or callable cp(x,y,z). Together with rho it forms the volumetric heat capacity rho*cp that converts the volumetric power balance into a temperature rate and sets the diffusivity alpha = k/(rho*cp).",
+        "canonical_names": [
+          "specific heat capacity at constant pressure c_p"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the molar heat capacity (this is per unit mass)",
+          "not the volumetric heat capacity rho*cp (J/m^3/K)",
+          "not the heat capacity at constant volume c_v",
+          "not the total heat capacity C of a body"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "J/(kg*K); typical solids/liquids ~100-5000, water ~4186"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 10000000,
+          "note": "near phase transitions specific heat can spike sharply"
+        },
+        "invalid_conditions": [
+          "non-positive specific heat",
+          "callable returning negative value"
+        ]
+      },
+      "h": {
+        "precise_description": "Central-difference spatial step in metres used for all numerical derivatives (gradient and flux divergence). Purely a numerical discretization parameter; must be small versus the temperature field's spatial scale but large enough to avoid round-off amplification in divided differences.",
+        "canonical_names": [
+          "finite-difference step h",
+          "grid spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the convective heat-transfer coefficient h_conv (W/m^2/K)",
+          "not a physical length scale of the medium",
+          "not the Planck constant",
+          "not the characteristic length L_c"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.1,
+          "note": "m; small relative to field variation scale"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "extreme steps risk round-off (too small) or truncation error (too large)"
+        },
+        "invalid_conditions": [
+          "zero or negative step",
+          "step so small that floating-point cancellation dominates"
+        ]
+      },
+      "k": {
+        "precise_description": "Thermal conductivity in W/(m*K): scalar (isotropic), length-3 diagonal, or 3x3 second-rank tensor (anisotropic), or a callable returning any of these for spatially variable media. It multiplies -grad(T) to build the Fourier flux whose divergence yields the conduction term.",
+        "canonical_names": [
+          "thermal conductivity k",
+          "conductivity tensor k_ij"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the thermal diffusivity alpha = k/(rho*cp) (m^2/s)",
+          "not the convective heat-transfer coefficient (W/m^2/K)",
+          "not electrical conductivity",
+          "not the Boltzmann constant"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5000,
+          "note": "W/(m*K); insulators ~0.01-1, metals ~10-400, diamond ~2000"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "superinsulators to exotic phonon conductors; tensor eigenvalues must be positive"
+        },
+        "invalid_conditions": [
+          "negative conductivity (violates second law, anti-diffusive)",
+          "non-positive-definite conductivity tensor"
+        ]
+      },
+      "point": {
+        "precise_description": "Iterable (x,y,z) giving the spatial evaluation point in metres at which the local temperature rate dT/dt is computed. Defines the centre about which all central differences are taken.",
+        "canonical_names": [
+          "evaluation point (x,y,z)",
+          "spatial position r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity or momentum vector",
+          "not the finite-difference step h",
+          "not a grid index (these are physical metres)",
+          "not a time coordinate"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "m; any physical location within the medium"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "astrophysical/geophysical extents"
+        },
+        "invalid_conditions": [
+          "not length-3 after reshape",
+          "point at or outside a field discontinuity"
+        ]
+      },
+      "rho": {
+        "precise_description": "Mass density of the medium in kg/m^3, scalar or callable rho(x,y,z). Enters only through the volumetric heat capacity rho*cp that converts net power per unit volume into a temperature rate.",
+        "canonical_names": [
+          "mass density rho"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not number density (kg/m^3 not 1/m^3)",
+          "not the volumetric heat capacity rho*cp",
+          "not charge density",
+          "not the source term Q"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30000,
+          "note": "kg/m^3; gases ~1, water 1000, metals ~2000-22000"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 1000000000000000000,
+          "note": "rarefied gas to degenerate matter"
+        },
+        "invalid_conditions": [
+          "non-positive density",
+          "callable returning zero (division by zero in rho*cp)"
+        ]
+      },
+      "source": {
+        "precise_description": "Volumetric heat-generation rate Q in W/m^3 (positive source, negative sink), scalar or callable Q(x,y,z). Divided by rho*cp it gives the source contribution to dT/dt; represents ohmic, nuclear, chemical, metabolic or radiative deposition.",
+        "canonical_names": [
+          "volumetric heat generation Q",
+          "source/sink term q_dot"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the Fourier heat flux q (W/m^2 vector)",
+          "not total power (W)",
+          "not the conduction term div(k grad T)",
+          "not a surface heat flux"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "W/m^3; reactor fuel ~1e8-1e9, electronics localized very high"
+        },
+        "edge_range": {
+          "min": -1000000000000000000,
+          "max": 1000000000000000000,
+          "note": "laser/explosive deposition or strong endothermic sinks"
+        },
+        "invalid_conditions": [
+          "callable not returning a finite scalar"
+        ]
+      },
+      "v_field": {
+        "precise_description": "Optional callable v(x,y,z) returning the flow velocity vector (vx,vy,vz) in m/s for the convective term v.grad(T); None means pure conduction (v=0). Its magnitude relative to alpha sets the Peclet number Pe = v*L/alpha.",
+        "canonical_names": [
+          "velocity field v(x,y,z)",
+          "advection velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a phase or signal velocity (this is the bulk material/flow velocity)",
+          "not the thermal diffusivity alpha",
+          "not a wave speed",
+          "not an acceleration field"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "m/s; subsonic continuum flows typical"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "high-speed/hypersonic flows; must remain non-relativistic for this classical PDE"
+        },
+        "invalid_conditions": [
+          "returns vector not of length 3",
+          "speeds approaching c invalidate the non-relativistic continuum assumption"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The medium is a continuum in local thermodynamic equilibrium so that a single scalar temperature field and Fourier's law are well-defined (Knudsen number \u003c\u003c 1, length scales \u003e\u003e mean free path).",
+        "binding": "hard",
+        "variables_bound": [
+          "T_field",
+          "k",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the medium as a continuum with Fourier conduction valid (not ballistic/rarefied transport)? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "This is the local first law of thermodynamics: rate of stored internal energy density equals net conductive influx minus advective enthalpy transport plus volumetric sources.",
+        "binding": "hard",
+        "variables_bound": [
+          "T_field",
+          "rho",
+          "cp",
+          "k",
+          "source",
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer respect energy conservation (no spurious creation/destruction of thermal energy)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Volumetric heat capacity rho*cp must be strictly positive (rho\u003e0 and cp\u003e0) to avoid division by zero when forming dT/dt.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "cp"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0 and cp \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Velocity field must be non-relativistic so that classical advection v.grad(T) of enthalpy applies.",
+        "binding": "soft",
+        "variables_bound": [
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume non-relativistic flow speeds (|v|\u003c\u003cc)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "v_field=None sets convective_term=0, recovering the source-augmented diffusion equation.",
+      "rho*cp -\u003e 0 causes division blow-up in dT_dt, conduction_term, and source_term (unphysical).",
+      "Constant T_field gives zero gradient and zero flux divergence so conduction and convection vanish, leaving dT_dt = Q/(rho*cp).",
+      "h too small triggers floating-point cancellation in the second-difference flux divergence; h too large yields O(h^2) truncation error.",
+      "Spatially varying k automatically produces the grad(k).grad(T)+k*laplacian(T) form via numerical differentiation of the flux."
+    ]
+  },
+  {
+    "function_name": "heat_equation",
+    "function_context": "Computes the local rate dT/dt = alpha*laplacian(T) + Q/(rho*cp) of the classical constant-property isotropic no-convection Fourier heat equation at a single point, returning the Laplacian, diffusion term, and source term.",
+    "params": {
+      "T_field": {
+        "precise_description": "Callable T(x,y,z) returning the temperature in kelvin at a spatial point; sampled at the point and its six axial neighbours to form the 3-point central second difference Laplacian that drives diffusion. Supply a constant in unused coordinates for 1D/2D problems.",
+        "canonical_names": [
+          "temperature field T(x,y,z)",
+          "scalar temperature field"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a scalar temperature value (this is a callable field)",
+          "not the ambient temperature",
+          "not a temperature difference",
+          "not the diffusivity alpha"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "absolute temperature in K"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000,
+          "note": "cryogenic to astrophysical temperatures"
+        },
+        "invalid_conditions": [
+          "returns negative absolute temperature",
+          "non-differentiable at the point",
+          "not callable with three arguments"
+        ]
+      },
+      "alpha": {
+        "precise_description": "Thermal diffusivity alpha = k/(rho*cp) in m^2/s, the sole transport coefficient; it multiplies the Laplacian and sets the diffusion length sqrt(alpha*t) and Fourier-number timescale. Despite the code's quantity_kind label it is a diffusivity (same dimensions as kinematic viscosity).",
+        "canonical_names": [
+          "thermal diffusivity alpha",
+          "kappa"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the thermal conductivity k (W/m/K)",
+          "not the kinematic viscosity nu despite identical units (this is the THERMAL diffusivity)",
+          "not the mass diffusivity D",
+          "not the volumetric heat capacity rho*cp"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.001,
+          "note": "m^2/s; metals ~1e-5-1e-4, insulators ~1e-7"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 1,
+          "note": "very low diffusivity solids to gases/exotic media"
+        },
+        "invalid_conditions": [
+          "negative diffusivity (anti-diffusive, ill-posed backward heat equation)"
+        ]
+      },
+      "h": {
+        "precise_description": "Spatial step in metres for the 3-point central second difference; purely numerical, with truncation error O(h^2) and roundoff error O(1/h^2). Should be small versus the field length scale yet large enough to avoid cancellation noise.",
+        "canonical_names": [
+          "finite-difference step h",
+          "grid spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the convective heat-transfer coefficient h_conv",
+          "not a physical length of the body",
+          "not the Planck constant",
+          "not the diffusivity alpha"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.1,
+          "note": "m; balance truncation vs round-off"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "extreme steps degrade second-difference accuracy"
+        },
+        "invalid_conditions": [
+          "zero or negative step",
+          "step causing floating-point cancellation in the second difference"
+        ]
+      },
+      "point": {
+        "precise_description": "Iterable (x,y,z) giving the spatial evaluation point in metres at which the instantaneous dT/dt is computed; centre of the central-difference stencil.",
+        "canonical_names": [
+          "evaluation point (x,y,z)",
+          "position r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity vector",
+          "not the step h",
+          "not a grid index",
+          "not a time value"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "m; any location in the domain"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "geophysical/astrophysical scales"
+        },
+        "invalid_conditions": [
+          "not length-3",
+          "at a field discontinuity"
+        ]
+      },
+      "rho_cp": {
+        "precise_description": "Product rho*cp, the volumetric heat capacity in J/(m^3*K), used to convert the volumetric source Q (W/m^3) into a temperature rate Q/(rho*cp) in K/s. If None, the source is interpreted as already being a temperature rate in K/s and added directly.",
+        "canonical_names": [
+          "volumetric heat capacity rho*c_p"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the specific heat cp alone (J/kg/K)",
+          "not the mass density rho alone",
+          "not the thermal conductivity k",
+          "not the diffusivity alpha"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "J/(m^3*K); water ~4.18e6, metals ~2-4e6"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000,
+          "note": "rarefied gases (low) to dense/high-cp media"
+        },
+        "invalid_conditions": [
+          "zero (division by zero when scaling Q)",
+          "negative volumetric heat capacity"
+        ]
+      },
+      "source": {
+        "precise_description": "Volumetric internal heat generation Q in W/m^3 (default 0), scalar or callable Q(x,y,z). Converted to a temperature rate via rho_cp (or used directly as K/s if rho_cp is None). Positive heats, negative cools.",
+        "canonical_names": [
+          "volumetric heat generation Q",
+          "source term q_dot"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a heat flux (W/m^2)",
+          "not total power (W)",
+          "not the diffusion term alpha*laplacian",
+          "not a surface source"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "W/m^3 (or K/s if rho_cp None)"
+        },
+        "edge_range": {
+          "min": -1000000000000000000,
+          "max": 1000000000000000000,
+          "note": "intense laser/nuclear deposition"
+        },
+        "invalid_conditions": [
+          "callable not returning a finite scalar"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Constant, isotropic, homogeneous thermal properties (alpha spatially uniform) and zero bulk velocity; this is the pure-conduction parabolic limit of the full transport equation.",
+        "binding": "hard",
+        "variables_bound": [
+          "alpha",
+          "T_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume constant isotropic properties and no convection (pure Fourier diffusion)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Forward (well-posed, dissipative) heat equation requires non-negative thermal diffusivity; alpha\u003c0 is an ill-posed backward heat equation.",
+        "binding": "hard",
+        "variables_bound": [
+          "alpha"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "alpha \u003e= 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "If rho_cp is provided it must be nonzero and positive to convert Q into a finite temperature rate; if None, source is already a temperature rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_cp",
+          "source"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use a positive volumetric heat capacity (or treat the source directly as K/s when rho_cp is None)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Harmonic field (laplacian=0) with Q=0 gives steady state dT_dt=0 (Laplace equation).",
+      "alpha=0 removes diffusion, leaving dT_dt equal to the source term only.",
+      "rho_cp=None or zero makes the source be added directly as K/s instead of being divided.",
+      "h too small causes round-off in the second difference; too large causes O(h^2) truncation error.",
+      "Negative alpha makes the operator anti-diffusive (sharpens features, mathematically ill-posed)."
+    ]
+  },
+  {
+    "function_name": "lumped_capacitance_cooling",
+    "function_context": "Computes the transient temperature T(t)=T_env+(T0-T_env)*exp(-t/tau) of a spatially uniform body under lumped-capacitance (Newtonian) cooling/heating, with time constant tau=rho*V*cp/(h*A_s) and an optional Biot-number validity check.",
+    "params": {
+      "L_char": {
+        "precise_description": "Optional characteristic length L_c in metres for the Biot number, defaulting to V/A_s (volume over surface area) when None. Used only in the validity diagnostic Bi = h*L_c/k_solid, not in the temperature evolution.",
+        "canonical_names": [
+          "characteristic length L_c"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the finite-difference step h",
+          "not the diffusion length sqrt(alpha*t)",
+          "not a body dimension used in tau (tau uses V and A_s, not L_c)",
+          "not the convective coefficient"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 10,
+          "note": "m; typically V/A_s, e.g. half-thickness or radius/3"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000,
+          "note": "micro-components to large geological bodies"
+        },
+        "invalid_conditions": [
+          "non-positive characteristic length"
+        ]
+      },
+      "T0": {
+        "precise_description": "Initial uniform body temperature at t=0 in K. Sets the starting point of the exponential; only its difference from T_env drives the decay, so consistent Celsius also works.",
+        "canonical_names": [
+          "initial temperature T_0",
+          "T(0)"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the ambient temperature T_env",
+          "not the instantaneous output T(t)",
+          "not a temperature difference",
+          "not a temperature field"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "absolute K (or consistent Celsius since only differences matter)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "cryogenic to molten/plasma temperatures"
+        },
+        "invalid_conditions": [
+          "negative absolute temperature when measured on the kelvin scale"
+        ]
+      },
+      "T_env": {
+        "precise_description": "Ambient/reservoir temperature in K, assumed constant. The asymptotic value the body relaxes to as t-\u003einfinity; the driving temperature difference is (T0 - T_env).",
+        "canonical_names": [
+          "ambient temperature T_env",
+          "T_infinity"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the initial body temperature T0",
+          "not the output T(t)",
+          "not a temperature rate",
+          "not the film temperature"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "absolute K"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "deep cryostat baths to furnace/plasma reservoirs"
+        },
+        "invalid_conditions": [
+          "negative absolute kelvin temperature",
+          "time-varying ambient (model assumes constant)"
+        ]
+      },
+      "area": {
+        "precise_description": "External convective surface area A_s in m^2 through which heat is exchanged. Increases the surface conductance h*A_s, shortening tau; also sets the default characteristic length L_c = V/A_s.",
+        "canonical_names": [
+          "convective surface area A_s"
+        ],
+        "source_type": "measured",
+        "economic_type": "area",
+        "is_not": [
+          "not the cross-sectional or projected area",
+          "not the volume V",
+          "not the characteristic length L_c",
+          "not an interior interfacial area"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000,
+          "note": "m^2; small components to large structures"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000,
+          "note": "microscale to geophysical surfaces"
+        },
+        "invalid_conditions": [
+          "non-positive area (division by zero in tau)"
+        ]
+      },
+      "cp": {
+        "precise_description": "Specific heat capacity at constant pressure in J/(kg*K). Part of the thermal capacitance rho*V*cp; higher cp means more stored thermal energy per unit mass and a longer time constant tau.",
+        "canonical_names": [
+          "specific heat capacity at constant pressure c_p"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the molar heat capacity",
+          "not the total body heat capacity C=rho*V*cp",
+          "not the constant-volume c_v",
+          "not the volumetric heat capacity rho*cp"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "J/(kg*K); metals ~100-900, water ~4186"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 10000000,
+          "note": "near phase transitions cp can spike"
+        },
+        "invalid_conditions": [
+          "non-positive specific heat"
+        ]
+      },
+      "h_conv": {
+        "precise_description": "Convective surface heat-transfer coefficient in W/(m^2*K) characterizing the strength of surface heat exchange. Larger h_conv shortens tau (faster cooling) and raises the Biot number; it sets the surface convective resistance 1/(h_conv*A_s).",
+        "canonical_names": [
+          "convective heat-transfer coefficient h",
+          "film coefficient"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the finite-difference step h",
+          "not the thermal conductivity k (W/m/K)",
+          "not the Planck constant",
+          "not a radiative emissivity"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "W/(m^2*K); free air ~5-25, forced air ~25-250, liquids ~100-10000, boiling ~10000+"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 1000000,
+          "note": "near-vacuum (very low) to vigorous boiling/condensation"
+        },
+        "invalid_conditions": [
+          "non-positive coefficient (division by zero in tau)"
+        ]
+      },
+      "k_solid": {
+        "precise_description": "Optional solid thermal conductivity in W/(m*K), used only to compute Bi = h*L_c/k_solid and assess lumped-model validity; if None the Biot check is skipped. Higher k flattens internal gradients and lowers Bi, favoring the lumped assumption.",
+        "canonical_names": [
+          "solid thermal conductivity k_solid"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the convective coefficient h_conv (W/m^2/K)",
+          "not the thermal diffusivity alpha",
+          "not the volumetric heat capacity",
+          "not the fluid conductivity"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 5000,
+          "note": "W/(m*K); insulators ~0.1-1, metals ~10-400, diamond ~2000"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "aerogels to exotic phonon conductors"
+        },
+        "invalid_conditions": [
+          "non-positive conductivity (division by zero in Biot number)"
+        ]
+      },
+      "rho": {
+        "precise_description": "Material mass density in kg/m^3. Combines into the thermal capacitance C = rho*V*cp; denser bodies store more energy per unit volume and cool more slowly (larger tau).",
+        "canonical_names": [
+          "mass density rho"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not number density",
+          "not the volumetric heat capacity rho*cp",
+          "not the total mass",
+          "not charge density"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30000,
+          "note": "kg/m^3; water 1000, metals ~2000-22000"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "rarefied gases to ultra-dense solids"
+        },
+        "invalid_conditions": [
+          "non-positive density"
+        ]
+      },
+      "t": {
+        "precise_description": "Elapsed time in seconds since the initial condition. Appears in the exponential as t/tau; t=0 returns T0, large t returns T_env. Must be \u003e= 0 for a physical forward-time solution.",
+        "canonical_names": [
+          "elapsed time t"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the time constant tau (this is elapsed time)",
+          "not a temperature",
+          "not a frequency",
+          "not a thermal relaxation rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "s; non-negative forward time"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000000000,
+          "note": "geological cooling timescales"
+        },
+        "invalid_conditions": [
+          "negative time (unphysical backward extrapolation of this model)"
+        ]
+      },
+      "volume": {
+        "precise_description": "Body volume V in m^3. Sets the thermal mass (capacitance) rho*V*cp; larger volume lengthens tau (slower cooling) and, via L_c = V/A_s, raises the Biot number.",
+        "canonical_names": [
+          "body volume V"
+        ],
+        "source_type": "measured",
+        "economic_type": "volume",
+        "is_not": [
+          "not the surface area A_s",
+          "not the characteristic length L_c",
+          "not a specific (per-mass) volume",
+          "not a molar volume"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "m^3; tiny components to large structures"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000000,
+          "note": "droplets/aerosols to geological bodies"
+        },
+        "invalid_conditions": [
+          "non-positive volume"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The lumped model is accurate only when internal conduction is fast versus surface convection, i.e. Biot number Bi = h*L_c/k_solid \u003c ~0.1, so interior temperature gradients are negligible and a single uniform body temperature is meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_conv",
+          "L_char",
+          "k_solid",
+          "volume",
+          "area"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer verify or assume the Biot number is below ~0.1 (lumped-capacitance validity)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Ambient temperature T_env is held constant and surface exchange follows Newton's law of cooling with constant h_conv (no radiation, no time-varying environment).",
+        "binding": "hard",
+        "variables_bound": [
+          "T_env",
+          "h_conv"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the ambient as a constant reservoir with constant convective coefficient? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Denominator of tau must be positive: convective conductance h_conv*A_s \u003e 0, and rho, volume, cp \u003e 0 for a finite positive time constant.",
+        "binding": "hard",
+        "variables_bound": [
+          "h_conv",
+          "area",
+          "rho",
+          "volume",
+          "cp"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h_conv \u003e 0 and area \u003e 0 and rho \u003e 0 and volume \u003e 0 and cp \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Elapsed time must be non-negative for a physical forward-decay solution.",
+        "binding": "soft",
+        "variables_bound": [
+          "t"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "t \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "t=0 returns T0 exactly; t-\u003einfinity asymptotes to T_env; t=tau gives a decay to 1/e of the initial difference (~63% toward equilibrium).",
+      "T0=T_env gives a constant T(t)=T_env with no decay.",
+      "h_conv*area -\u003e 0 makes tau -\u003e infinity (no cooling, body stays at T0).",
+      "k_solid=None skips the Biot computation, returning biot_number=None and lumped_valid=None.",
+      "Bi \u003e= 0.1 sets lumped_valid=False, signaling that a distributed heat-equation solution is required.",
+      "Negative t (unsupported) would yield exponential growth, exceeding T0 unphysically for this forward model."
+    ]
+  }
+]

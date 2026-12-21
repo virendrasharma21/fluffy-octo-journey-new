@@ -1,0 +1,536 @@
+[
+  {
+    "function_name": "em_divergence",
+    "function_context": "Computes the scalar divergence (net outward flux per unit volume) div F = dFx/dx + dFy/dz + dFz/dz of a 3D Cartesian vector field at a point via second-order central finite differences along each axis.",
+    "params": {
+      "F_func": {
+        "precise_description": "A callable F(x, y, z) returning the three Cartesian components (Fx, Fy, Fz) of a vector field; sampled at point +/- h e_i along each axis to form the diagonal partials dFi/dxi. Each component carries physical field units (e.g. V/m for E, T for B, A/m^2 for J).",
+        "canonical_names": [
+          "vector field F",
+          "F(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a scalar field (it returns a 3-component vector)",
+          "not the divergence result itself (it is the input field whose divergence is taken)",
+          "not a curl or gradient operand evaluated symbolically (it is sampled numerically)",
+          "not a position-independent constant vector"
+        ],
+        "valid_range": {
+          "note": "any smooth 3-component vector-valued function of position"
+        },
+        "edge_range": {
+          "note": "fields with steep gradients near the stencil scale h degrade finite-difference accuracy"
+        },
+        "invalid_conditions": [
+          "returns non-length-3 output",
+          "non-differentiable or discontinuous at the evaluation point",
+          "singular within distance h of point"
+        ]
+      },
+      "h": {
+        "precise_description": "Central-difference step in metres (default 1e-6) setting the finite-difference spacing for each diagonal partial dFi/dxi = (Fi(p+h e_i) - Fi(p-h e_i))/(2h). Truncation error is O(h^2) while rounding error grows as ~eps/h.",
+        "canonical_names": [
+          "finite-difference step h",
+          "stencil spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the evaluation point coordinate (it is an increment)",
+          "not a physical field scale length (it is a numerical step)",
+          "not a tolerance (it is a literal spatial displacement)",
+          "not the grid resolution of a mesh"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.001,
+          "note": "small relative to field variation scale but large enough to avoid catastrophic cancellation"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "extreme h amplifies either round-off (small) or truncation (large) error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x, y, z) giving the spatial position in metres at which the local divergence is evaluated. The field must be smooth in a neighbourhood of size ~h around this point.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the field value at that point (it is the location)",
+          "not a displacement increment (that is h)",
+          "not a velocity or momentum vector",
+          "not curvilinear coordinates (these are Cartesian)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian point where the field is smooth"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "points within ~h of a field singularity give unreliable results"
+        },
+        "invalid_conditions": [
+          "not length-3",
+          "non-finite component",
+          "located at a field singularity"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The field F must be continuously differentiable (C^1) in a neighbourhood of the evaluation point at the scale h for the central difference to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_func",
+          "point",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the vector field smooth (continuously differentiable) within distance ~h of the evaluation point? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Uses Cartesian coordinates; no Lame/metric factors are applied, so results are only valid as a divergence in a Cartesian frame.",
+        "binding": "hard",
+        "variables_bound": [
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the coordinates as Cartesian (not cylindrical/spherical) for the divergence? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Step h must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "h"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "h -\u003e 0: rounding-error floor ~eps/h blows up, divergence becomes noise",
+      "h too large: O(h^2) truncation error dominates, smooths out true source structure",
+      "field singularity within h: central difference diverges or returns spurious large value",
+      "solenoidal field returns ~0 (machine-noise floor)"
+    ]
+  },
+  {
+    "function_name": "em_curl",
+    "function_context": "Computes the curl (circulation density) vector nabla x F of a 3D Cartesian vector field at a point by building the full Jacobian via second-order central finite differences and antisymmetrizing the off-diagonal entries with Levi-Civita signs.",
+    "params": {
+      "F_func": {
+        "precise_description": "A callable F(x, y, z) returning the three Cartesian vector components (Fx, Fy, Fz) as a length-3 array; sampled at the six neighbour points p +/- h e_j to assemble all off-diagonal partials dFi/dxj. Each component carries physical field units (e.g. V/m for E, T for B).",
+        "canonical_names": [
+          "vector field F",
+          "F(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a scalar potential (it returns a vector)",
+          "not the curl result (it is the input field)",
+          "not the divergence operand only along diagonals (curl uses off-diagonal Jacobian entries)",
+          "not a gradient of a scalar"
+        ],
+        "valid_range": {
+          "note": "any smooth 3-component vector-valued function of position"
+        },
+        "edge_range": {
+          "note": "fields varying on scale ~h lose accuracy"
+        },
+        "invalid_conditions": [
+          "returns non-length-3 output",
+          "non-differentiable at the point",
+          "singular within h of point"
+        ]
+      },
+      "h": {
+        "precise_description": "Central-difference step size in metres (default 1e-6) setting the finite-difference resolution of the Jacobian. Truncation error scales as O(h^2) while round-off scales as ~1/h.",
+        "canonical_names": [
+          "finite-difference step h",
+          "stencil spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the evaluation point (it is an increment)",
+          "not a physical curl length scale",
+          "not an adaptive tolerance (it is a fixed step)",
+          "not a mesh size"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.001,
+          "note": "small vs field variation scale, large enough to avoid cancellation"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "extreme values degrade accuracy"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x, y, z) giving the spatial position in metres at which the local curl (circulation density) is evaluated; the field must be smooth in a neighbourhood of size ~h around it.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the field value (it is location)",
+          "not a step increment (that is h)",
+          "not the curl-axis direction (that is the output)",
+          "not curvilinear coordinates"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian point where field is smooth"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near singularities results unreliable"
+        },
+        "invalid_conditions": [
+          "not length-3",
+          "non-finite component",
+          "at a field singularity"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The field must be C^1 smooth near the point at scale h for the Jacobian finite differences to be valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_func",
+          "point",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the vector field smooth within distance ~h of the evaluation point? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Cartesian coordinates assumed; curl uses Levi-Civita antisymmetrization of the Cartesian Jacobian with no metric factors.",
+        "binding": "hard",
+        "variables_bound": [
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat coordinates as Cartesian for the curl? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Step h must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "h"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "irrotational/gradient field returns ~0 vector (machine noise)",
+      "h -\u003e 0: round-off ~1/h dominates, curl becomes noise",
+      "h too large: O(h^2) truncation smooths rotational structure",
+      "field singularity within h: spurious large curl",
+      "rigid-rotation field returns curl = 2*angular velocity"
+    ]
+  },
+  {
+    "function_name": "em_gradient",
+    "function_context": "Computes the gradient vector nabla phi = (dphi/dx, dphi/dy, dphi/dz) of a scalar field at a Cartesian point using adaptive error-controlled finite differencing of each axis independently (scipy.differentiate.derivative).",
+    "params": {
+      "h": {
+        "precise_description": "Initial finite-difference step length in metres (default 1e-6) handed to the adaptive derivative routine as its starting stencil scale; seeds error-controlled refinement rather than fixing final accuracy. Should be small relative to phi's variation scale but large enough to avoid floating-point cancellation.",
+        "canonical_names": [
+          "initial step h",
+          "starting stencil scale"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a fixed final accuracy (the routine refines adaptively)",
+          "not the evaluation point (it is an increment)",
+          "not a tolerance value (it is a length step)",
+          "not a mesh spacing"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.001,
+          "note": "starting step; adaptive routine refines from here"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "extreme seeds may slow or destabilize refinement"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "phi_func": {
+        "precise_description": "A callable phi(x, y, z) -\u003e float returning the scalar field value at a Cartesian point, typically an electrostatic potential in volts (per the V unit), but physically any smooth scalar (gravitational potential, temperature, pressure, concentration). Must be C^1 in a neighbourhood of the evaluation point.",
+        "canonical_names": [
+          "scalar potential phi",
+          "phi(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not a vector field (returns a scalar)",
+          "not the gradient output (it is the input being differentiated)",
+          "not necessarily an electric potential despite V unit (any scalar field works)",
+          "not a 3-component callable"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite single-valued smooth scalar field"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "steep or near-singular potentials reduce derivative accuracy"
+        },
+        "invalid_conditions": [
+          "returns non-scalar",
+          "discontinuous or non-differentiable at point",
+          "multi-valued"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x, y, z) giving the spatial position in metres at which the gradient is evaluated; each component is perturbed in turn while the other two are held fixed to extract the per-axis partial derivative.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the field value (it is location)",
+          "not the gradient direction (that is the output)",
+          "not a step increment (that is h)",
+          "not curvilinear coordinates"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian point where phi is differentiable"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near singularities of phi the gradient is unreliable"
+        },
+        "invalid_conditions": [
+          "not length-3",
+          "non-finite component",
+          "at a singularity of phi"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "phi must be single-valued and at least once continuously differentiable near the evaluation point for the per-axis derivatives to be well posed.",
+        "binding": "hard",
+        "variables_bound": [
+          "phi_func",
+          "point",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the scalar field single-valued and continuously differentiable near the evaluation point? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Returns Cartesian (lab-frame) components only; curvilinear (cylindrical/spherical) use requires applying Lame metric factors separately.",
+        "binding": "hard",
+        "variables_bound": [
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer interpret the gradient components as Cartesian (no metric factors)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Initial step h must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "h"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "constant field returns ~0 vector",
+      "near a singularity of phi (e.g. 1/r at origin) gradient diverges",
+      "adaptive routine may fail to converge for highly oscillatory phi",
+      "gradient is exactly orthogonal to level surfaces; zero where phi is locally stationary (extremum/saddle)"
+    ]
+  },
+  {
+    "function_name": "em_laplacian",
+    "function_context": "Computes the scalar Laplacian nabla^2 phi = d2phi/dx2 + d2phi/dy2 + d2phi/dz2 of a scalar field at a Cartesian point as the trace of its Hessian via adaptive finite differencing (scipy.differentiate.hessian), with a fixed central-difference fallback.",
+    "params": {
+      "h": {
+        "precise_description": "Adaptive accuracy scale in metres (default 1e-5) passed as the atol/rtol tolerance to scipy.differentiate.hessian for the error-controlled second-derivative estimate, and also the fixed central-difference step in the safe-fallback path. Smaller h tightens accuracy but increases sensitivity to round-off.",
+        "canonical_names": [
+          "tolerance/step h",
+          "accuracy scale"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a literal mesh spacing (it is a tolerance for the adaptive routine)",
+          "not the evaluation point",
+          "not the same default as the gradient/divergence routines (default here is 1e-5, not 1e-6)",
+          "not a physical curvature scale"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.001,
+          "note": "balances accuracy against round-off in second derivatives"
+        },
+        "edge_range": {
+          "min": 1e-11,
+          "max": 1,
+          "note": "very small h amplifies noise in second-difference estimate"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "phi_func": {
+        "precise_description": "A callable phi(x, y, z) -\u003e scalar whose Laplacian (trace of its Hessian) is evaluated, typically an electrostatic potential in volts (per the V unit) but applicable to any twice-differentiable scalar (temperature, wavefunction amplitude, gravitational potential). Must be C^2 and well behaved away from singularities such as point charges.",
+        "canonical_names": [
+          "scalar potential phi",
+          "phi(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not a vector field (returns a scalar)",
+          "not the Laplacian result (it is the input)",
+          "not necessarily an electric potential despite V unit",
+          "not a first-derivative (gradient) operand only (Laplacian needs second derivatives)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite twice-differentiable scalar field"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near singularities the second-derivative estimate is unreliable"
+        },
+        "invalid_conditions": [
+          "returns non-scalar",
+          "not twice-differentiable at point",
+          "evaluated at a point-charge singularity"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x, y, z) giving the spatial evaluation point in metres at which the local field curvature (Laplacian) is sampled.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the field value (it is location)",
+          "not a step increment (that is h)",
+          "not the Laplacian output",
+          "not curvilinear coordinates (these are Cartesian)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian point where phi is twice-differentiable"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near singularities (e.g. origin of 1/r) the Laplacian gives a delta-function source not captured numerically"
+        },
+        "invalid_conditions": [
+          "not length-3",
+          "non-finite component",
+          "at a point-charge singularity"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "phi must be twice continuously differentiable (C^2) and well behaved in a neighbourhood of the point; near singularities (e.g. Coulomb 1/r at origin) the numerical Laplacian misses the delta-function source.",
+        "binding": "hard",
+        "variables_bound": [
+          "phi_func",
+          "point",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the scalar field twice-differentiable and free of singularities near the evaluation point? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Cartesian coordinates assumed; the Laplacian is the trace of the Cartesian Hessian with no Lame/metric factors (curvilinear forms require extra terms).",
+        "binding": "hard",
+        "variables_bound": [
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the Laplacian as the sum of unmixed Cartesian second partials (no metric factors)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Tolerance/step h must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "h"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "harmonic field returns ~0 (Laplace's equation, mean-value property)",
+      "near 1/r singularity gives ~0 away from origin but the true -4*pi*delta source at origin is not represented",
+      "adaptive Hessian failure triggers fixed-step fallback lap = sum (phi(x+h)-2phi(x)+phi(x-h))/h^2",
+      "very small h amplifies round-off noise in the second difference",
+      "constant or linear field returns ~0 (zero curvature)"
+    ]
+  }
+]

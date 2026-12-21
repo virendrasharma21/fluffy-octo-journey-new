@@ -1,0 +1,906 @@
+[
+  {
+    "function_name": "rankine_hugoniot_normal_B",
+    "function_context": "Computes the downstream (post-shock) normal flow speed v2n from upstream/downstream densities and the upstream normal speed by inverting MHD mass-flux continuity rho1*v1n = rho2*v2n across a steady planar shock.",
+    "params": {
+      "rho1": {
+        "precise_description": "Upstream (pre-shock, region 1) plasma mass density measured in the shock rest frame, in kg/m^3. It is the inflowing density that, multiplied by the upstream normal speed, sets the conserved mass flux rho1*v1n.",
+        "canonical_names": [
+          "upstream mass density rho1",
+          "pre-shock density rho_1"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the downstream/post-shock density rho2",
+          "not a number density (this is mass density kg/m^3)",
+          "not the lab-frame density unless lab frame coincides with shock frame",
+          "not the total (rho1+rho2) density"
+        ],
+        "valid_range": {
+          "min": 1e-25,
+          "max": 1000000,
+          "note": "astrophysical to laboratory plasma densities in kg/m^3"
+        },
+        "edge_range": {
+          "min": 1e-27,
+          "max": 10000000000,
+          "note": "near-vacuum interstellar to dense stellar/accretion plasmas"
+        },
+        "invalid_conditions": [
+          "rho1 \u003c= 0 (nonphysical density)"
+        ]
+      },
+      "rho2": {
+        "precise_description": "Downstream (post-shock, region 2) plasma mass density in kg/m^3, strictly positive; for a compressive MHD shock it exceeds rho1 with compression ratio r=rho2/rho1 bounded by (gamma+1)/(gamma-1). It appears in the denominator, converting conserved mass flux back into the downstream normal speed.",
+        "canonical_names": [
+          "downstream mass density rho2",
+          "post-shock density rho_2"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the upstream density rho1",
+          "not the compression ratio r (this is the absolute downstream density)",
+          "not a number density",
+          "not the lab-frame density"
+        ],
+        "valid_range": {
+          "min": 1e-25,
+          "max": 1000000,
+          "note": "post-shock densities in kg/m^3, typically \u003e= rho1"
+        },
+        "edge_range": {
+          "min": 1e-27,
+          "max": 10000000000,
+          "note": "weak shock (rho2~rho1) to strong-shock cap rho2=4*rho1 for gamma=5/3"
+        },
+        "invalid_conditions": [
+          "rho2 \u003c= 0 (division by zero / nonphysical)",
+          "rho2 \u003c rho1 (rarefaction, not a compressive shock)"
+        ]
+      },
+      "v1": {
+        "precise_description": "Upstream (pre-shock) NORMAL flow velocity component v1n along the shock normal n, measured in the shock rest frame, in m/s. For a compressive shock its magnitude exceeds the upstream fast/slow MHD speed (super-magnetosonic inflow); it sets the incoming mass flux rho1*v1n.",
+        "canonical_names": [
+          "upstream normal velocity v1n",
+          "pre-shock normal flow speed u_n1"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the tangential velocity component v_t",
+          "not the total speed |v| (this is only the normal component)",
+          "not the downstream speed v2n",
+          "not the lab-frame velocity (this is the shock-frame normal velocity)",
+          "not the Alfven or fast-magnetosonic speed"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "non-relativistic plasma normal flow speeds in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "approaching c only for relativistic shocks where ideal-MHD RH fails"
+        },
+        "invalid_conditions": [
+          "|v1| \u003e= speed of light (non-relativistic single-fluid MHD assumed)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Mass-flux continuity across the shock: rho1*v1n = rho2*v2n, the only RH condition this routine enforces.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho1",
+          "rho2",
+          "v1"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as the post-shock normal speed obtained purely from mass-flux conservation? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Ideal (high magnetic Reynolds number, frozen-in) single-fluid MHD with a steady planar discontinuity; resistivity, viscosity, heat conduction and finite shock thickness are neglected.",
+        "binding": "soft",
+        "variables_bound": [
+          "rho1",
+          "rho2",
+          "v1"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume ideal steady planar MHD shock conditions (no dissipation, frozen-in flux)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Compressive shock requires rho2 \u003e rho1 and the downstream normal speed is slower than the upstream (v2n \u003c v1n).",
+        "binding": "soft",
+        "variables_bound": [
+          "rho1",
+          "rho2"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho2 \u003e rho1"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho2 -\u003e 0 produces a divergent/infinite downstream speed (unphysical)",
+      "rho1 = rho2 returns v2n = v1n (no compression / tangential or contact discontinuity)",
+      "v1 = 0 returns v2n = 0 (no flow through the shock)",
+      "negative rho values are mathematically allowed by the formula but physically invalid"
+    ]
+  },
+  {
+    "function_name": "rankine_hugoniot_mhd",
+    "function_context": "Evaluates the full set of ideal-MHD Rankine-Hugoniot conserved normal fluxes and either tests a supplied downstream state for shock validity (evaluate mode) or solves the cubic for the perpendicular fast-shock compression ratio and downstream state (solve mode).",
+    "params": {
+      "B_n": {
+        "precise_description": "Normal (shock-normal-aligned) magnetic field component in tesla, strictly continuous across the shock by div(B)=0. B_n=0 selects a perpendicular shock that is solved in closed form; B_n != 0 (oblique/parallel) is multi-branch and only evaluatable.",
+        "canonical_names": [
+          "normal magnetic field B_n",
+          "B_x (shock-normal field)"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the tangential field B_t1",
+          "not the total field magnitude",
+          "not the downstream field (B_n is identical up- and downstream)",
+          "not a magnetic flux (this is flux density in tesla)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "typical plasma fields nT to T; 0 for perpendicular shock"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "magnetar/laboratory extreme fields in tesla"
+        }
+      },
+      "B_t1": {
+        "precise_description": "Upstream tangential (in-shock-plane) magnetic field component in tesla; supplies the perpendicular magnetic pressure B_t1^2/(2*mu0) that stiffens the shock and Bmag=B_t1^2/mu0 in the cubic. In the perpendicular solver it compresses to B_t2 = r*B_t1.",
+        "canonical_names": [
+          "upstream tangential magnetic field B_t1",
+          "B_y1 (in-plane field)"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the normal field B_n",
+          "not the downstream field B_t2 (= r*B_t1)",
+          "not the total field magnitude",
+          "not a magnetic pressure (this is flux density)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "typical plasma tangential fields in tesla"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "extreme astrophysical/lab fields; B_t1-\u003e0 recovers HD shock"
+        }
+      },
+      "downstream": {
+        "precise_description": "Optional dict of the candidate post-shock state {'rho','p','u_n','B_t', optionally 'u_t'} in SI units in the shock frame. When provided the routine enters EVALUATE mode and tests flux conservation; None invokes the perpendicular fast-shock solver.",
+        "canonical_names": [
+          "downstream state dict",
+          "post-shock state region 2"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a single scalar (it is a state dictionary)",
+          "not the upstream state",
+          "not the computed solution in solve mode"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "None or a dict of positive physical state quantities"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "dict may omit 'u_t' (defaults 0.0)"
+        },
+        "invalid_conditions": [
+          "dict missing required keys 'rho','p','u_n','B_t'",
+          "negative rho or p in the supplied state"
+        ]
+      },
+      "gamma": {
+        "precise_description": "Adiabatic index (ratio of specific heats Cp/Cv) of the polytropic plasma, dimensionless, default 5/3 for a monatomic ideal gas. Sets the enthalpy factor gamma/(gamma-1), the strong-shock compression cap (gamma+1)/(gamma-1), and the sound-speed contribution to the fast speed.",
+        "canonical_names": [
+          "adiabatic index gamma",
+          "heat-capacity ratio Cp/Cv"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Lorentz factor",
+          "not the damping rate",
+          "not the polytropic constant K",
+          "not the compression ratio r"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 2,
+          "note": "physical adiabatic indices; 5/3 monatomic, 7/5 diatomic, 4/3 relativistic"
+        },
+        "edge_range": {
+          "min": 1.0001,
+          "max": 3,
+          "note": "near-isothermal (gamma-\u003e1) to stiff EOS"
+        },
+        "invalid_conditions": [
+          "gamma \u003c= 1 (divergent enthalpy factor gamma/(gamma-1))"
+        ]
+      },
+      "mu0": {
+        "precise_description": "Vacuum magnetic permeability in H/m (T*m/A), used in every magnetic-pressure, tension and Poynting term and in the Alfven/fast speeds. Default None means the module constant 4*pi*1e-7 is used.",
+        "canonical_names": [
+          "vacuum permeability mu_0",
+          "magnetic constant"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetic moment",
+          "not the permeability of a medium",
+          "not the shear viscosity mu",
+          "not the magnetic diffusivity"
+        ],
+        "valid_range": {
+          "min": 0.0000012566370614,
+          "max": 0.0000012566370614,
+          "note": "SI vacuum permeability ~1.2566e-6 H/m"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 1,
+          "note": "nonstandard unit systems only"
+        },
+        "invalid_conditions": [
+          "mu0 \u003c= 0 (division by zero in magnetic terms)"
+        ]
+      },
+      "p1": {
+        "precise_description": "Upstream thermal (gas) pressure in Pa; enters the enthalpy flux gamma/(gamma-1)*p, the cubic, and the reported downstream pressure ratio p2/p1. Must be positive.",
+        "canonical_names": [
+          "upstream gas pressure p1",
+          "pre-shock thermal pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the magnetic pressure B^2/(2*mu0)",
+          "not the total (gas+magnetic) pressure",
+          "not the downstream pressure p2",
+          "not the ram pressure rho*u^2"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000000000000000,
+          "note": "interstellar to laboratory plasma thermal pressures in Pa"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1e+25,
+          "note": "near-vacuum to extreme dense plasma"
+        },
+        "invalid_conditions": [
+          "p1 \u003c= 0 (unphysical thermal pressure)"
+        ]
+      },
+      "rho1": {
+        "precise_description": "Upstream (pre-shock) mass density in kg/m^3; sets ram pressure A=rho1*u_n1^2 and the upstream fast speed, and scales downstream density rho2 = r*rho1. Must be positive.",
+        "canonical_names": [
+          "upstream mass density rho1",
+          "pre-shock density rho_1"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not a number density",
+          "not the downstream density rho2",
+          "not the total density",
+          "not the compression ratio"
+        ],
+        "valid_range": {
+          "min": 1e-25,
+          "max": 1000000,
+          "note": "astrophysical to laboratory plasma densities in kg/m^3"
+        },
+        "edge_range": {
+          "min": 1e-27,
+          "max": 10000000000,
+          "note": "near-vacuum to dense plasma"
+        },
+        "invalid_conditions": [
+          "rho1 \u003c= 0 (division by zero in fast speed / nonphysical)"
+        ]
+      },
+      "u_n1": {
+        "precise_description": "Upstream normal flow speed in the shock rest frame in m/s, the speed at which plasma enters along the normal. Its square gives the ram pressure A, the upstream fast Mach number is u_n1/c_f, and the post-shock normal speed is u_n2 = u_n1/r.",
+        "canonical_names": [
+          "upstream normal flow speed u_n1",
+          "pre-shock normal velocity v1n"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the tangential velocity u_t1",
+          "not the total speed",
+          "not the fast-magnetosonic speed c_f",
+          "not the lab-frame velocity (this is shock-frame)",
+          "not the downstream speed u_n2"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "non-relativistic normal inflow speeds in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "approaching c only where non-relativistic MHD fails"
+        },
+        "invalid_conditions": [
+          "|u_n1| \u003e= c (non-relativistic single-fluid MHD assumed)"
+        ]
+      },
+      "u_t1": {
+        "precise_description": "Upstream tangential velocity component in m/s (shock frame); enters the tangential-momentum and energy/Poynting fluxes and the frozen-in E_t = u_n*B_t - u_t*B_n. The perpendicular solver requires u_t1=0.",
+        "canonical_names": [
+          "upstream tangential velocity u_t1",
+          "in-plane flow speed v_t1"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the normal velocity u_n1",
+          "not the total speed",
+          "not the downstream tangential velocity",
+          "not the Alfven speed"
+        ],
+        "valid_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "non-relativistic tangential speeds; 0 for perpendicular solver"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "approaching c only where non-relativistic MHD fails"
+        },
+        "invalid_conditions": [
+          "|u_t1| \u003e= c (non-relativistic MHD assumed)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Across the shock the normal fluxes of mass, normal momentum (gas+magnetic pressure), tangential momentum (advected minus magnetic tension), total energy (kinetic+enthalpy+Poynting), the normal field B_n, and the tangential electric field E_t are all conserved.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho1",
+          "p1",
+          "u_n1",
+          "u_t1",
+          "B_t1",
+          "B_n"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer enforce conservation of all MHD RH normal fluxes (mass, momentum, energy, B_n, E_t)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Ideal single-fluid MHD (infinite conductivity, no resistivity/viscosity/conduction), steady planar discontinuity, polytropic EOS with constant gamma.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma",
+          "mu0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume ideal steady planar polytropic MHD shock conditions? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Closed-form (solve) mode requires a perpendicular shock: B_n=0 and u_t1=0; otherwise only evaluate mode is valid.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "B_n",
+          "u_t1"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(B_n) \u003c 1e-12 and abs(u_t1) \u003c 1e-12"
+      },
+      {
+        "type": "precondition",
+        "constraint": "A compressive perpendicular solution exists only if the upstream flow is super-fast-magnetosonic (u_n1/c_f \u003e 1, with c_f = sqrt(gamma*p1/rho1 + B_t1^2/(mu0*rho1))).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "u_n1",
+          "p1",
+          "rho1",
+          "B_t1",
+          "gamma",
+          "mu0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer require the upstream flow to be super-fast-magnetosonic for a compressive shock to exist? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "The physical compression root satisfies 1 \u003c r \u003c= (gamma+1)/(gamma-1); magnetic pressure makes compression smaller than the equivalent unmagnetized shock.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma",
+          "B_t1"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer keep the compression ratio between 1 and (gamma+1)/(gamma-1)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "B_t1 -\u003e 0: cubic leading coefficient vanishes and it degenerates exactly to the HD Rankine-Hugoniot quadratic (gasdynamic density ratio)",
+      "sub-fast-magnetosonic upstream: no compressive root found, returns a 'note' dict with fast_mach_upstream",
+      "B_n != 0 or u_t1 != 0 in solve mode: returns a 'note' directing to evaluate mode",
+      "rho1 -\u003e 0 or mu0 -\u003e 0: divergent terms in fast speed and magnetic pressure",
+      "strong-shock limit: r -\u003e (gamma+1)/(gamma-1)=4 for gamma=5/3 only as the field becomes dynamically negligible"
+    ]
+  },
+  {
+    "function_name": "wave_alfven_damping_resistive",
+    "function_context": "Returns the resistive (Ohmic) temporal damping rate gamma = eta_mag*k^2/2 of a weakly-damped shear Alfven wave in the high-Lundquist-number limit of resistive MHD.",
+    "params": {
+      "eta_mag": {
+        "precise_description": "Magnetic (resistive) diffusivity eta_mag = 1/(mu_0*sigma), in m^2/s, quantifying how fast magnetic field diffuses through the plasma due to finite resistivity. It is the same diffusivity that defines Rm, Lundquist number S, and the resistive timescale tau_R; larger eta_mag gives stronger Ohmic damping.",
+        "canonical_names": [
+          "magnetic diffusivity eta",
+          "resistive diffusivity eta_mag"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic (momentum) viscosity nu (that is the viscous-damping analogue)",
+          "not the dynamic viscosity mu",
+          "not the electrical conductivity sigma (this is its inverse over mu_0)",
+          "not a resistivity in ohm*m",
+          "not the thermal diffusivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "non-negative; small for high-conductivity astrophysical plasmas"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000000,
+          "note": "eta_mag-\u003e0 is the ideal-MHD (undamped) limit"
+        },
+        "invalid_conditions": [
+          "eta_mag \u003c 0 (negative diffusivity is unphysical)"
+        ]
+      },
+      "k": {
+        "precise_description": "Wavenumber magnitude (modulus of the wavevector) of the Alfven wave in m^-1, fixing wavelength lambda = 2*pi/k. It enters the damping quadratically (gamma ~ k^2), so short-wavelength/high-k modes damp far faster; it is the same k that sets the ideal Alfven frequency omega = k*v_A*cos(theta).",
+        "canonical_names": [
+          "wavenumber k",
+          "wavevector magnitude |k|"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the angular frequency omega",
+          "not the wavelength lambda (= 2*pi/k)",
+          "not the Boltzmann constant",
+          "not the spring constant"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000000,
+          "note": "physical wavenumbers from astrophysical to laboratory scales in m^-1"
+        },
+        "edge_range": {
+          "min": 1e-20,
+          "max": 1000000000000000,
+          "note": "very high k violates weak-damping assumption eta_mag*k^2 \u003c\u003c omega_r"
+        },
+        "invalid_conditions": [
+          "k \u003c 0 (wavenumber magnitude must be non-negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Weak-damping / large-Lundquist-number limit: eta_mag*k^2 \u003c\u003c omega_r ~ k*v_A, so the wave oscillates many cycles per e-folding.",
+        "binding": "soft",
+        "variables_bound": [
+          "eta_mag",
+          "k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the weakly-dissipative (high Lundquist number) Alfven-wave regime rather than strong/over-damped resistivity? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear, incompressible/parallel-propagating shear Alfven mode in single-fluid resistive MHD; neglects viscosity, conduction, Hall/ambipolar terms, and kinetic Landau damping.",
+        "binding": "soft",
+        "variables_bound": [
+          "eta_mag",
+          "k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as a linear single-fluid resistive shear-Alfven damping rate (ignoring viscous/Hall/kinetic effects)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "eta_mag -\u003e 0 gives gamma -\u003e 0 (ideal undamped Alfven wave)",
+      "k -\u003e 0 gives gamma -\u003e 0 (infinitely long-wavelength modes undamped)",
+      "k -\u003e infinity gives diverging gamma where the weak-damping assumption breaks and the full quadratic dispersion relation must be solved"
+    ]
+  },
+  {
+    "function_name": "wave_alfven_damping_viscous",
+    "function_context": "Returns the viscous temporal damping rate gamma = nu*k^2/2 of a shear Alfven wave due to momentum diffusion (kinematic viscosity) in the weak-dissipation limit of incompressible MHD.",
+    "params": {
+      "k": {
+        "precise_description": "Wavenumber of the Alfven wave (magnitude of the wavevector, k = 2*pi/lambda) in m^-1; it enters quadratically as k^2 so damping grows steeply with k (short wavelengths damp fastest). The propagation direction relative to B0 sets the relevant component for the shear-Alfven branch.",
+        "canonical_names": [
+          "wavenumber k",
+          "wavevector magnitude |k|"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the angular frequency omega",
+          "not the wavelength lambda",
+          "not the Alfven speed v_A",
+          "not the Boltzmann constant"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000000,
+          "note": "physical wavenumbers in m^-1"
+        },
+        "edge_range": {
+          "min": 1e-20,
+          "max": 1000000000000000,
+          "note": "very high k violates weak-damping assumption k*v_A \u003e\u003e nu*k^2"
+        },
+        "invalid_conditions": [
+          "k \u003c 0 (wavenumber magnitude must be non-negative)"
+        ]
+      },
+      "nu_visc": {
+        "precise_description": "Kinematic (momentum) viscosity nu = mu/rho of the magnetofluid in m^2/s, the diffusivity of momentum that smooths the transverse velocity perturbation via nu*grad^2(u). Its ratio to the magnetic diffusivity eta defines the magnetic Prandtl number Pm = nu/eta.",
+        "canonical_names": [
+          "kinematic viscosity nu",
+          "momentum diffusivity nu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetic diffusivity eta_mag (that is the resistive-damping analogue)",
+          "not the dynamic viscosity mu (this is mu/rho)",
+          "not the thermal diffusivity",
+          "not the collision frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "non-negative kinematic viscosity in m^2/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000000,
+          "note": "nu-\u003e0 is the inviscid (undamped) limit"
+        },
+        "invalid_conditions": [
+          "nu_visc \u003c 0 (negative viscosity is unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Small-dissipation / large-Reynolds-number limit: k*v_A \u003e\u003e nu*k^2 (Re = v_A/(nu*k) \u003e\u003e 1), so the wave is underdamped with a well-defined oscillation.",
+        "binding": "soft",
+        "variables_bound": [
+          "nu_visc",
+          "k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the weakly-damped (large viscous Reynolds number) Alfven-wave regime? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Incompressible linear shear Alfven mode on a uniform background; neglects compressibility, anisotropic Braginskii viscosity, finite Larmor radius, kinetic Landau damping, and nonlinear cascade.",
+        "binding": "soft",
+        "variables_bound": [
+          "nu_visc",
+          "k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as a linear incompressible isotropic-viscosity shear-Alfven damping rate? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "nu_visc -\u003e 0 gives gamma -\u003e 0 (inviscid undamped Alfven wave)",
+      "k -\u003e 0 gives gamma -\u003e 0 (long-wavelength modes undamped)",
+      "k -\u003e infinity gives diverging gamma where the weak-damping assumption breaks and full dispersion relation needed"
+    ]
+  },
+  {
+    "function_name": "mri_growth_rate",
+    "function_context": "Solves the local biquadratic MRI dispersion relation for a given vertical wavenumber and returns the linear exponential growth rate s = sqrt(-omega^2) (most-unstable root) of the magnetorotational instability, or 0 if the mode is stable.",
+    "params": {
+      "Omega_rot": {
+        "precise_description": "Local angular (orbital) rotation rate Omega of the disc fluid element in rad/s; sets the dynamical timescale, the overall scale of the growth rate (s_max=(q/2)*Omega) and the epicyclic frequency kappa^2 = 2(2-q)*Omega^2. Positive in the sense of rotation.",
+        "canonical_names": [
+          "orbital angular velocity Omega",
+          "rotation rate Omega"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the epicyclic frequency kappa",
+          "not the Alfven frequency k*v_A",
+          "not the growth rate s (the output)",
+          "not a linear velocity",
+          "not the wave angular frequency omega"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "orbital angular velocities from galactic to compact-object discs in rad/s"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000,
+          "note": "very slow outer-disc to near-ISCO orbital rates"
+        },
+        "invalid_conditions": [
+          "Omega_rot \u003c= 0 (no rotation / wrong sense; instability requires nonzero rotation)"
+        ]
+      },
+      "k_z": {
+        "precise_description": "Vertical (along the rotation/field axis) wavenumber k_z of the axisymmetric perturbation in m^-1; enters only through the Alfvenic combination X=(k_z*v_A)^2 controlling field-line tension. Long wavelengths (small k_z) are unstable up to the cutoff k_z*v_A=sqrt(2q)*Omega; short wavelengths are stabilized.",
+        "canonical_names": [
+          "vertical wavenumber k_z",
+          "axial wavenumber k_z"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the radial or azimuthal wavenumber",
+          "not the total wavevector magnitude",
+          "not the inverse scale height 1/H",
+          "not the angular frequency"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "vertical wavenumbers fitting within a disc scale height in m^-1"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000,
+          "note": "very long to very short vertical wavelengths"
+        },
+        "invalid_conditions": [
+          "k_z \u003c 0 (wavenumber magnitude must be non-negative)"
+        ]
+      },
+      "q_shear": {
+        "precise_description": "Dimensionless local shear parameter q = -dlnOmega/dlnR, so dOmega^2/dlnR = -2q*Omega^2. q=3/2 for a Keplerian disc, q=1 for a flat rotation curve, q=2 marks the Rayleigh/marginal-stability boundary (kappa^2 -\u003e 0). Instability requires q\u003e0 (Omega decreasing outward) and s_max=(q/2)*Omega.",
+        "canonical_names": [
+          "shear parameter q",
+          "dimensionless shear rate q = -dlnOmega/dlnR"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the adiabatic index gamma",
+          "not the plasma beta",
+          "not the epicyclic frequency",
+          "not the compression ratio",
+          "not the Toomre Q"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "q in (0,2) for shear-unstable rotation; 3/2 Keplerian, 2 Rayleigh boundary"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "q\u003c=0 stable (Omega constant/rising outward); q-\u003e2 epicyclic frequency vanishes"
+        },
+        "invalid_conditions": [
+          "q_shear \u003c= 0 disables the MRI (no destabilizing shear)"
+        ]
+      },
+      "v_A": {
+        "precise_description": "Alfven speed v_A = B/sqrt(mu0*rho) of the vertical/poloidal field component in m/s; together with k_z gives the Alfven frequency k_z*v_A that competes with rotation. Weak field (small v_A) lets the most-unstable wavelength fit in the disc; too-large v_A suppresses the MRI.",
+        "canonical_names": [
+          "Alfven speed v_A",
+          "Alfven velocity v_A"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the sound speed c_s",
+          "not the fast-magnetosonic speed",
+          "not the orbital/Keplerian velocity",
+          "not the magnetic field B itself"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "non-relativistic Alfven speeds in weak-field discs in m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "v_A-\u003e0 ideal weak-field limit; approaching c violates non-relativistic MHD"
+        },
+        "invalid_conditions": [
+          "v_A \u003c 0 (speed must be non-negative)",
+          "v_A \u003e= c (non-relativistic MHD assumed)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "MRI instability requires differential rotation with angular velocity decreasing outward (q\u003e0) and a sufficiently weak field so the unstable Alfvenic band 0 \u003c (k_z*v_A)^2 \u003c 2q*Omega^2 is accessible.",
+        "binding": "hard",
+        "variables_bound": [
+          "q_shear",
+          "k_z",
+          "v_A",
+          "Omega_rot"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "q_shear \u003e 0 and (k_z*v_A)**2 \u003c 2.0*q_shear*Omega_rot**2"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Local WKB, ideal incompressible (Boussinesq) axisymmetric linear perturbation of a magnetized differentially-rotating disc; nonlinear saturation into MHD turbulence is not captured.",
+        "binding": "soft",
+        "variables_bound": [
+          "k_z",
+          "v_A",
+          "Omega_rot",
+          "q_shear"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as a local linear ideal-MHD MRI growth rate (not the saturated turbulent state)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Maximum growth rate is s_max=(q/2)*Omega reached at k_z*v_A=sqrt(q - q^2/4)*Omega; for Keplerian q=3/2 this is 0.75*Omega.",
+        "binding": "soft",
+        "variables_bound": [
+          "q_shear",
+          "Omega_rot"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect the MRI maximum growth rate bound s_max=(q/2)*Omega? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "(k_z*v_A)^2 \u003e= 2q*Omega^2: field tension cutoff, mode stable, returns 0.0",
+      "k_z=0 or v_A=0: X=0, dispersion gives marginal/stable real roots, returns 0.0",
+      "q_shear\u003c=0: no destabilizing shear, returns 0.0",
+      "all roots positive (omega^2\u003e=0): stable oscillation, returns 0.0",
+      "Omega_rot=0: no rotation, kappa2=0 and no MRI growth"
+    ]
+  },
+  {
+    "function_name": "mri_critical_wavelength",
+    "function_context": "Returns the canonical MRI critical wavelength lambda_c = 2*pi*v_A/Omega, the order-unity length scale separating MRI-unstable from magnetically-stabilized vertical perturbations in a weakly magnetized differentially-rotating disc.",
+    "params": {
+      "Omega": {
+        "precise_description": "Local orbital angular velocity (angular frequency) of the differentially-rotating disc at the radius of interest in rad/s (for Keplerian Omega=sqrt(G*M/R^3)); it sets the destabilizing shear/epicyclic timescale and appears in the denominator, so faster rotation shrinks lambda_c.",
+        "canonical_names": [
+          "orbital angular velocity Omega",
+          "Keplerian angular frequency Omega"
+        ],
+        "source_type": "measured",
+        "economic_type": "angular_velocity",
+        "is_not": [
+          "not the epicyclic frequency kappa",
+          "not the MRI growth rate",
+          "not the Alfven frequency k*v_A",
+          "not a linear orbital velocity",
+          "not the wave frequency omega"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "orbital angular velocities from galactic to compact-object discs in rad/s"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000,
+          "note": "very slow outer-disc to near-ISCO orbital rates"
+        },
+        "invalid_conditions": [
+          "Omega \u003c= 0 (division by zero / no rotation)"
+        ]
+      },
+      "v_A": {
+        "precise_description": "Alfven velocity v_A = B/sqrt(mu0*rho) of the weak background (usually vertical/poloidal) field threading the disc in m/s; it sets the magnetic-tension restoring force, so larger v_A pushes lambda_c to longer wavelengths. The weak-field regime (v_A \u003c\u003c c_s, plasma beta \u003e\u003e 1) is required for the MRI to fit inside the disc.",
+        "canonical_names": [
+          "Alfven speed v_A",
+          "Alfven velocity v_A"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the sound speed c_s",
+          "not the fast-magnetosonic speed",
+          "not the orbital velocity",
+          "not the magnetic field B itself",
+          "not the disc scale height"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "non-relativistic weak-field Alfven speeds in m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "v_A-\u003e0 gives vanishing lambda_c; approaching c violates non-relativistic MHD"
+        },
+        "invalid_conditions": [
+          "v_A \u003c 0 (speed must be non-negative)",
+          "v_A \u003e= c (non-relativistic MHD assumed)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Weak-field (high plasma-beta) regime: v_A \u003c\u003c c_s so lambda_c \u003c~ H (disc scale height), the condition for the MRI to operate inside the disc.",
+        "binding": "soft",
+        "variables_bound": [
+          "v_A",
+          "Omega"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the weak-field (plasma beta \u003e\u003e 1) regime in which lambda_c fits within the disc scale height? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Ideal-MHD, weakly magnetized, differentially-rotating (typically Keplerian) disc; this 2*pi*v_A/Omega is the canonical order-unity estimate, not the exact marginal cutoff (k*v_A)^2 = -dOmega^2/dlnR.",
+        "binding": "soft",
+        "variables_bound": [
+          "v_A",
+          "Omega"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat lambda_c=2*pi*v_A/Omega as the canonical MRI scale estimate rather than the exact marginal cutoff? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Omega -\u003e 0 gives lambda_c -\u003e infinity (no rotation, no MRI scale)",
+      "v_A -\u003e 0 gives lambda_c -\u003e 0 (vanishing field, instability operates at all resolvable scales / no tension cutoff)",
+      "lambda_c exceeding the disc scale height H signals MRI suppression (field too strong)"
+    ]
+  }
+]

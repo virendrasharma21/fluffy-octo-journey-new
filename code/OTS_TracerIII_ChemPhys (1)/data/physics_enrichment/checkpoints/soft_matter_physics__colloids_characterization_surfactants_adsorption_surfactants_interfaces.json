@@ -1,0 +1,871 @@
+[
+  {
+    "function_name": "dynamic_light_scattering_autocorrelation",
+    "function_context": "Computes the normalized first-order (electric-field) intensity autocorrelation g1(t) = exp(-D*q^2*t) for a dilute monodisperse suspension of Brownian particles measured by dynamic light scattering.",
+    "params": {
+      "D_diff": {
+        "precise_description": "Translational (center-of-mass) diffusion coefficient D of the scatterers in m^2/s; it sets the field-correlation decay rate Gamma = D*q^2 and is the quantity inverted via Stokes-Einstein to obtain hydrodynamic radius. Despite the labeled quantity_kind of kinematic_viscosity, this is physically a mass/translational diffusivity (same SI dimensions m^2/s).",
+        "canonical_names": [
+          "translational diffusion coefficient D",
+          "Stokes-Einstein diffusivity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the rotational diffusion coefficient D_rot (units 1/s, probed by depolarized DLS)",
+          "not the thermal diffusivity alpha (this is mass/particle diffusivity)",
+          "not the kinematic viscosity nu of the solvent despite the same m^2/s units",
+          "not the decay rate Gamma = D*q^2 itself (this is D alone)"
+        ],
+        "valid_range": {
+          "min": 1e-13,
+          "max": 1e-9,
+          "note": "typical colloid/protein diffusivities in aqueous solvent, m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1e-7,
+          "note": "very large aggregates to small ions/gases"
+        },
+        "invalid_conditions": [
+          "D \u003c= 0 (unphysical negative or zero diffusivity)"
+        ]
+      },
+      "q_scattering": {
+        "precise_description": "Magnitude of the scattering wavevector q in m^-1, q = (4*pi*n/lambda)*sin(theta/2), set by solvent refractive index n, vacuum laser wavelength lambda and scattering angle theta. It probes length scale ~2*pi/q and enters squared so the decay rate scales as q^2.",
+        "canonical_names": [
+          "scattering wavevector magnitude q",
+          "momentum transfer q"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the wavelength lambda (this is the wavevector magnitude, ~1/length)",
+          "not the angular wavenumber of the incident beam 2*pi*n/lambda (this includes the sin(theta/2) factor)",
+          "not the reciprocal-lattice vector of a crystal",
+          "not the decay rate Gamma (Gamma = D*q^2)"
+        ],
+        "valid_range": {
+          "min": 100000,
+          "max": 50000000,
+          "note": "typical DLS q for visible light in water across accessible angles, m^-1"
+        },
+        "edge_range": {
+          "min": 10000,
+          "max": 100000000,
+          "note": "extreme small/large angle or short-wavelength sources"
+        },
+        "invalid_conditions": [
+          "q \u003c= 0",
+          "q corresponding to theta outside (0, pi)"
+        ]
+      },
+      "t": {
+        "precise_description": "Lag (correlation) time t in seconds, the delay between the two scattered-field samples being correlated, swept by the digital autocorrelator from sub-microsecond to seconds. The dimensionless exponent is D*q^2*t and the characteristic decay time is tau_c = 1/(D*q^2).",
+        "canonical_names": [
+          "correlation lag time tau",
+          "delay time t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the characteristic correlation time tau_c = 1/(D*q^2) (this is the swept lag variable)",
+          "not absolute experiment/clock time (this is a relative delay)",
+          "not the sampling/bin time of the correlator",
+          "not the Brownian relaxation period"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "sub-microsecond to seconds of lag, s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "very slow/gel-like dynamics"
+        },
+        "invalid_conditions": [
+          "t \u003c 0 (acausal negative lag)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Dilute single-scattering limit: no interparticle hydrodynamic or structure-factor effects, S(q)~1.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_diff",
+          "q_scattering"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a dilute, non-interacting, single-scattering suspension (S(q)~1)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Monodisperse, identical spherical Brownian scatterers undergoing isotropic translational diffusion; polydispersity or rotational/internal modes add extra decays.",
+        "binding": "soft",
+        "variables_bound": [
+          "D_diff"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat g1 as a single exponential (monodisperse) rather than a Laplace sum/integral? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Lag time must be non-negative for a physical (causal) autocorrelation.",
+        "binding": "hard",
+        "variables_bound": [
+          "t"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "t \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "At t=0, g1 = 1 (full correlation).",
+      "As t -\u003e infinity, g1 -\u003e 0 (complete decorrelation).",
+      "If D*q^2 = 0 (zero diffusivity or zero q), g1 stays at 1 for all t (no decay).",
+      "Negative t would give g1 \u003e 1, unphysical for a normalized correlation."
+    ]
+  },
+  {
+    "function_name": "hydrodynamic_radius_from_dls",
+    "function_context": "Computes the Stokes-Einstein hydrodynamic radius R_h = k_B*T/(6*pi*eta*D) of a diffusing sphere from its translational diffusion coefficient, as used to convert DLS-fitted D into particle size.",
+    "params": {
+      "D_diff": {
+        "precise_description": "Translational center-of-mass diffusion coefficient in m^2/s obtained from a DLS cumulant/correlation fit (D = Gamma/q^2) or FCS/NTA/MSD; inversely proportional to R_h. For finite concentration it is the apparent D = D0*(1+k_D*c) to be extrapolated to c-\u003e0.",
+        "canonical_names": [
+          "translational diffusion coefficient D",
+          "Stokes-Einstein diffusivity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the rotational diffusion coefficient (units 1/s)",
+          "not the thermal diffusivity alpha despite same m^2/s units",
+          "not the solvent kinematic viscosity",
+          "not the self-diffusion coefficient at finite concentration without c-\u003e0 extrapolation"
+        ],
+        "valid_range": {
+          "min": 1e-13,
+          "max": 1e-9,
+          "note": "typical colloid/protein diffusivities, m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1e-7,
+          "note": "large aggregates to small molecules"
+        },
+        "invalid_conditions": [
+          "D \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature of the suspension in kelvin; enters numerator as the thermal driving energy k_B*T of Brownian motion. Must be the temperature at which eta and D were measured since eta is strongly T-dependent.",
+        "canonical_names": [
+          "absolute temperature T"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a temperature difference (this is an absolute T in K)",
+          "not the kinetic-energy thermal scale k_B*T itself (this is T)",
+          "not the melting/boiling reference temperature"
+        ],
+        "valid_range": {
+          "min": 273,
+          "max": 373,
+          "note": "typical aqueous DLS conditions, K"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "cryogenic to high-temperature melts"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (no absolute negative temperature)"
+        ]
+      },
+      "eta_solvent": {
+        "precise_description": "Dynamic (shear) viscosity of the surrounding solvent/continuous phase in Pa*s; sets the Stokes drag 6*pi*eta*R_h and is inversely proportional to D. Must be the bulk Newtonian solvent viscosity at temperature T (e.g. ~8.9e-4 Pa*s for water at 25 C), not the suspension viscosity.",
+        "canonical_names": [
+          "dynamic viscosity eta",
+          "shear viscosity mu"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the kinematic viscosity nu (this is dynamic eta, Pa*s)",
+          "not the bulk suspension/effective viscosity (this is the pure solvent viscosity)",
+          "not a shear-thinning apparent viscosity (assumes Newtonian at particle scale)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.1,
+          "note": "water-like to viscous solvents, Pa*s"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 10,
+          "note": "low-viscosity gases to glycerol/oils"
+        },
+        "invalid_conditions": [
+          "eta \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Low-Reynolds-number (Stokes/creeping-flow), low-Knudsen (continuum) regime with no-slip (stick, 6*pi prefactor) boundary conditions on a rigid sphere much larger than solvent molecules.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_diff",
+          "eta_solvent"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume Stokes drag with stick boundary conditions (6*pi*eta*R) for a sphere in continuum creeping flow? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Infinite dilution: no particle-particle hydrodynamic or electrostatic interactions; apply at c-\u003e0.",
+        "binding": "soft",
+        "variables_bound": [
+          "D_diff"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the infinite-dilution single-particle diffusion coefficient (c-\u003e0)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature and viscosity must be consistent (eta measured at T).",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "eta_solvent"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were eta and T taken at the same physical condition? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "As D -\u003e 0 (critical slowing/aggregation), R_h diverges to infinity.",
+      "As D -\u003e infinity, R_h -\u003e 0.",
+      "eta -\u003e 0 gives diverging R_h (zero drag); eta -\u003e infinity gives R_h -\u003e 0.",
+      "T -\u003e 0 gives R_h -\u003e 0 (no thermal driving), nonphysical limit.",
+      "Division by near-zero eta or D causes numerical overflow."
+    ]
+  },
+  {
+    "function_name": "langmuir_adsorption_isotherm",
+    "function_context": "Computes the equilibrium fractional monolayer surface coverage theta = K*c/(1+K*c) for adsorption onto identical independent non-interacting sites.",
+    "params": {
+      "K_ads": {
+        "precise_description": "Langmuir adsorption equilibrium (affinity) constant in m^3/mol, equal to k_ads/k_des and to the inverse half-saturation concentration 1/c_half; tied thermodynamically to standard free energy of adsorption via K_ads ~ exp(-Delta G_ads/RT). Larger K_ads means tighter binding and saturation at lower concentration.",
+        "canonical_names": [
+          "Langmuir affinity constant K",
+          "adsorption equilibrium constant K_ads"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a rate constant (k_ads or k_des individually); this is their ratio",
+          "not a dimensionless equilibrium constant (carries m^3/mol)",
+          "not the BET constant C (multilayer affinity ratio)",
+          "not the Freundlich/Frumkin parameter"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "weak to strong binding affinities, m^3/mol"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "extremely weak to extremely strong/irreversible binding"
+        },
+        "invalid_conditions": [
+          "K_ads \u003c= 0 (no negative affinity)"
+        ]
+      },
+      "c": {
+        "precise_description": "Bulk (sub-surface) molar concentration of the adsorbate driving adsorption in mol/m^3 (or equivalent partial pressure for gases). Independent variable swept to trace the isotherm; c = 1/K_ads gives half coverage, c \u003e\u003e 1/K_ads gives the saturated plateau.",
+        "canonical_names": [
+          "bulk concentration c",
+          "adsorbate concentration"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the surface excess Gamma (this is bulk volumetric concentration)",
+          "not the relative pressure x=p/p_0 of the BET isotherm",
+          "not the half-saturation concentration 1/K_ads",
+          "not a mole fraction"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "non-negative bulk concentration, mol/m^3"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "very high concentration / molten or pure phase"
+        },
+        "invalid_conditions": [
+          "c \u003c 0 (negative concentration unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Homogeneous surface with a fixed number of identical, independent sites; single-molecule 1:1 binding with no lateral adsorbate-adsorbate interactions; saturation at one monolayer.",
+        "binding": "hard",
+        "variables_bound": [
+          "K_ads",
+          "c"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a homogeneous surface with non-interacting identical sites and monolayer saturation (Langmuirian)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "K_ads*c must be non-negative so theta stays in [0,1).",
+        "binding": "hard",
+        "variables_bound": [
+          "K_ads",
+          "c"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "K_ads \u003e 0 and c \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "At c=0, theta=0 (empty surface).",
+      "As c -\u003e infinity, theta -\u003e 1 (saturated monolayer plateau, reached only in the limit).",
+      "At c = 1/K_ads, theta = 1/2 (half-saturation).",
+      "For K_ads*c \u003c\u003c 1, theta ~ K_ads*c (linear Henry's-law regime)."
+    ]
+  },
+  {
+    "function_name": "bet_isotherm",
+    "function_context": "Computes the BET multilayer physisorption amount adsorbed n = n_m*C*x/((1-x)(1+(C-1)x)) versus relative pressure for stacked-layer adsorption on a uniform surface.",
+    "params": {
+      "C_bet": {
+        "precise_description": "Dimensionless BET constant C ~ exp((E_1 - E_L)/RT), the ratio of adsorption equilibrium constants of the first layer versus higher layers (E_1 first-layer adsorption energy, E_L heat of liquefaction). Controls isotherm curvature: large C sharpens the monolayer knee/B point, C near 1 gives convex Type III shape.",
+        "canonical_names": [
+          "BET constant C"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Langmuir affinity constant K (this is a first-vs-higher layer ratio)",
+          "not the monolayer capacity n_m",
+          "not an energy itself (it is exp of an energy difference over RT)",
+          "not the relative pressure"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "typical Type II/IV physisorption; C\u003e\u003e1 for valid BET"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 10000,
+          "note": "Type III (C~1) to very strong affinity"
+        },
+        "invalid_conditions": [
+          "C \u003c= 0 (no negative/zero affinity ratio)"
+        ]
+      },
+      "c_m": {
+        "precise_description": "Monolayer capacity n_m, the amount of adsorbate needed to cover the entire accessible surface with exactly one complete molecular layer, in moles (or equivalently mass/STP volume). Sets the absolute uptake scale and is the quantity extracted by BET fitting; surface area follows as A = n_m*N_A*sigma.",
+        "canonical_names": [
+          "monolayer capacity n_m"
+        ],
+        "source_type": "derived",
+        "economic_type": "amount",
+        "is_not": [
+          "not the total adsorbed amount n at a given pressure (this is the monolayer scale)",
+          "not the BET constant C",
+          "not the specific surface area A (related via A = n_m*N_A*sigma)",
+          "not the saturation multilayer capacity"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "moles of adsorbate per sample, typical porosimetry"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000,
+          "note": "tiny low-area samples to bulk industrial sorbents"
+        },
+        "invalid_conditions": [
+          "n_m \u003c= 0"
+        ]
+      },
+      "p_rel": {
+        "precise_description": "Relative pressure x = p/p_0, the equilibrium adsorptive partial pressure divided by its saturation vapor pressure at the measurement temperature (equivalently relative humidity for water). Dimensionless independent variable; 0 \u003c= x \u003c 1, with (1-x) denominator diverging as x -\u003e 1.",
+        "canonical_names": [
+          "relative pressure x = p/p_0"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an absolute pressure p (this is the ratio p/p_0)",
+          "not the saturation pressure p_0 itself",
+          "not the bulk concentration c of the Langmuir isotherm",
+          "not the fractional coverage theta"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 0.35,
+          "note": "reliable BET linear-fit window"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.99,
+          "note": "full isotherm up to near-condensation"
+        },
+        "invalid_conditions": [
+          "x \u003e= 1 (denominator diverges, bulk condensation)",
+          "x \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Each site adsorbs a vertical stack of molecules; first-layer energy E_1 differs from all higher layers at heat of liquefaction E_L; no lateral interactions; reduces to Langmuir monolayer when higher-layer terms vanish.",
+        "binding": "hard",
+        "variables_bound": [
+          "C_bet",
+          "c_m"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume BET multilayer physisorption (uniform higher-layer liquefaction energy, no lateral interactions)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Relative pressure must satisfy 0 \u003c= x \u003c 1 to keep the (1-x) denominator finite and uptake bounded.",
+        "binding": "hard",
+        "variables_bound": [
+          "p_rel"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c= p_rel \u003c 1"
+      },
+      {
+        "type": "regime",
+        "constraint": "Valid BET fitting confined to x ~ 0.05-0.35; outside this real isotherms deviate (micropore filling / capillary condensation).",
+        "binding": "soft",
+        "variables_bound": [
+          "p_rel"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the BET analysis restricted to the standard linear window x~0.05-0.35? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "As x -\u003e 0, n ~ n_m*C*x (linear Henry/low-coverage regime).",
+      "As x -\u003e 1, (1-x) -\u003e 0 so n -\u003e infinity (unbounded multilayer growth / bulk condensation).",
+      "At C=1, denominator becomes (1-x), giving Type III convex form.",
+      "With c_m=1, returns dimensionless n/n_m coverage ratio.",
+      "x=1 exactly causes division by zero."
+    ]
+  },
+  {
+    "function_name": "gibbs_adsorption_equation",
+    "function_context": "Computes the relative surface excess Gamma = -(1/RT) d(gamma)/d(ln c) by central finite-differencing a supplied surface-tension-vs-concentration law in the variable ln(c).",
+    "params": {
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature in kelvin; enters as the thermal scale R*T (R the molar gas constant) converting the tension slope into a molar surface excess, so Gamma scales as 1/T at fixed slope.",
+        "canonical_names": [
+          "absolute temperature T"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a temperature difference (absolute T)",
+          "not the thermal energy R*T itself",
+          "not the kinetic-energy scale k_B*T per molecule"
+        ],
+        "valid_range": {
+          "min": 273,
+          "max": 373,
+          "note": "typical aqueous interface conditions, K"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "cryogenic to high-temperature interfaces"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "c": {
+        "precise_description": "Bulk solute molar concentration at which the surface excess is evaluated, in mol/m^3 (same units as the argument of gamma_func). Must be c \u003e 0 because ln(c) must be defined; under the dilute-ideal approximation it stands in for solute activity a.",
+        "canonical_names": [
+          "bulk solute concentration c"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the surface excess Gamma (this is the bulk concentration input)",
+          "not the activity coefficient (assumed ~1)",
+          "not the CMC value specifically",
+          "not the relative pressure"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "dilute surfactant solutions, mol/m^3"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 100000,
+          "note": "trace to concentrated solutions"
+        },
+        "invalid_conditions": [
+          "c \u003c= 0 (ln c undefined; raises ValueError)"
+        ]
+      },
+      "gamma_func": {
+        "precise_description": "Callable gamma(c) returning equilibrium interfacial/surface tension in N/m (= J/m^2) as a function of bulk molar concentration c. It encodes the adsorption isotherm whose logarithmic slope d(gamma)/d(ln c) is the physical input; evaluated at two nearby concentrations to form the central difference.",
+        "canonical_names": [
+          "surface tension function gamma(c)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a precomputed derivative (the function differentiates it internally)",
+          "not the surface pressure Pi = gamma0 - gamma",
+          "not the surface excess Gamma",
+          "not a temperature-dependent tension curve (argument is concentration)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "returned tension values, N/m (e.g. ~0.072 for water-air)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "high-tension molten/metal interfaces"
+        },
+        "invalid_conditions": [
+          "returns negative tension",
+          "non-smooth/discontinuous near c"
+        ]
+      },
+      "rel_h": {
+        "precise_description": "Dimensionless relative step in the logarithmic variable u = ln(c) used by the symmetric central finite difference (c_plus = c*exp(+h), c_minus = c*exp(-h)), default 1e-4. Numerical convergence parameter, not a physical quantity; small enough for accuracy yet large enough to avoid round-off.",
+        "canonical_names": [
+          "finite-difference step h"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical concentration step (a relative log-step)",
+          "not a tolerance on Gamma",
+          "not an absolute concentration increment"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "stable central-difference relative steps"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.1,
+          "note": "round-off limited to truncation limited"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h too large (truncation error) or too small (round-off)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Dilute ideal solution (activity coefficient ~1, a~c) with a single neutral surface-active species; a 1:1 ionic surfactant without swamping electrolyte requires the Gibbs factor of 2.",
+        "binding": "hard",
+        "variables_bound": [
+          "c",
+          "gamma_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a dilute ideal single non-ionic solute (no ionic factor-of-2 correction)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Concentration must be strictly positive so ln(c) is defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "c"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "c \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "gamma_func must be smooth and evaluable at c*exp(+/-h) for an accurate central-difference slope.",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_func",
+          "rel_h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is gamma(c) smooth and well-defined in a neighborhood of c? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "c \u003c= 0 raises ValueError (ln c undefined).",
+      "Flat gamma(c) (zero slope) gives Gamma = 0.",
+      "Negative slope (tension drops with c) gives positive Gamma (surface-active solute).",
+      "Positive slope (tension rises) gives negative Gamma (surface-inactive solute).",
+      "Near the CMC the numerically estimated slope flattens, Gamma saturates toward Gamma_inf.",
+      "Too small rel_h amplifies round-off in the finite difference."
+    ]
+  },
+  {
+    "function_name": "marangoni_number",
+    "function_context": "Computes the thermal (thermocapillary) Marangoni number Ma = |dgamma/dT|*Delta_T*L/(mu*alpha) by numerically differentiating a supplied gamma(T) curve, the control parameter for surface-tension-gradient convection.",
+    "params": {
+      "L": {
+        "precise_description": "Characteristic length scale of the geometry in metres, typically film thickness or layer depth for a thin layer or the lateral extent over which Delta_T is imposed. Enters Ma linearly; larger L raises the destabilising Marangoni stress relative to diffusion.",
+        "canonical_names": [
+          "characteristic length L",
+          "film thickness d"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the convection-cell wavelength (this is the imposed geometric scale)",
+          "not the capillary length",
+          "not a diffusion length"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.1,
+          "note": "thin films to layer depths, m"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "nanofilms to large pools"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0"
+        ]
+      },
+      "T": {
+        "precise_description": "Reference absolute temperature in kelvin at which the surface-tension temperature coefficient dgamma/dT is evaluated; sets the operating point on the gamma(T) curve and hence the magnitude of the thermocapillary stress.",
+        "canonical_names": [
+          "reference temperature T"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the imposed temperature difference Delta_T (this is the absolute operating point)",
+          "not a temperature interval",
+          "not the critical onset temperature"
+        ],
+        "valid_range": {
+          "min": 273,
+          "max": 373,
+          "note": "typical liquid operating temperatures, K"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 2000,
+          "note": "cryogenic to molten metals/welding pools"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "alpha_diff": {
+        "precise_description": "Thermal diffusivity alpha = k/(rho*c_p) of the liquid in m^2/s; sets how fast the temperature (hence surface-tension) gradient is smeared by conduction. Appears in the denominator (stabilising) and with mu forms the diffusive product mu*alpha.",
+        "canonical_names": [
+          "thermal diffusivity alpha"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu (this is thermal, not momentum diffusivity)",
+          "not the mass/particle diffusion coefficient",
+          "not the thermal conductivity k"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.000001,
+          "note": "typical liquid thermal diffusivities, m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.0001,
+          "note": "viscous organics to liquid metals"
+        },
+        "invalid_conditions": [
+          "alpha \u003c= 0"
+        ]
+      },
+      "delta_T": {
+        "precise_description": "Imposed temperature difference Delta_T in kelvin across the characteristic length, the thermal forcing that via dgamma/dT produces the surface-tension difference dgamma/dT*Delta_T driving the flow. Enters Ma linearly.",
+        "canonical_names": [
+          "temperature difference Delta_T"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the absolute reference temperature T (this is a difference)",
+          "not a temperature gradient (this is a difference across L)",
+          "not the critical Delta_T at onset"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "typical imposed thermal gradients, K"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2000,
+          "note": "weld-pool / crystal-growth extremes"
+        },
+        "invalid_conditions": [
+          "delta_T \u003c 0 (use magnitude; sign already removed by |dgamma/dT|)"
+        ]
+      },
+      "gamma_func": {
+        "precise_description": "Callable gamma(T) returning equilibrium surface tension in N/m as a function of absolute temperature T (kelvin). Its local temperature slope dgamma/dT is the physical thermocapillary driver, computed numerically inside the function so any smooth model (linear, Eotvos, measured fit) may be passed.",
+        "canonical_names": [
+          "surface tension function gamma(T)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the concentration-dependent gamma(c) of the Gibbs equation (argument is temperature)",
+          "not a precomputed dgamma/dT",
+          "not the surface pressure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "returned tension values, N/m"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "high-tension molten metals"
+        },
+        "invalid_conditions": [
+          "returns negative tension",
+          "non-smooth at T"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial temperature step in kelvin for the adaptive error-controlled scipy.differentiate.derivative used to estimate dgamma/dT at T (default 1e-3 K). A numerical seed parameter, not a physical quantity; should be small relative to the curvature scale of gamma(T).",
+        "canonical_names": [
+          "derivative initial step h"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the imposed Delta_T (this is a numerical step)",
+          "not a physical temperature interval of the experiment",
+          "not a tolerance on Ma"
+        ],
+        "valid_range": {
+          "min": 0.00001,
+          "max": 0.1,
+          "note": "stable adaptive-derivative seed steps, K"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 1,
+          "note": "fine to coarse seeds"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0"
+        ]
+      },
+      "mu_visc": {
+        "precise_description": "Dynamic (shear) viscosity mu of the liquid in Pa*s quantifying momentum diffusion that resists and damps Marangoni flow. Appears in the denominator; uses mu (not kinematic nu), so higher viscosity lowers Ma.",
+        "canonical_names": [
+          "dynamic viscosity mu"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the kinematic viscosity nu (this is dynamic mu, Pa*s)",
+          "not the thermal diffusivity alpha",
+          "not a suspension/effective viscosity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.1,
+          "note": "water-like to viscous liquids, Pa*s"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 10,
+          "note": "low-viscosity melts to heavy oils"
+        },
+        "invalid_conditions": [
+          "mu \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Thermocapillary (thermal Marangoni) regime: surface-tension gradient is thermally driven via dgamma/dT*Delta_T, not solutal; for surfactant gradients use dgamma/dc.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma_func",
+          "delta_T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the Marangoni driving force as thermal (dgamma/dT) rather than solutal (dgamma/dc)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Diffusive (linear stability) regime where Ma is compared to a critical value (Ma_c ~ 80 for thin-layer Benard-Marangoni onset) to predict instability.",
+        "binding": "soft",
+        "variables_bound": [
+          "L",
+          "alpha_diff",
+          "mu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was Ma interpreted as a control parameter relative to a critical onset value? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Transport coefficients and length must be positive to yield a finite non-negative Ma.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu_visc",
+          "alpha_diff",
+          "L"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "mu_visc \u003e 0 and alpha_diff \u003e 0 and L \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "Sign of dgamma/dT removed by absolute value, so Ma is non-negative magnitude only.",
+      "Delta_T = 0 gives Ma = 0 (no thermal forcing).",
+      "Flat gamma(T) (dgamma/dT=0) gives Ma = 0.",
+      "mu -\u003e 0 or alpha -\u003e 0 makes Ma diverge (vanishing dissipation, strong instability).",
+      "L -\u003e 0 gives Ma -\u003e 0 (thin films stabilise).",
+      "Poorly chosen step h may degrade the adaptive derivative accuracy near sharp gamma(T) curvature."
+    ]
+  }
+]

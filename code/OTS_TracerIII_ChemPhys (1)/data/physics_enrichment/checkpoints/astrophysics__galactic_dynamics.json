@@ -1,0 +1,798 @@
+[
+  {
+    "function_name": "tully_fisher_luminosity",
+    "function_context": "Computes the base-10 logarithm of a spiral galaxy's luminosity from its flat rotation velocity via the log-linear Tully-Fisher relation log10(L) = a_TF + b_TF*log10(v_flat).",
+    "params": {
+      "a_TF": {
+        "precise_description": "Zero-point (intercept) of the log-linear Tully-Fisher relation; the value of log10(L) at v_flat = 1 km/s. It is a dimensionless number that absorbs the photometric band, the chosen luminosity units, and the stellar mass-to-light normalization, mapping onto the absolute-magnitude zero-point.",
+        "canonical_names": [
+          "Tully-Fisher zero-point a_TF",
+          "TF intercept"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the slope b_TF (this is the additive intercept, not the multiplicative power)",
+          "not a luminosity itself (it is log of a reference luminosity)",
+          "not the absolute magnitude (it is the log-luminosity zero-point, related by M = -2.5*log10(L) + const)",
+          "not v_flat"
+        ],
+        "valid_range": {
+          "min": -20,
+          "max": 20,
+          "note": "dimensionless log-luminosity offset; typical calibrations are order unity to ~10 depending on units"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "extreme unit conventions but mathematically valid"
+        },
+        "invalid_conditions": [
+          "non-finite (NaN/inf) value"
+        ]
+      },
+      "b_TF": {
+        "precise_description": "Slope of the Tully-Fisher relation, i.e. the power-law index b in L proportional to v_flat^b. Dimensionless, canonically ~3-4 (default 4), steepening toward the near-infrared and approaching 4 for the baryonic TF relation. It multiplies log10(v_flat).",
+        "canonical_names": [
+          "Tully-Fisher slope b_TF",
+          "TF power-law index"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the intercept a_TF (this is the multiplicative slope)",
+          "not the rotation velocity",
+          "not the luminosity",
+          "not the Faber-Jackson slope (this is for spirals, not ellipticals)"
+        ],
+        "valid_range": {
+          "min": 2.5,
+          "max": 5,
+          "note": "observed TF slopes span roughly 3-4.5 depending on band and baryonic vs optical"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 10,
+          "note": "non-physical fitted slopes; must be nonzero for inversion downstream"
+        },
+        "invalid_conditions": [
+          "zero (would null the velocity dependence)",
+          "non-finite value"
+        ]
+      },
+      "v_flat": {
+        "precise_description": "Amplitude of the flat (asymptotic) part of the galaxy rotation curve in km/s; the plateau circular speed far from the center, inferred from inclination-corrected 21-cm HI line widths or resolved rotation curves. It is the independent variable whose base-10 logarithm is scaled by b_TF.",
+        "canonical_names": [
+          "flat rotation velocity v_flat",
+          "asymptotic circular speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the line-of-sight velocity dispersion sigma (that is the Faber-Jackson variable for ellipticals)",
+          "not the recession/Hubble velocity",
+          "not the local circular velocity at the solar radius",
+          "not the raw uncorrected HI line width W (this is the inclination-corrected plateau speed)"
+        ],
+        "valid_range": {
+          "min": 20,
+          "max": 400,
+          "note": "km/s; dwarf spirals ~20-50, massive spirals ~250-350"
+        },
+        "edge_range": {
+          "min": 5,
+          "max": 600,
+          "note": "ultra-faint dwarfs to very massive disks"
+        },
+        "invalid_conditions": [
+          "v_flat \u003c= 0 (log10 undefined)",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "v_flat must be strictly positive for log10 to be defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_flat"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v_flat \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Relation applies to rotationally supported (spiral/disk) galaxies in dynamical equilibrium with a near-constant mass-to-light ratio, not pressure-supported ellipticals.",
+        "binding": "soft",
+        "variables_bound": [
+          "v_flat",
+          "b_TF",
+          "a_TF"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer apply the Tully-Fisher relation only to a rotation-supported disk galaxy (not an elliptical)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "a_TF, b_TF, and v_flat must be expressed in a mutually consistent unit/calibration system (v_flat in km/s here).",
+        "binding": "soft",
+        "variables_bound": [
+          "a_TF",
+          "b_TF",
+          "v_flat"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were the zero-point, slope, and velocity in a consistent km/s and chosen-band calibration? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "v_flat -\u003e 0+ gives log10 -\u003e -infinity (result -\u003e -inf for positive b_TF)",
+      "v_flat = 1 km/s returns exactly a_TF",
+      "b_TF = 0 returns the constant a_TF regardless of velocity",
+      "v_flat \u003c= 0 raises domain error / NaN from log10"
+    ]
+  },
+  {
+    "function_name": "oort_constants_rotation",
+    "function_context": "Computes the local Oort constants A (azimuthal shear) and B (half vertical vorticity) in s^-1 from a model circular-speed curve evaluated and finite-differenced at the solar galactocentric radius R0.",
+    "params": {
+      "R0": {
+        "precise_description": "Galactocentric radius in metres at which the Oort constants are evaluated, i.e. the Sun-Galactic-centre distance for the Milky Way (~8 kpc ~ 2.5e20 m). It sets the evaluation point of v_c, the local angular speed Omega0 = v_c(R0)/R0, and the absolute finite-difference step h = 1e-5*R0.",
+        "canonical_names": [
+          "solar galactocentric radius R0",
+          "guiding radius R0"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity or the circular speed itself",
+          "not the disk scale length",
+          "not the heliocentric distance to a star",
+          "not the half-mass radius"
+        ],
+        "valid_range": {
+          "min": 10000000000000000000,
+          "max": 1e+21,
+          "note": "metres; Galactic disk radii ~1-30 kpc (3e19-1e21 m)"
+        },
+        "edge_range": {
+          "min": 1000000000000000000,
+          "max": 3e+21,
+          "note": "inner-disc to far-outer-disc evaluation points"
+        },
+        "invalid_conditions": [
+          "R0 \u003c= 0",
+          "R0 inside any singularity of vc_func",
+          "non-finite value"
+        ]
+      },
+      "vc_func": {
+        "precise_description": "Callable returning the circular (rotation-curve) speed v_c(R) in m/s as a function of galactocentric radius R in metres, encoding the axisymmetric mass model. It is queried at R0 and R0 +/- h to form v_c(R0) and the central-difference slope dv_c/dR.",
+        "canonical_names": [
+          "rotation curve v_c(R)",
+          "circular-speed function"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the angular velocity Omega(R) (this returns linear speed v_c = Omega*R)",
+          "not the gravitational potential Phi(R)",
+          "not the velocity dispersion profile",
+          "not a scalar value (it is a function)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "m/s; galactic circular speeds ~0-400 km/s = 0-4e5 m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 3000000,
+          "note": "near-center rising curves and massive halos"
+        },
+        "invalid_conditions": [
+          "returns negative speed",
+          "non-smooth/discontinuous near R0 spoiling the finite difference",
+          "returns non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "Rotation is assumed axisymmetric so that Omega(R)=v_c(R)/R is well defined and the linearized Oort analysis applies.",
+        "binding": "hard",
+        "variables_bound": [
+          "vc_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the analysis assume an axisymmetric (no bar/spiral non-axisymmetry) rotation curve? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "vc_func must be smooth and single-valued near R0 for the central finite difference to be accurate.",
+        "binding": "soft",
+        "variables_bound": [
+          "vc_func",
+          "R0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the rotation curve smooth and differentiable in a neighbourhood of R0? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "R0 must be strictly positive and exceed the finite-difference step.",
+        "binding": "hard",
+        "variables_bound": [
+          "R0"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "R0 \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "flat rotation curve gives A = -B = v_c/(2R0)",
+      "rigid/solid-body rotation gives A = 0, B = -Omega",
+      "Keplerian v_c ~ R^-1/2 gives A = +3Omega0/4, B = -Omega0/4",
+      "R0 -\u003e 0 causes division blow-up in v_c/R0 and step",
+      "finite-difference noise dominates if vc_func is noisy at scale 1e-5*R0"
+    ]
+  },
+  {
+    "function_name": "dynamical_friction_chandrasekhar",
+    "function_context": "Computes the magnitude of the Chandrasekhar dynamical-friction drag force on a massive perturber moving through a collisionless background, integrating the supplied speed distribution up to v to obtain the slower-than-perturber density.",
+    "params": {
+      "M_satellite": {
+        "precise_description": "Mass M of the moving perturber (satellite galaxy, globular cluster, black hole, or massive star) in kg. It enters the drag force quadratically (F ∝ M^2) because one power sets the gravitational focusing strength and the second counts the perturber's inertia/wake response.",
+        "canonical_names": [
+          "perturber mass M",
+          "satellite mass"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not the total background mass",
+          "not the mass of an individual field star",
+          "not the enclosed halo mass",
+          "not the reduced mass"
+        ],
+        "valid_range": {
+          "min": 1e+30,
+          "max": 1e+43,
+          "note": "kg; from ~solar-mass black holes (~2e30) to massive satellite galaxies (~1e42)"
+        },
+        "edge_range": {
+          "min": 1e+24,
+          "max": 1e+45,
+          "note": "planetary perturbers to supermassive cluster-scale masses"
+        },
+        "invalid_conditions": [
+          "M_satellite \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "f_v_func": {
+        "precise_description": "Callable f(v') giving the background field-star isotropic speed distribution (number or mass density per unit speed-volume), normalized so 4*pi*integral_0^inf f(v') v'^2 dv' = total background density rho. It is integrated from 0 to v to obtain rho_slow, the density of stars slower than the perturber.",
+        "canonical_names": [
+          "isotropic speed distribution function f(v)",
+          "velocity distribution"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the cumulative distribution (this is the differential DF)",
+          "not the full 3D velocity DF f(vx,vy,vz) (this is the isotropic speed DF)",
+          "not a number density (it is density per unit speed-volume)",
+          "not a Maxwellian-only function (any isotropic DF allowed)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "non-negative density per speed-volume; normalization sets rho"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "very dense nuclear environments"
+        },
+        "invalid_conditions": [
+          "returns negative values",
+          "not normalizable",
+          "non-finite over [0,v]"
+        ]
+      },
+      "ln_Lambda": {
+        "precise_description": "Coulomb logarithm ln(b_max/b_min), the dimensionless log of the ratio of maximum to minimum impact parameters of cumulative distant two-body encounters, approximated by ln(b_max v^2 / G M). Typically ~5-30 for galactic systems (default 10). It scales the total drag linearly.",
+        "canonical_names": [
+          "Coulomb logarithm ln Lambda",
+          "ln(b_max/b_min)"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the impact parameter itself (this is the log of a ratio)",
+          "not the plasma Debye-based Coulomb log (analogue but for gravity)",
+          "not a velocity or length",
+          "not the density"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 40,
+          "note": "typical galactic ln Lambda ~ 3-30"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 100,
+          "note": "extreme mass/size ratios"
+        },
+        "invalid_conditions": [
+          "ln_Lambda \u003c 0 (unphysical b_max \u003c b_min)",
+          "non-finite value"
+        ]
+      },
+      "v": {
+        "precise_description": "Speed of the perturber relative to the background rest frame in m/s. It sets the upper limit of the velocity-space integral (only slower stars contribute) and enters the force as 1/v^2, so drag rises linearly at v\u003c\u003csigma and falls as 1/v^2 at v\u003e\u003esigma.",
+        "canonical_names": [
+          "perturber speed v",
+          "satellite velocity magnitude"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the background velocity dispersion sigma",
+          "not the local circular speed",
+          "not the escape velocity",
+          "not the speed of an individual field star"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 1000000,
+          "note": "m/s; galactic orbital speeds ~10-400 km/s"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "very slow inspiral to high-velocity intruders"
+        },
+        "invalid_conditions": [
+          "v \u003c= 0 (zero in denominator and empty integral)",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "The background is collisionless and treated as an infinite, locally homogeneous, isotropic sea of light field stars (Chandrasekhar 1943 idealization).",
+        "binding": "soft",
+        "variables_bound": [
+          "f_v_func",
+          "M_satellite"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a collisionless, locally homogeneous isotropic background of light field stars? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Perturber speed must be positive and the DF integral over [0,v] must converge to a finite slow-density.",
+        "binding": "hard",
+        "variables_bound": [
+          "v",
+          "f_v_func"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Only field stars moving slower than the perturber contribute net drag (the classic f\u003cv result).",
+        "binding": "hard",
+        "variables_bound": [
+          "v",
+          "f_v_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict the drag-contributing population to stars slower than the perturber? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "v -\u003e 0+ gives empty integral (rho_slow -\u003e 0) but 1/v^2 -\u003e inf; net F -\u003e 0 since rho_slow ~ v^3",
+      "v -\u003e inf: rho_slow saturates to total rho, F ~ 1/v^2 decay",
+      "F peaks near v ~ sigma for a Maxwellian",
+      "M_satellite = 0 gives zero force",
+      "negative or non-normalizable f spoils the quad integral"
+    ]
+  },
+  {
+    "function_name": "faber_jackson_velocity_dispersion",
+    "function_context": "Inverts the Faber-Jackson relation to recover the central stellar velocity dispersion sigma of an elliptical galaxy from its luminosity via sigma = (L/10**a_FJ)**(1/b_FJ).",
+    "params": {
+      "L_elliptical": {
+        "precise_description": "Total luminosity L of the elliptical galaxy (the dependent variable in the forward relation), expressed in the same luminosity system that defines the reference 10**a_FJ. It sits inside the (L/L0)**(1/b_FJ) inversion; larger L yields larger sigma.",
+        "canonical_names": [
+          "elliptical luminosity L",
+          "total galaxy luminosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the surface brightness",
+          "not the apparent or absolute magnitude (this is luminosity, not log/magnitude)",
+          "not a spiral disk luminosity (this is for ellipticals)",
+          "not the reference luminosity L0"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 10000000000000,
+          "note": "solar luminosities; dwarf ellipticals to brightest cluster galaxies"
+        },
+        "edge_range": {
+          "min": 10000,
+          "max": 100000000000000,
+          "note": "ultra-faint dwarfs to extreme BCGs"
+        },
+        "invalid_conditions": [
+          "L_elliptical \u003c= 0 (non-integer power undefined for negative base)",
+          "non-finite value"
+        ]
+      },
+      "a_FJ": {
+        "precise_description": "Zero-point (intercept) of the Faber-Jackson relation: log10 of the reference luminosity L0 = 10**a_FJ attained at sigma = 1 in the chosen units. Dimensionless (log of luminosity); it sets the band/aperture luminosity normalisation. Default 0 reduces the law to sigma = L**(1/b_FJ).",
+        "canonical_names": [
+          "Faber-Jackson zero-point a_FJ",
+          "FJ intercept"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the slope b_FJ",
+          "not a luminosity itself (it is log of the reference luminosity)",
+          "not the velocity dispersion",
+          "not the Tully-Fisher zero-point (this is for ellipticals)"
+        ],
+        "valid_range": {
+          "min": -20,
+          "max": 20,
+          "note": "dimensionless log-luminosity offset depending on units"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "extreme unit conventions"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "b_FJ": {
+        "precise_description": "Slope (exponent) b_FJ of the log-linear relation log10(L) = a_FJ + b_FJ*log10(sigma), equivalently the power in L ~ sigma**b_FJ. Canonical virial value ~4 (default 4), observed range ~3-5. Dimensionless and must be nonzero since it appears as 1/b_FJ.",
+        "canonical_names": [
+          "Faber-Jackson slope b_FJ",
+          "FJ power-law index"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the intercept a_FJ",
+          "not the Tully-Fisher slope (this is for ellipticals)",
+          "not a velocity or luminosity",
+          "not the virial-theorem exponent 2 (the L-sigma exponent is ~4)"
+        ],
+        "valid_range": {
+          "min": 2.5,
+          "max": 5.5,
+          "note": "observed FJ slopes span roughly 3-5"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 10,
+          "note": "non-physical fitted slopes; must be nonzero"
+        },
+        "invalid_conditions": [
+          "b_FJ = 0 (division by zero in 1/b_FJ)",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Relation applies to dispersion-supported (pressure-supported) early-type/elliptical galaxies in approximate virial equilibrium, not rotation-supported spirals.",
+        "binding": "soft",
+        "variables_bound": [
+          "L_elliptical",
+          "b_FJ",
+          "a_FJ"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer apply Faber-Jackson only to a pressure-supported elliptical (not a spiral disk)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "L must be positive and b_FJ nonzero for the (L/L0)**(1/b_FJ) inversion to be defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_elliptical",
+          "b_FJ"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_elliptical \u003e 0 and b_FJ != 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "L and the reference 10**a_FJ must be in the same luminosity units/system.",
+        "binding": "soft",
+        "variables_bound": [
+          "L_elliptical",
+          "a_FJ"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were L and the zero-point reference luminosity expressed in the same unit system? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "L = L0 returns sigma = 1 (in reference velocity units)",
+      "L -\u003e 0+ returns sigma -\u003e 0",
+      "L \u003c 0 with non-integer 1/b_FJ produces complex/NaN",
+      "b_FJ -\u003e 0 produces division-by-zero / blow-up",
+      "large b_FJ compresses a wide L range into a narrow sigma range"
+    ]
+  },
+  {
+    "function_name": "crossing_time",
+    "function_context": "Computes the crossing (dynamical) time t_cross = R / v of a self-gravitating stellar system from a characteristic size and a characteristic speed.",
+    "params": {
+      "R": {
+        "precise_description": "Characteristic linear size of the self-gravitating system in metres (radius, half-mass radius, or core radius), serving as the path length a star traverses once. It is the numerator of t_cross = R/v and is the same length scale entering the virial relation sigma^2 ~ G M / R.",
+        "canonical_names": [
+          "system radius R",
+          "half-mass radius"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not a diameter unless explicitly chosen (a representative radius scale)",
+          "not the galactocentric orbital radius of a single star",
+          "not the Coulomb impact parameter",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": 1000000000000000,
+          "max": 1e+23,
+          "note": "metres; star clusters (~pc, 3e16) to galaxy clusters (~Mpc, 3e22)"
+        },
+        "edge_range": {
+          "min": 1000000000000,
+          "max": 1e+24,
+          "note": "compact nuclear systems to supercluster scales"
+        },
+        "invalid_conditions": [
+          "R \u003c 0",
+          "non-finite value"
+        ]
+      },
+      "v_disp": {
+        "precise_description": "Representative speed of stars in m/s, normally the velocity dispersion sigma (RMS random speed) but interchangeably the circular/orbital speed for an ordered system. It is the denominator of t_cross = R/v; via the virial theorem sigma encodes the potential depth.",
+        "canonical_names": [
+          "velocity dispersion sigma",
+          "characteristic speed v"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the speed of light",
+          "not the sound speed of gas (though analogous)",
+          "not the recession/Hubble velocity",
+          "not a single star's instantaneous velocity"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 2000000,
+          "note": "m/s; clusters ~1-10 km/s, galaxies ~100-300 km/s, galaxy clusters ~1000 km/s"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "cold dwarf systems to extreme cluster cores"
+        },
+        "invalid_conditions": [
+          "v_disp \u003c= 0 (division by zero)",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Speed must be positive (nonzero) for the quotient to be defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_disp"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v_disp \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Order-of-magnitude estimate assuming a single characteristic R and v adequately describe the system; no order-unity factors are fixed.",
+        "binding": "soft",
+        "variables_bound": [
+          "R",
+          "v_disp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat t_cross = R/v as an order-of-magnitude dynamical-time estimate rather than a precisely normalized period? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Implicitly assumes a system in or near virial equilibrium so that t_cross ~ t_dyn ~ (G rho)^-1/2.",
+        "binding": "soft",
+        "variables_bound": [
+          "R",
+          "v_disp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an approximately virialized self-gravitating system? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "v_disp -\u003e 0 gives t_cross -\u003e infinity (cold system never crosses)",
+      "R -\u003e 0 gives t_cross -\u003e 0",
+      "R = 0 with finite v gives zero crossing time",
+      "negative R or v gives unphysical negative time"
+    ]
+  },
+  {
+    "function_name": "epicyclic_frequency",
+    "function_context": "Computes the radial epicyclic frequency kappa(R0) of a near-circular orbit in an axisymmetric potential by finite-differencing the supplied potential twice to form kappa^2 = R*dOmega^2/dR + 4*Omega^2.",
+    "params": {
+      "Phi_func": {
+        "precise_description": "Callable Phi(R) returning the axisymmetric in-plane gravitational potential at galactocentric radius R, with SI units of specific potential energy per unit mass (J/kg = m^2/s^2). It is differentiated internally: its first radial derivative gives dPhi/dR hence Omega^2 = (1/R) dPhi/dR, and a further derivative of Omega^2 supplies dOmega^2/dR.",
+        "canonical_names": [
+          "gravitational potential Phi(R)",
+          "specific potential energy per unit mass"
+        ],
+        "source_type": "defined",
+        "economic_type": "specific_energy",
+        "is_not": [
+          "not the potential energy (it is per unit mass)",
+          "not the rotation curve v_c(R) (this is the potential, not the speed)",
+          "not the angular velocity Omega(R)",
+          "not the mass density profile rho(R)"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "m^2/s^2; galactic potentials are ~ -(few x 10^11) J/kg with sign convention varying"
+        },
+        "edge_range": {
+          "min": -100000000000000,
+          "max": 100000000000000,
+          "note": "deep nuclear potentials to weak outer regions"
+        },
+        "invalid_conditions": [
+          "non-smooth or non-twice-differentiable near R0",
+          "singular at R0",
+          "returns non-finite values"
+        ]
+      },
+      "R0": {
+        "precise_description": "Galactocentric (guiding-centre) radius in metres at which kappa is evaluated; the reference circular orbit about which the small radial epicyclic oscillation occurs. Both finite-difference stencils are centred on R0, so it must lie strictly inside the valid radial range of Phi_func (R0 \u003e step) and away from singularities.",
+        "canonical_names": [
+          "guiding-centre radius R0",
+          "galactocentric radius"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the epicyclic amplitude of the oscillation",
+          "not a velocity",
+          "not the disk scale length",
+          "not the solar radius unless chosen as such"
+        ],
+        "valid_range": {
+          "min": 1000000000000000000,
+          "max": 1e+21,
+          "note": "metres; inner-disc to outer-disc radii ~0.1-30 kpc"
+        },
+        "edge_range": {
+          "min": 10000000000000000,
+          "max": 3e+21,
+          "note": "near-nucleus to far-halo radii"
+        },
+        "invalid_conditions": [
+          "R0 \u003c= 0",
+          "R0 \u003c= step (stencil reaches non-positive radius)",
+          "R0 at a potential singularity",
+          "non-finite value"
+        ]
+      },
+      "h": {
+        "precise_description": "Dimensionless relative finite-difference step expressed as a fraction of R0 (default 1e-5); the absolute step is step = R0*h. It controls the truncation-vs-roundoff trade-off of the numerical derivatives and carries no physical units.",
+        "canonical_names": [
+          "relative finite-difference step h",
+          "fractional step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a length (it is a fraction of R0)",
+          "not Planck's constant",
+          "not the scale height of the disk",
+          "not the disk thickness"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.001,
+          "note": "dimensionless; balances central-difference truncation O(step^2) against floating-point cancellation"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "very small (roundoff-dominated) to large (truncation-dominated)"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h \u003e= 1 (step exceeds R0)",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "The potential is assumed axisymmetric and the orbit is planar and near-circular (Lindblad epicyclic approximation valid for small radial perturbations).",
+        "binding": "hard",
+        "variables_bound": [
+          "Phi_func",
+          "R0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an axisymmetric potential and the near-circular epicyclic approximation? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "kappa^2 = R*dOmega^2/dR + 4*Omega^2 must be non-negative; kappa^2 \u003c 0 signals a Rayleigh-unstable configuration and returns NaN.",
+        "binding": "hard",
+        "variables_bound": [
+          "Phi_func",
+          "R0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer require kappa^2 \u003e= 0 (Rayleigh-stable, non-negative angular-momentum gradient)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "R0 must be positive and exceed the finite-difference step so all stencil points stay at positive radius.",
+        "binding": "hard",
+        "variables_bound": [
+          "R0",
+          "h"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "R0 \u003e 0 and h \u003e 0 and R0*(1.0 - h) \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Phi_func must be smooth and twice-differentiable in a neighbourhood of R0 for the nested finite differences to be accurate.",
+        "binding": "soft",
+        "variables_bound": [
+          "Phi_func",
+          "R0",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the potential smooth and twice-differentiable near R0? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Keplerian potential gives kappa = Omega (closed ellipse)",
+      "flat rotation curve gives kappa = sqrt(2) Omega",
+      "rigid/solid-body rotation gives kappa = 2 Omega",
+      "kappa^2 \u003c 0 returns NaN (Rayleigh instability)",
+      "R0 -\u003e 0 causes step -\u003e 0 and Omega^2 = dPhi/dR / R blow-up",
+      "h too small produces roundoff-corrupted derivatives; h too large produces truncation error"
+    ]
+  }
+]

@@ -1,0 +1,832 @@
+[
+  {
+    "function_name": "annualized_return_cagr",
+    "function_context": "Computes the Compound Annual Growth Rate (CAGR) by geometrically linking periodic returns and raising the cumulative wealth index to the power of (annualization factor / number of periods) minus one, consistent with the CFA curriculum's annualization formula R_annual = (1 + R_period)^c - 1 generalized to a series of returns.",
+    "params": {
+      "period": {
+        "precise_description": "A string specifying the frequency of the input returns, used to determine the annualization factor: 'daily' maps to 252 (trading days per year), 'weekly' maps to 52, and 'monthly' maps to 12. This follows the CFA convention where c is the number of periods in a year (Equation 8 in the CFA L1 curriculum). If an unrecognized string is provided, the implementation defaults to 252.",
+        "canonical_names": [
+          "annualization frequency",
+          "return periodicity",
+          "compounding frequency"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "other",
+        "is_not": [
+          "not the number of compounding periods per year for interest rate calculations (m in PV = FV*(1+Rs/m)^(-mN))",
+          "not the holding period length in years",
+          "not the total number of observations in the returns array",
+          "not a calendar-day-based annualization factor (365)"
+        ],
+        "valid_range": {
+          "note": "Must be one of 'daily', 'weekly', or 'monthly'; defaults to 252 annualization factor otherwise"
+        },
+        "edge_range": {
+          "note": "Any unrecognized string silently defaults to ann=252"
+        },
+        "invalid_conditions": [
+          "Non-string input types that cannot be used as dictionary keys"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array of periodic simple (arithmetic) returns expressed as decimals (e.g., 0.05 for 5%), where each element represents the holding period return for one period at the frequency specified by the 'period' parameter. These are the R_1, R_2, ..., R_n returns that are geometrically linked via the product of (1 + R_i) to form the cumulative wealth index before annualization.",
+        "canonical_names": [
+          "periodic returns",
+          "holding period returns",
+          "sub-period returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not log (continuously compounded) returns",
+          "not annualized returns — these are the raw periodic returns to be annualized",
+          "not excess returns (returns net of risk-free rate)",
+          "not cumulative returns — each element is a single-period return"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Returns below -100% would imply negative wealth, which is economically impossible for a long-only portfolio"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 10,
+          "note": "Extreme single-period returns possible in leveraged or distressed situations"
+        },
+        "invalid_conditions": [
+          "Empty array (len=0 causes division by zero in ann/n_periods)",
+          "Any return exactly equal to -1.0 zeroes out the cumulative product, making annualization undefined",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The annualization factor of 252 for daily returns assumes trading days, not calendar days (365). This is a market convention for equity markets. The CFA curriculum notes that 'five can be used for trading-day-based calculations, giving approximately 250 trading days a year; seven can be used on calendar-day-based calculations.'",
+        "binding": "soft",
+        "variables_bound": [
+          "period"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The formula cum^(ann/n_periods) - 1 assumes returns can be compounded at the same rate, which the CFA curriculum warns is a 'major limitation of annualizing returns' — the implicit assumption that returns can be repeated precisely.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "period"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The cumulative product (1+R_1)*(1+R_2)*...*(1+R_n) must be positive for the fractional exponentiation to yield a real number. If any return equals -1.0, the product is zero and the result is -1.0 regardless of other returns.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If returns array has length 1 with period='daily', the single daily return is raised to the 252nd power, which can produce extreme annualized values — the CFA curriculum warns against annualizing short-term returns.",
+      "If all returns are 0.0, the cumulative product is 1.0 and the annualized return is 0.0.",
+      "If any single return is -1.0, cum=0 and the function returns -1.0 (total loss).",
+      "If the cumulative product is negative (possible with returns \u003c -1.0 in leveraged portfolios), the fractional exponentiation will produce NaN or a complex number."
+    ]
+  },
+  {
+    "function_name": "contribution_to_return",
+    "function_context": "Computes the single-period contribution of an individual asset (or sector) to the total portfolio return, defined as the product of the asset's portfolio weight and its return over the period, such that the sum of all asset contributions equals the total portfolio return.",
+    "params": {
+      "asset_return": {
+        "precise_description": "The simple (arithmetic) holding period return of the individual asset or sector over the measurement period, expressed as a decimal (e.g., 0.08 for 8%). This is the total return of the asset including income and capital appreciation, not the excess return over a benchmark or risk-free rate.",
+        "canonical_names": [
+          "asset return",
+          "holding period return",
+          "sector return",
+          "r_i"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the portfolio's total return",
+          "not the excess return (asset return minus benchmark return) used in attribution analysis",
+          "not the contribution to return itself (which is weight × return)",
+          "not a log return"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "A return of -1.0 represents total loss; no theoretical upper bound"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme returns possible for individual securities in volatile markets"
+        },
+        "invalid_conditions": [
+          "Non-numeric values"
+        ]
+      },
+      "weight": {
+        "precise_description": "The portfolio weight of the asset or sector at the beginning of the measurement period, expressed as a decimal fraction of total portfolio value (e.g., 0.25 for 25%). In a fully invested long-only portfolio, all weights sum to 1.0. For portfolios with leverage or short positions, individual weights may exceed 1.0 or be negative.",
+        "canonical_names": [
+          "portfolio weight",
+          "asset weight",
+          "w_i",
+          "beginning-of-period weight"
+        ],
+        "source_type": "contractual",
+        "economic_type": "weight",
+        "is_not": [
+          "not the number of shares or units held",
+          "not the dollar value of the position",
+          "not the active weight (portfolio weight minus benchmark weight)",
+          "not an end-of-period weight"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "For a long-only fully invested portfolio"
+        },
+        "edge_range": {
+          "min": -2,
+          "max": 3,
+          "note": "Leveraged or long-short portfolios may have weights outside [0,1]"
+        },
+        "invalid_conditions": [
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The sum of w_i * r_i across all assets i equals the total portfolio return for a single period. This decomposition is exact only for arithmetic (simple) returns over a single period and uses beginning-of-period weights.",
+        "binding": "hard",
+        "variables_bound": [
+          "weight",
+          "asset_return"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This single-period contribution formula assumes buy-and-hold within the period (no intra-period rebalancing). For multi-period contribution, geometric linking methods (e.g., Carino, Menchero) are required.",
+        "binding": "soft",
+        "variables_bound": [
+          "weight",
+          "asset_return"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If weight is 0.0, contribution is 0.0 regardless of asset_return.",
+      "If asset_return is 0.0, contribution is 0.0 regardless of weight.",
+      "Negative weight with positive return produces negative contribution (short position detracts when asset appreciates).",
+      "Negative weight with negative return produces positive contribution (short position contributes when asset declines)."
+    ]
+  },
+  {
+    "function_name": "alpha_and_beta_from_regression",
+    "function_context": "Estimates Jensen's alpha, beta, and R-squared from a single-factor OLS regression of excess portfolio returns on excess benchmark returns, corresponding to the CAPM characteristic line: R_p - R_f = α + β(R_b - R_f) + ε, as described in Fabozzi's Financial Econometrics (Equation 5.2).",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "An array of observed benchmark (market proxy) returns per period, expressed as decimals. These serve as the independent variable in the characteristic line regression after subtracting the risk-free rate. Typically the returns on a broad market index such as the S\u0026P 500, corresponding to r_Mt in the CAPM regression framework (Fabozzi Eq. 5.2).",
+        "canonical_names": [
+          "market returns",
+          "benchmark returns",
+          "r_M",
+          "market portfolio returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not excess market returns (the risk-free rate has not yet been subtracted — that happens inside the function)",
+          "not the portfolio returns being evaluated",
+          "not a single scalar expected market return E(R_M) from the CAPM equation",
+          "not benchmark-relative active returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Typical monthly equity index returns range from -0.25 to 0.25"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme market moves in crisis periods"
+        },
+        "invalid_conditions": [
+          "Length differs from portfolio_returns",
+          "Fewer than 3 observations (insufficient for OLS with 2 parameters)",
+          "Non-numeric values",
+          "Zero variance (all identical values) causing singular matrix"
+        ]
+      },
+      "portfolio_returns": {
+        "precise_description": "An array of observed portfolio returns per period, expressed as decimals. These serve as the dependent variable in the characteristic line regression after subtracting the risk-free rate. Corresponds to r_it in the CAPM regression R_p - R_f = α + β(R_b - R_f) + ε.",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "r_p",
+          "manager returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not excess portfolio returns (risk-free rate subtracted inside the function)",
+          "not the benchmark returns",
+          "not alpha (which is the intercept estimated from this regression)",
+          "not risk-adjusted returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Typical monthly portfolio returns range from -0.30 to 0.30"
+        },
+        "edge_range": {
+          "min": -0.8,
+          "max": 1,
+          "note": "Leveraged or concentrated portfolios may exhibit extreme returns"
+        },
+        "invalid_conditions": [
+          "Length differs from benchmark_returns",
+          "Fewer than 3 observations",
+          "Non-numeric values"
+        ]
+      },
+      "risk_free_rate": {
+        "precise_description": "The risk-free rate per period, expressed as a decimal, subtracted from both portfolio and benchmark returns to form excess returns for the regression. This is a scalar applied uniformly across all periods, corresponding to r_f in the CAPM characteristic line. In practice, this should match the periodicity of the return series (e.g., monthly risk-free rate for monthly returns). Default is 0, which reduces the regression to a simple market model without risk-free adjustment.",
+        "canonical_names": [
+          "risk-free rate",
+          "r_f",
+          "R_f",
+          "Treasury bill rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not an annualized risk-free rate (must match the periodicity of the return arrays)",
+          "not a time-varying series of risk-free rates (this implementation uses a single scalar)",
+          "not the expected market risk premium E(R_M) - R_f",
+          "not the portfolio's required return"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.02,
+          "note": "Typical monthly risk-free rates; for daily data would be much smaller"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.05,
+          "note": "Negative rates possible in some monetary regimes; high rates in emerging markets"
+        },
+        "invalid_conditions": [
+          "Non-numeric value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The regression assumes a linear relationship between excess portfolio returns and excess benchmark returns. The OLS estimator requires that the independent variable (excess benchmark returns) has non-zero variance.",
+        "binding": "hard",
+        "variables_bound": [
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The risk_free_rate is a scalar constant subtracted from all periods. In the academic CAPM testing literature (Fabozzi Ch. 5), time-varying risk-free rates (e.g., monthly T-bill rates) are typically used. Using a constant is a simplification.",
+        "binding": "soft",
+        "variables_bound": [
+          "risk_free_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Jensen's alpha interpretation as manager skill assumes the single-factor CAPM is the correct asset pricing model. If additional risk factors (size, value, momentum) are relevant, alpha may be biased — as noted in Fabozzi's discussion of multifactor models.",
+        "binding": "soft",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "portfolio_returns and benchmark_returns must have the same length and correspond to the same time periods. Misalignment would produce spurious regression results.",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If risk_free_rate equals 0, the regression reduces to R_p = α + β*R_b + ε (the market model without risk-free adjustment).",
+      "If benchmark_returns have zero variance, the OLS regression will fail with a singular matrix error.",
+      "If portfolio_returns are perfectly correlated with benchmark_returns, R-squared = 1.0 and alpha captures only the constant difference.",
+      "With very few observations (e.g., 3), the regression will run but estimates will be unreliable with no degrees of freedom for residual variance estimation.",
+      "If all returns are identical, beta is undefined and the regression produces degenerate results."
+    ]
+  },
+  {
+    "function_name": "treynor_mazuy_timing",
+    "function_context": "Estimates the Treynor-Mazuy (1966) quadratic regression model for market timing ability: R_p - R_f = α + β(R_m - R_f) + γ(R_m - R_f)² + ε, where a statistically significant positive gamma coefficient indicates the portfolio manager successfully increased market exposure before up markets and decreased it before down markets.",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "An array of observed benchmark (market) returns per period, expressed as decimals. After subtracting the risk-free rate, these form the linear and squared terms in the Treynor-Mazuy regression. The squared excess benchmark return captures the convexity in the portfolio's response to market movements that would arise from successful market timing.",
+        "canonical_names": [
+          "market returns",
+          "benchmark returns",
+          "R_m",
+          "market portfolio returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not excess market returns (risk-free rate is subtracted inside the function)",
+          "not the portfolio returns being evaluated",
+          "not a single expected market return",
+          "not the squared market excess return (that is computed internally)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Typical monthly equity index returns"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme market moves in crisis or euphoria periods"
+        },
+        "invalid_conditions": [
+          "Length differs from portfolio_returns",
+          "Fewer than 4 observations (need at least 3 parameters + 1 df)",
+          "Non-numeric values",
+          "Zero variance in excess returns"
+        ]
+      },
+      "portfolio_returns": {
+        "precise_description": "An array of observed portfolio (fund) returns per period, expressed as decimals. These form the dependent variable after subtracting the risk-free rate. The Treynor-Mazuy model tests whether the portfolio manager exhibited convex payoff patterns relative to the market, indicative of market timing skill.",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "R_p",
+          "manager returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not excess portfolio returns (risk-free rate subtracted inside the function)",
+          "not the benchmark returns",
+          "not alpha or gamma from the regression output",
+          "not risk-adjusted returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Typical monthly portfolio returns"
+        },
+        "edge_range": {
+          "min": -0.8,
+          "max": 1,
+          "note": "Leveraged or concentrated portfolios"
+        },
+        "invalid_conditions": [
+          "Length differs from benchmark_returns",
+          "Fewer than 4 observations",
+          "Non-numeric values"
+        ]
+      },
+      "risk_free_rate": {
+        "precise_description": "The risk-free rate per period, expressed as a decimal, subtracted from both portfolio and benchmark returns to form excess returns for the Treynor-Mazuy regression. This is a scalar constant applied uniformly across all periods. Must match the periodicity of the return series (e.g., monthly rate for monthly returns). Default is 0.0.",
+        "canonical_names": [
+          "risk-free rate",
+          "r_f",
+          "R_f",
+          "Treasury bill rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not an annualized risk-free rate",
+          "not a time-varying series of risk-free rates",
+          "not the market risk premium",
+          "not the portfolio's hurdle rate"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.02,
+          "note": "Typical monthly risk-free rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.05,
+          "note": "Negative rates or high-rate environments"
+        },
+        "invalid_conditions": [
+          "Non-numeric value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The model includes both linear and quadratic terms of excess benchmark returns. The squared term (R_m - R_f)^2 is always non-negative, so gamma captures asymmetric sensitivity: a positive gamma means the portfolio's beta effectively increases when the market rises and decreases when it falls.",
+        "binding": "hard",
+        "variables_bound": [
+          "benchmark_returns",
+          "risk_free_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The Treynor-Mazuy model assumes that market timing manifests as a quadratic (convex) relationship between portfolio excess returns and market excess returns. It does not capture timing that operates through other mechanisms (e.g., sector rotation, volatility timing).",
+        "binding": "soft",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "portfolio_returns and benchmark_returns must be of equal length and temporally aligned. Misalignment invalidates the regression.",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Multicollinearity between the linear and squared excess return terms can inflate standard errors of beta and gamma estimates, though OLS point estimates remain unbiased.",
+        "binding": "soft",
+        "variables_bound": [
+          "benchmark_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If risk_free_rate is 0.0, the regression uses raw returns directly as excess returns.",
+      "If benchmark excess returns are all positive or all negative, the squared term provides limited additional information beyond the linear term, and gamma may be poorly identified.",
+      "If benchmark excess returns have zero variance, the regression fails with a singular matrix.",
+      "With very few observations (e.g., 4), the model has 3 parameters and essentially zero residual degrees of freedom, making inference meaningless.",
+      "A gamma of exactly 0 indicates no market timing ability, reducing the model to the standard CAPM characteristic line."
+    ]
+  },
+  {
+    "function_name": "money_weighted_return_mwrr",
+    "function_context": "Computes the money-weighted rate of return (MWRR), which is the internal rate of return (IRR) that sets the net present value of all investor cash flows to zero, as defined in the CFA curriculum Equation 5: Σ CF_t / (1+IRR)^t = 0, giving greater weight to periods when more capital is invested.",
+    "params": {
+      "cashflows": {
+        "precise_description": "An array of net cash flows ordered chronologically at equally spaced intervals, where negative values represent cash outflows from the investor's perspective (contributions, purchases) and positive values represent cash inflows (distributions, withdrawals, ending portfolio value). The first element (CF_0) is typically the initial investment (negative), and the last element typically includes the terminal portfolio value (positive). This follows the CFA curriculum convention where 'the initial market value of the fund and all additions to it are treated as cash outflows' and 'withdrawals, receipts, and the ending market value of the fund are counted as inflows.'",
+        "canonical_names": [
+          "cash flows",
+          "net cash flows",
+          "CF_t",
+          "investor cash flows"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not periodic returns (these are dollar-denominated cash flows, not percentage returns)",
+          "not sub-period holding period returns used in time-weighted return calculations",
+          "not present values of cash flows (these are undiscounted nominal amounts)",
+          "not cumulative cash flows"
+        ],
+        "valid_range": {
+          "note": "Cash flows can be any real number; sign convention: negative = outflow, positive = inflow"
+        },
+        "edge_range": {
+          "note": "Very large or very small cash flows are valid; the IRR solution depends on the pattern of sign changes"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "All cash flows of the same sign (no IRR solution exists)",
+          "Cash flow pattern with multiple sign changes may yield multiple IRR solutions",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The IRR is the rate r that satisfies Σ CF_t / (1+r)^t = 0. This assumes equally spaced cash flow periods. The numpy_financial.irr function uses an iterative numerical solver and may return NaN if no real solution exists or if convergence fails.",
+        "binding": "hard",
+        "variables_bound": [
+          "cashflows"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The sign convention follows the investor's perspective: initial investments are negative (money flowing out from investor), terminal values and distributions are positive (money flowing in to investor). This is consistent with the CFA curriculum's treatment.",
+        "binding": "hard",
+        "variables_bound": [
+          "cashflows"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "By Descartes' rule of signs, the number of positive real IRR solutions is at most equal to the number of sign changes in the cash flow sequence. A conventional investment pattern (one sign change) guarantees a unique IRR.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "cashflows"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The MWRR reflects the actual investor experience including timing and sizing of cash flows, unlike the time-weighted return which neutralizes cash flow effects. As the CFA curriculum notes, 'two investors in the same mutual fund may have different money-weighted returns because they invested different amounts in different years.'",
+        "binding": "soft",
+        "variables_bound": [
+          "cashflows"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all cash flows are zero, the IRR is undefined and numpy_financial.irr returns NaN.",
+      "If there is only one sign change in the cash flow sequence, a unique real IRR exists.",
+      "If there are multiple sign changes, multiple real IRR solutions may exist; numpy_financial.irr returns one of them.",
+      "If the cash flows do not have at least one positive and one negative value, no IRR exists and NaN is returned.",
+      "Very large cash flows relative to others may cause numerical convergence issues."
+    ]
+  },
+  {
+    "function_name": "upside_capture",
+    "function_context": "Computes the upside capture ratio, which measures the ratio of the portfolio's average return during periods when the benchmark return is positive to the benchmark's average return during those same positive periods, indicating how well the portfolio participates in rising markets.",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "An array of benchmark returns per period, expressed as decimals, used to identify 'up-market' periods (where benchmark return \u003e 0) and to compute the benchmark's average return during those periods. The benchmark is typically a broad market index appropriate for the portfolio's investment mandate.",
+        "canonical_names": [
+          "benchmark returns",
+          "market returns",
+          "index returns",
+          "R_b"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the portfolio returns being evaluated",
+          "not excess benchmark returns (no risk-free rate subtraction)",
+          "not a single benchmark return — this is a time series",
+          "not the benchmark's annualized return"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Typical periodic returns for a market index"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme market periods"
+        },
+        "invalid_conditions": [
+          "Length differs from returns",
+          "Non-numeric values",
+          "All benchmark returns ≤ 0 (no up-market periods, returns NaN)"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array of portfolio returns per period, expressed as decimals, from which the average return during up-market periods (benchmark \u003e 0) is computed. This is the portfolio or fund whose upside participation is being measured relative to the benchmark.",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "R_p",
+          "manager returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the benchmark returns used to define up-market periods",
+          "not excess returns over the risk-free rate",
+          "not the upside capture ratio itself (which is the output)",
+          "not annualized returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Portfolio returns during up-market periods can still be negative"
+        },
+        "edge_range": {
+          "min": -0.8,
+          "max": 1,
+          "note": "Leveraged or concentrated portfolios"
+        },
+        "invalid_conditions": [
+          "Length differs from benchmark_returns",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The upside capture ratio is computed as mean(R_p | R_b \u003e 0) / mean(R_b | R_b \u003e 0). A ratio \u003e 1.0 means the portfolio captures more than 100% of the benchmark's upside; \u003c 1.0 means it captures less. The ratio can be negative if the portfolio has negative average returns during up markets.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The threshold for 'up-market' is strictly positive benchmark return (\u003e 0), not ≥ 0. Periods with exactly zero benchmark return are excluded from the up-market calculation.",
+        "binding": "hard",
+        "variables_bound": [
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "returns and benchmark_returns must be of equal length and temporally aligned so that the same periods are compared.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If no benchmark returns are positive (all ≤ 0), the function returns NaN because there are no up-market periods.",
+      "If the portfolio has zero average return during up-market periods, the ratio is 0.0.",
+      "If the benchmark has very small positive returns, the denominator is near zero, potentially producing very large ratio values.",
+      "A negative upside capture ratio indicates the portfolio lost money on average when the benchmark was positive — a sign of inverse exposure or poor performance."
+    ]
+  },
+  {
+    "function_name": "simple_return",
+    "function_context": "Computes the simple (arithmetic) one-period holding period return as the percentage change in price from the previous period to the current period: R_t = P_t / P_{t-1} - 1, which is the most basic return measure in the CFA curriculum and is additive across portfolio assets but not across time.",
+    "params": {
+      "price_current": {
+        "precise_description": "The price (or value) of the asset at the end of the current period (P_t). This should be the total value including any reinvested income if computing a total return, or the clean price if computing a price return only. Must be in the same currency and units as price_previous.",
+        "canonical_names": [
+          "ending price",
+          "P_t",
+          "current price",
+          "closing price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the return itself (which is the output of this function)",
+          "not the beginning-of-period price (that is price_previous)",
+          "not a price change or dollar gain (P_t - P_{t-1})",
+          "not a price adjusted for dividends unless explicitly constructed as such"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Prices are non-negative for standard assets; zero implies total loss or delisting"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced shares"
+        },
+        "invalid_conditions": [
+          "Negative price for standard assets",
+          "Non-numeric value"
+        ]
+      },
+      "price_previous": {
+        "precise_description": "The price (or value) of the asset at the end of the previous period (P_{t-1}), which serves as the base for computing the percentage return. This is the denominator in the return calculation and must be strictly positive to avoid division by zero. Must be in the same currency and units as price_current.",
+        "canonical_names": [
+          "beginning price",
+          "P_{t-1}",
+          "previous price",
+          "prior closing price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the current period price (that is price_current)",
+          "not the purchase price or cost basis (unless the period starts at acquisition)",
+          "not the average price over the period",
+          "not a par value or face value"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "note": "Must be strictly positive to serve as denominator"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Very low prices possible for penny stocks"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative value for standard assets",
+          "Non-numeric value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The simple return R = P_t/P_{t-1} - 1 is bounded below by -1.0 (total loss when P_t = 0) for long-only positions with non-negative prices. Returns below -1.0 are only possible with leverage or short positions.",
+        "binding": "hard",
+        "variables_bound": [
+          "price_current",
+          "price_previous"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This formula computes a price return only. To compute a total return including dividends or other income, price_current should be adjusted to include income received during the period, or income should be added to the numerator separately.",
+        "binding": "soft",
+        "variables_bound": [
+          "price_current",
+          "price_previous"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Simple returns are additive across portfolio assets (portfolio return = Σ w_i * R_i) but are NOT additive across time. Multi-period returns require geometric linking: (1+R_1)*(1+R_2)*...*(1+R_n) - 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "price_current",
+          "price_previous"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If price_current equals price_previous, the return is exactly 0.0.",
+      "If price_current is 0.0, the return is -1.0 (total loss).",
+      "If price_previous is very close to 0.0, the return can be extremely large, approaching infinity.",
+      "If price_previous is exactly 0.0, division by zero occurs producing inf or error.",
+      "If price_current \u003e price_previous, return is positive; if price_current \u003c price_previous, return is negative."
+    ]
+  },
+  {
+    "function_name": "time_weighted_return_twrr",
+    "function_context": "Computes the time-weighted rate of return (TWRR) by geometrically linking sub-period holding period returns: TWRR = Π(1 + r_i) - 1, which measures the compound growth rate of $1 invested and is the preferred performance measure for evaluating portfolio managers as it eliminates the impact of external cash flows, per the CFA curriculum.",
+    "params": {
+      "sub_period_returns": {
+        "precise_description": "An array of holding period returns for each sub-period, expressed as decimals (e.g., 0.05 for 5%), where sub-periods are defined by the dates of significant cash inflows and outflows. Each sub-period return r_i is calculated as (Ending Value - Beginning Value) / Beginning Value, where Beginning Value includes any cash flow at the start of the sub-period. These are the returns that are geometrically linked per the CFA curriculum's three-step TWRR procedure. The sub-periods need not be of equal length.",
+        "canonical_names": [
+          "sub-period returns",
+          "holding period returns",
+          "r_i",
+          "HPR"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not cash flows (dollar amounts) — these are percentage returns per sub-period",
+          "not annualized returns — these are raw sub-period returns to be linked",
+          "not log returns (the function uses (1+r) multiplicative linking)",
+          "not the money-weighted return or IRR",
+          "not excess returns over a benchmark"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "A return of -1.0 means total loss in that sub-period; no theoretical upper bound"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme sub-period returns possible in volatile or leveraged portfolios"
+        },
+        "invalid_conditions": [
+          "Empty array (np.prod of empty array returns 1.0, giving TWRR of 0.0 which may be misleading)",
+          "Any return \u003c -1.0 for long-only portfolios",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The TWRR formula Π(1 + r_i) - 1 produces the total cumulative return over all sub-periods. This is NOT annualized — to annualize, one must take the geometric mean as R_TW = [Π(1 + r_i)]^(1/N) - 1 where N is the number of years, per CFA curriculum Equation 6.",
+        "binding": "hard",
+        "variables_bound": [
+          "sub_period_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Per the CFA curriculum, the portfolio must be valued immediately prior to any significant addition or withdrawal of funds to compute exact TWRR. Each sub-period return should reflect performance between consecutive cash flow dates. Daily valuation provides a reasonable approximation.",
+        "binding": "soft",
+        "variables_bound": [
+          "sub_period_returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "If any sub-period return equals -1.0 (total loss), the cumulative product becomes zero and the TWRR is -1.0 regardless of all other sub-period returns, reflecting that the portfolio was completely wiped out.",
+        "binding": "hard",
+        "variables_bound": [
+          "sub_period_returns"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "TWRR is the preferred measure for evaluating portfolio manager performance because it neutralizes the effect of external cash flows (which are generally outside the manager's control), unlike the money-weighted return which is sensitive to the timing and size of cash flows.",
+        "binding": "soft",
+        "variables_bound": [
+          "sub_period_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If sub_period_returns is empty, np.prod returns 1.0 and the function returns 0.0 (no return).",
+      "If all sub-period returns are 0.0, the TWRR is 0.0.",
+      "If any sub-period return is -1.0, the TWRR is -1.0 (total loss).",
+      "If sub-period returns are all positive, the TWRR exceeds the arithmetic sum of returns due to compounding.",
+      "A single sub-period return of r produces TWRR = r (no compounding effect with one period).",
+      "Sub-periods of unequal length are treated equally in the product — no time-weighting adjustment is applied within this function."
+    ]
+  }
+]

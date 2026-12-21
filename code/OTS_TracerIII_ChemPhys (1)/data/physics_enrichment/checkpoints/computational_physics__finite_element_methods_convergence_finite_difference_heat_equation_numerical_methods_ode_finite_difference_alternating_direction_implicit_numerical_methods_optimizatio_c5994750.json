@@ -1,0 +1,953 @@
+[
+  {
+    "function_name": "mesh_convergence_error_h_refinement",
+    "function_context": "Predicts the a priori FEM L2-norm discretization error on a refined mesh by scaling the coarse-mesh error down by the mesh-refinement factor raised to the convergence order p+1.",
+    "params": {
+      "e_h": {
+        "precise_description": "Baseline discretization-error magnitude measured on the coarse mesh of characteristic element size h, in whatever norm is chosen (L2-norm, energy/H1-seminorm, or pointwise quantity-of-interest error). This is the reference error value that refinement is predicted to scale down; it carries the units of the chosen error measure.",
+        "canonical_names": [
+          "coarse-mesh error e_h",
+          "discretization error"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the refined-mesh error e_new (this is the input baseline)",
+          "not the exact solution norm (this is the error magnitude)",
+          "not the convergence rate alpha (this is an error level)",
+          "not a relative error percentage unless e_h was defined that way"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "non-negative error magnitude in the chosen norm"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e-15,
+          "note": "near-machine-precision error where round-off dominates and asymptotic scaling fails"
+        },
+        "invalid_conditions": [
+          "negative error magnitude"
+        ]
+      },
+      "h_ratio": {
+        "precise_description": "Mesh-refinement factor h_ratio = h_coarse / h_fine, the dimensionless number of times smaller the new element size is than the old one. It must exceed 1 for actual refinement (canonically 2 for uniform halving) and appears raised to the power p+1 because each factor reduction in h reduces the L2 error by that factor to the (p+1) power.",
+        "canonical_names": [
+          "mesh-refinement ratio h_old/h_new"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an absolute element size h (this is a ratio of two sizes)",
+          "not the convergence order p+1 (this is the geometric mesh factor)",
+          "not h_fine/h_coarse (it is the inverse, coarse over fine, \u003e1 for refinement)",
+          "not the error reduction factor itself (that is h_ratio^(p+1))"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100,
+          "note": "\u003e 1 for refinement; 2 is the canonical halving"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1,
+          "note": "h_ratio = 1 means no refinement, error unchanged"
+        },
+        "invalid_conditions": [
+          "h_ratio \u003c= 0",
+          "h_ratio \u003c 1 would predict error growth (coarsening), outside intended use"
+        ]
+      },
+      "p_order": {
+        "precise_description": "Polynomial (Lagrange basis) degree p of the finite elements: 1 for linear, 2 for quadratic, 3 for cubic, etc. The L2-norm convergence order is p+1, so this integer sets how steeply the error falls under refinement, assuming the solution is smooth enough (in H^(p+1)) to realize the optimal rate.",
+        "canonical_names": [
+          "polynomial degree p",
+          "element order"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the convergence order alpha = p+1 (this is the basis degree p itself)",
+          "not the spatial dimension of the problem",
+          "not the number of nodes per element",
+          "not the H1-seminorm rate p (this enters as p+1 for L2)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10,
+          "note": "positive integer polynomial degree; 1-4 typical"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 20,
+          "note": "p=0 (piecewise constant, order 1) or very high-order spectral elements"
+        },
+        "invalid_conditions": [
+          "negative degree",
+          "non-integer degree for Lagrange elements"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Solution lies in Sobolev space H^(p+1) with no singularities; estimate holds only in the asymptotic regime where the leading interpolation-error term dominates.",
+        "binding": "soft",
+        "variables_bound": [
+          "e_h",
+          "p_order",
+          "h_ratio"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the smooth-solution asymptotic regime (no singularities, solution in H^(p+1)) so that the optimal O(h^(p+1)) rate applies? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mesh is shape-regular with non-degenerate elements and quadrature is exact.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_ratio"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume shape-regular elements and exact quadrature so that the theoretical convergence order is realized? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "h_ratio must exceed 1 for the formula to represent refinement (error reduction).",
+        "binding": "hard",
+        "variables_bound": [
+          "h_ratio"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h_ratio \u003e 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "h_ratio = 1 returns e_h unchanged (no refinement)",
+      "h_ratio -\u003e infinity drives predicted error to zero",
+      "e_h = 0 returns 0 regardless of refinement",
+      "p_order large makes error reduction extremely steep (e.g. p=2, halving gives factor 8)",
+      "h_ratio between 0 and 1 (coarsening) would predict error growth, outside intended asymptotic regime"
+    ]
+  },
+  {
+    "function_name": "ftcs_scheme",
+    "function_context": "Computes one explicit Forward-Time Centred-Space update of a single interior node of the 1D heat/diffusion equation using the three-point central-difference Laplacian stencil scaled by the diffusion number r.",
+    "params": {
+      "r": {
+        "precise_description": "Dimensionless diffusion number (mesh Fourier number) r = alpha*dt/dx^2, where alpha is the diffusivity, dt the timestep, and dx the uniform grid spacing. It sets how strongly neighbours are mixed per step; stability requires 0 \u003c= r \u003c= 1/2, with r = 1/2 giving pure neighbour averaging and r \u003e 1/2 making the explicit scheme unstable.",
+        "canonical_names": [
+          "mesh Fourier number r",
+          "diffusion number",
+          "parabolic CFL number"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the advective Courant number (this is the diffusive Fourier number)",
+          "not the diffusivity alpha (this is alpha*dt/dx^2)",
+          "not the timestep dt (this is the dimensionless combination)",
+          "not the grid spacing dx"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "stable explicit FTCS range; 0.5 is the marginal stability limit"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 1,
+          "note": "r \u003e 0.5 is unstable; short-wavelength modes grow and blow up"
+        },
+        "invalid_conditions": [
+          "negative r (negative diffusivity or timestep)"
+        ]
+      },
+      "u_i": {
+        "precise_description": "Current field value at interior node i at time level n, u_i^n, in the field's physical units (temperature K, concentration, voltage, etc.). It is the value being updated and appears with weight (1 - 2r) in the FTCS stencil.",
+        "canonical_names": [
+          "central node value u_i^n"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the updated value u_i^{n+1} (this is the old central value)",
+          "not a neighbour value (this is the center)",
+          "not a spatial derivative (this is the field value itself)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value in chosen units"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "field values near absolute zero or extreme concentrations"
+        },
+        "invalid_conditions": [
+          "value outside the physical domain of the field, e.g. negative absolute temperature if u is Kelvin"
+        ]
+      },
+      "u_im": {
+        "precise_description": "Current field value at the left neighbour node i-1 at time level n, u_{i-1}^n, in the same field units as u_i. It enters the central second difference with weight +r supplying left-side diffusive coupling.",
+        "canonical_names": [
+          "left neighbour value u_{i-1}^n"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the right neighbour u_{i+1} (this is the left, i-1)",
+          "not the central node (this is i-1)",
+          "not the updated value"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value in chosen units"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme field values"
+        },
+        "invalid_conditions": [
+          "value outside the field's physical domain"
+        ]
+      },
+      "u_ip": {
+        "precise_description": "Current field value at the right neighbour node i+1 at time level n, u_{i+1}^n, in the same field units as u_i. It enters the central second difference with weight +r supplying right-side diffusive coupling.",
+        "canonical_names": [
+          "right neighbour value u_{i+1}^n"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the left neighbour u_{i-1} (this is the right, i+1)",
+          "not the central node (this is i+1)",
+          "not the updated value"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value in chosen units"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme field values"
+        },
+        "invalid_conditions": [
+          "value outside the field's physical domain"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Von Neumann stability requires the diffusion number r \u003c= 1/2 for the explicit FTCS update to remain bounded.",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c= r \u003c= 0.5"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All three node values are sampled at the same time level n on a uniform grid with constant spacing dx.",
+        "binding": "hard",
+        "variables_bound": [
+          "u_i",
+          "u_im",
+          "u_ip"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the three node values are at the same time level n on a uniform grid? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Scheme is first-order accurate in time and second-order in space, valid for the linear parabolic diffusion equation.",
+        "binding": "soft",
+        "variables_bound": [
+          "r",
+          "u_i",
+          "u_im",
+          "u_ip"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as solving the linear diffusion equation du/dt = alpha d2u/dx2 with constant diffusivity? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r = 0 returns u_i unchanged (no diffusion)",
+      "r = 0.5 gives pure neighbour averaging u_new = (u_im + u_ip)/2",
+      "r \u003e 0.5 makes scheme unstable, oscillations grow unboundedly over many steps",
+      "flat field (u_im = u_i = u_ip) gives zero net change",
+      "uniform-gradient field gives zero second difference, no update"
+    ]
+  },
+  {
+    "function_name": "predictor_corrector_fn",
+    "function_context": "Advances an initial-value ODE one step using Heun's method (explicit trapezoidal RK2): a forward-Euler predictor followed by trapezoidal averaging of left and right slopes.",
+    "params": {
+      "dt": {
+        "precise_description": "Time step size for advancing the ODE from t to t+dt, in seconds. It scales both the Euler predictor and the trapezoidal corrector, controls the O(dt^2) global accuracy, and must lie within the explicit RK2 stability region; normally positive for forward integration but may be negative for backward integration.",
+        "canonical_names": [
+          "time step dt",
+          "step size h"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the current time t (this is the increment)",
+          "not the total integration interval (this is one step)",
+          "not a frequency (this is a time step)",
+          "not the local truncation error"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive time step within stability region; magnitude problem-dependent"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "negative for backward integration; very large dt risks instability"
+        },
+        "invalid_conditions": [
+          "dt = 0 makes no progress",
+          "dt too large violates |1+z+z^2/2|\u003c=1 stability"
+        ]
+      },
+      "f": {
+        "precise_description": "Right-hand-side slope function f(t, y) of the ODE dy/dt = f(t, y), returning the instantaneous time-derivative of the state. It is evaluated twice per step (at (t,y) for the predictor and at (t+dt, y_pred) for the corrector), carries units of state per unit time, and for vector systems returns an array matching y.",
+        "canonical_names": [
+          "RHS function f(t,y)",
+          "slope function",
+          "vector field"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the state y (this is its time derivative)",
+          "not the integrated solution (this is the integrand/slope)",
+          "not a constant (this is a callable function)"
+        ],
+        "valid_range": {
+          "note": "a callable returning slope; range depends on the dynamical system"
+        },
+        "edge_range": {
+          "note": "stiff systems with large negative Jacobian eigenvalues stress the explicit stability bound"
+        },
+        "invalid_conditions": [
+          "non-callable",
+          "returns shape inconsistent with y",
+          "non-finite slope values"
+        ]
+      },
+      "t": {
+        "precise_description": "Current time at the start of the step, the independent variable in seconds. Used to evaluate the left-endpoint slope f(t, y) and, offset by dt, the right-endpoint slope f(t+dt, y_pred), so explicit time dependence of f is handled correctly.",
+        "canonical_names": [
+          "current time t",
+          "independent variable"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the time step dt (this is the absolute time)",
+          "not the final time (this is the step start)",
+          "not a period"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any time value consistent with the problem"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "very large t for long integrations"
+        },
+        "invalid_conditions": [
+          "non-finite time"
+        ]
+      },
+      "y": {
+        "precise_description": "Current state value y(t) at the start of the step, scalar or vector, serving as the initial condition for this step. It sets the units and dimensionality of the result and is the y_n that the method advances to y_{n+1}.",
+        "canonical_names": [
+          "state y_n",
+          "dependent variable"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the slope f (this is the state)",
+          "not the predicted value y_pred (this is the current state)",
+          "not the time t"
+        ],
+        "valid_range": {
+          "note": "any state value/array in the system's units"
+        },
+        "edge_range": {
+          "note": "states near singularities or constraint boundaries of the ODE"
+        },
+        "invalid_conditions": [
+          "shape mismatch with f output",
+          "non-finite state"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Explicit RK2 is conditionally stable; for eigenvalues z = dt*lambda the step must satisfy |1 + z + z^2/2| \u003c= 1, so the method is unsuitable for stiff systems.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "f"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a non-stiff system with dt inside the explicit RK2 stability region? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The product dt*f must carry the same units as y so the update is dimensionally consistent.",
+        "binding": "hard",
+        "variables_bound": [
+          "dt",
+          "f",
+          "y"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are units of dt*f(t,y) equal to units of y? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "f must be at least twice continuously differentiable to realize the O(dt^2) global accuracy.",
+        "binding": "soft",
+        "variables_bound": [
+          "f"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume sufficient smoothness of f for second-order accuracy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dt = 0 returns y unchanged",
+      "dt -\u003e very large causes overshoot and instability for stiff systems",
+      "linear constant f reduces to exact trapezoidal step",
+      "negative dt integrates backward in time",
+      "f returning NaN/Inf propagates non-finite state"
+    ]
+  },
+  {
+    "function_name": "adi_method",
+    "function_context": "Computes the explicit half-step (dt/2) right-hand-side update of a single interior node for the 2D ADI diffusion scheme using the five-point central-difference Laplacian scaled by 0.5*r.",
+    "params": {
+      "r": {
+        "precise_description": "Dimensionless diffusion (mesh Fourier) number r = alpha*dt/h^2, where alpha is the diffusivity, dt the full time step, and h the uniform square-grid spacing. It scales the update magnitude with the built-in 0.5 factor encoding the ADI dt/2 half-step, controlling how strongly the node relaxes toward its neighbour average.",
+        "canonical_names": [
+          "mesh Fourier number r",
+          "diffusion number"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the 1D FTCS r without the half-step factor (here multiplied by 0.5)",
+          "not the diffusivity alpha (this is alpha*dt/h^2)",
+          "not the advective Courant number",
+          "not the grid spacing h"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "ADI is unconditionally stable so r need not be bounded by 1/2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "large r is stable in full ADI but the explicit half-step alone is only a fragment of the scheme"
+        },
+        "invalid_conditions": [
+          "negative r (negative diffusivity or timestep)"
+        ]
+      },
+      "u": {
+        "precise_description": "Old field value at the central interior node u[i,j] at the current time level, in arbitrary field units (temperature, concentration, vorticity). It is the quantity being updated and the center of the five-point Laplacian stencil, appearing with weight (1 - 2r) after the half-step.",
+        "canonical_names": [
+          "central node value u[i,j]"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the updated value (this is the old central value)",
+          "not a neighbour value",
+          "not a 1D node (this is the 2D center)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme field values"
+        },
+        "invalid_conditions": [
+          "value outside the field's physical domain"
+        ]
+      },
+      "u_xm": {
+        "precise_description": "Old neighbour value u[i-1,j] one grid cell in the minus-x direction, in the same field units. It contributes to the x-direction second difference u_xm + u_xp - 2u.",
+        "canonical_names": [
+          "minus-x neighbour u[i-1,j]"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the plus-x neighbour u[i+1,j]",
+          "not a y-direction neighbour",
+          "not the central node"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme field values"
+        },
+        "invalid_conditions": [
+          "value outside the field's physical domain"
+        ]
+      },
+      "u_xp": {
+        "precise_description": "Old neighbour value u[i+1,j] one grid cell in the plus-x direction, in the same field units. Together with u_xm it forms the x-direction discrete second derivative u_xm + u_xp - 2u.",
+        "canonical_names": [
+          "plus-x neighbour u[i+1,j]"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the minus-x neighbour u[i-1,j]",
+          "not a y-direction neighbour",
+          "not the central node"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme field values"
+        },
+        "invalid_conditions": [
+          "value outside the field's physical domain"
+        ]
+      },
+      "u_ym": {
+        "precise_description": "Old neighbour value u[i,j-1] one grid cell in the minus-y direction, in the same field units. It contributes to the y-direction second difference u_ym + u_yp - 2u.",
+        "canonical_names": [
+          "minus-y neighbour u[i,j-1]"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the plus-y neighbour u[i,j+1]",
+          "not an x-direction neighbour",
+          "not the central node"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme field values"
+        },
+        "invalid_conditions": [
+          "value outside the field's physical domain"
+        ]
+      },
+      "u_yp": {
+        "precise_description": "Old neighbour value u[i,j+1] one grid cell in the plus-y direction, in the same field units. Together with u_ym it forms the y-direction discrete second derivative u_ym + u_yp - 2u.",
+        "canonical_names": [
+          "plus-y neighbour u[i,j+1]"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the minus-y neighbour u[i,j-1]",
+          "not an x-direction neighbour",
+          "not the central node"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any physical field value"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme field values"
+        },
+        "invalid_conditions": [
+          "value outside the field's physical domain"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "All five node values are sampled at the same time level on a uniform square grid with equal spacing h in x and y.",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "u_xm",
+          "u_xp",
+          "u_ym",
+          "u_yp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a uniform square grid (dx = dy = h) and all five values at the same time level? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "This is only the explicit operator half-step of the full Peaceman-Rachford ADI; unconditional stability is a property of the complete two-half-step scheme, not this fragment alone.",
+        "binding": "soft",
+        "variables_bound": [
+          "r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize this is the explicit RHS half-step of ADI rather than a standalone stable update? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "The five-point Laplacian stencil is heat/mass conserving on the interior, smoothing gradients without creating sources.",
+        "binding": "soft",
+        "variables_bound": [
+          "u",
+          "u_xm",
+          "u_xp",
+          "u_ym",
+          "u_yp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the update as a conservative discrete diffusion of the field? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r = 0 returns u unchanged",
+      "flat field (all neighbours equal u) gives zero Laplacian and no update",
+      "uniform-gradient field gives zero second difference, no net change",
+      "large r within full ADI is stable, but the isolated explicit fragment can overshoot",
+      "curved field relaxes toward the neighbour average"
+    ]
+  },
+  {
+    "function_name": "gradient_descent_fn",
+    "function_context": "Performs one steepest-descent update step, moving the iterate against the gradient by a distance set by the learning rate: x_new = x - lr*grad.",
+    "params": {
+      "grad": {
+        "precise_description": "Gradient of the scalar objective evaluated at x, grad f(x), pointing in the direction of locally steepest increase of f, with the same shape as x. Its negative is the descent direction; units are (units of f) per (units of x), supplied analytically, by autodiff, by the adjoint method, or by finite differences.",
+        "canonical_names": [
+          "gradient grad f(x)",
+          "objective gradient"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the objective value f(x) (this is its gradient)",
+          "not the iterate x (this is the slope at x)",
+          "not the Hessian (this is the first derivative)",
+          "not the descent direction itself (that is -grad)"
+        ],
+        "valid_range": {
+          "note": "any real-valued vector/scalar; magnitude is the local slope"
+        },
+        "edge_range": {
+          "note": "near a minimum grad -\u003e 0; ill-conditioned problems give very large components"
+        },
+        "invalid_conditions": [
+          "non-finite gradient values",
+          "shape mismatch with x"
+        ]
+      },
+      "lr": {
+        "precise_description": "Learning rate / step size eta, a positive scalar setting how far to move along the negative gradient per iteration, physically the discrete time increment dt of the gradient-flow ODE dx/dt = -grad f. It must make lr*grad share the units of x; too large risks overshoot/divergence (stability bound lr \u003c 2/L for local curvature L), too small yields slow convergence.",
+        "canonical_names": [
+          "learning rate eta",
+          "step size alpha"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the gradient magnitude (this is the multiplicative step factor)",
+          "not the iterate x",
+          "not a momentum coefficient (this is the plain step size)",
+          "not the curvature L"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 10,
+          "note": "positive; typically below 2/L for the local curvature L"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "very large lr causes oscillation or divergence; lr=0 freezes the iterate"
+        },
+        "invalid_conditions": [
+          "negative learning rate (ascent)",
+          "lr = 0 makes no progress"
+        ]
+      },
+      "x": {
+        "precise_description": "Current iterate / position in parameter space being optimized (model weights, atomic coordinates, a field configuration, an inversion model), scalar or array. It carries whatever units the optimization variable has and is the state x_n that becomes x_{n+1} after the step.",
+        "canonical_names": [
+          "iterate x_n",
+          "parameter vector"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the gradient grad (this is the position)",
+          "not the updated x_new (this is the current iterate)",
+          "not the objective value f"
+        ],
+        "valid_range": {
+          "note": "any point in parameter space in the variable's units"
+        },
+        "edge_range": {
+          "note": "points far from a minimum or near constraint boundaries"
+        },
+        "invalid_conditions": [
+          "non-finite values",
+          "shape mismatch with grad"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Monotone convergence of the descent step requires the learning rate to satisfy lr \u003c 2/L where L is the largest local Hessian eigenvalue (Lipschitz gradient constant).",
+        "binding": "soft",
+        "variables_bound": [
+          "lr",
+          "grad"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the learning rate is small enough (lr \u003c 2/L for local curvature L) for stable descent? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The product lr*grad must carry the same units as x for a dimensionally consistent update.",
+        "binding": "hard",
+        "variables_bound": [
+          "lr",
+          "grad",
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the units of lr*grad equal to the units of x? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "grad and x must have matching shapes so the elementwise update is well-defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "grad",
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do grad and x have the same shape? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "grad = 0 returns x unchanged (stationary point reached)",
+      "lr = 0 freezes the iterate",
+      "lr too large causes overshoot, oscillation, or divergence",
+      "negative lr performs ascent instead of descent",
+      "non-finite grad propagates NaN/Inf into x_new"
+    ]
+  },
+  {
+    "function_name": "hellmann_feynman_stress",
+    "function_context": "Computes one ab-initio stress component as the volume-normalized numerical strain derivative of the total DFT energy, sigma = (1/V) dE/d_epsilon, using adaptive central differencing.",
+    "params": {
+      "E_func": {
+        "precise_description": "Callable E(epsilon) returning the total ground-state energy in joules (electronic plus ion-ion) of the strained cell as a function of the dimensionless strain component. It encapsulates the full DFT energy surface so the strain channel and reference geometry are defined entirely by how this function deforms the lattice; must be smooth and self-consistently converged for the central-difference derivative to be meaningful.",
+        "canonical_names": [
+          "total energy function E(epsilon)",
+          "DFT energy surface"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the stress itself (this is the energy whose strain derivative gives stress)",
+          "not the force (force is -dE/dR for nuclear coordinates, this is strain)",
+          "not the energy density (this returns total energy in J)",
+          "not the pressure"
+        ],
+        "valid_range": {
+          "note": "a callable returning energy in J; range depends on the material"
+        },
+        "edge_range": {
+          "note": "energy surfaces near level crossings or structural transitions break smoothness"
+        },
+        "invalid_conditions": [
+          "non-callable",
+          "non-self-consistent or noisy E that defeats the finite difference",
+          "discontinuous E at a phase transition"
+        ]
+      },
+      "V_cell": {
+        "precise_description": "Unit-cell (or supercell) volume V in cubic metres used to convert the energy-strain derivative into an intensive stress, appearing as the 1/V prefactor in sigma = (1/V) dE/d_epsilon. It must be the volume of the SAME cell whose energy E(epsilon) is reported, and sets the absolute pascal scale.",
+        "canonical_names": [
+          "unit-cell volume V",
+          "supercell volume"
+        ],
+        "source_type": "measured",
+        "economic_type": "volume",
+        "is_not": [
+          "not the atomic volume per atom (this is the full cell volume)",
+          "not a length or area (this is a 3D volume in m^3)",
+          "not the strained volume at finite epsilon (use the reference cell volume)"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e-24,
+          "note": "typical crystallographic cell volumes in m^3 (a few to thousands of cubic angstrom)"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1e-18,
+          "note": "very large supercells"
+        },
+        "invalid_conditions": [
+          "non-positive volume",
+          "zero volume causing division by zero"
+        ]
+      },
+      "epsilon": {
+        "precise_description": "Dimensionless strain value at which the stress is evaluated; for a homogeneous one-component strain the lattice scales as a -\u003e (1+epsilon)a, with epsilon = 0 the unstrained reference cell. The sign convention follows E_func: positive epsilon typically denotes tensile/expansive deformation and a positive returned sigma then indicates tensile stress.",
+        "canonical_names": [
+          "strain epsilon",
+          "deformation parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the stress sigma (this is the strain at which stress is sampled)",
+          "not the strain rate (this is a static strain)",
+          "not a nuclear displacement coordinate",
+          "not the full strain tensor (this is one component)"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "small linear-regime strains where dE/d_epsilon is well-defined"
+        },
+        "edge_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "large strains approaching structural instability or level crossings"
+        },
+        "invalid_conditions": [
+          "strain large enough to cross a structural phase transition where E is non-smooth",
+          "epsilon \u003c= -1 (collapses the lattice)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial central-difference step in dimensionless strain handed to the adaptive scipy.differentiate.derivative routine (default 1e-6). It seeds the error-controlled stencil rather than fixing it, and should be small enough to stay in the linear/quadratic regime of E(epsilon) yet large enough that SCF/basis noise does not dominate the finite difference.",
+        "canonical_names": [
+          "initial finite-difference step h",
+          "strain perturbation step"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the grid spacing of a PDE (this is a finite-difference strain step)",
+          "not the strain epsilon itself (this is the differentiation step about epsilon)",
+          "not the convergence tolerance"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.001,
+          "note": "small dimensionless strain step seeding the adaptive derivative"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.01,
+          "note": "too small amplifies energy noise, too large leaves the linear regime"
+        },
+        "invalid_conditions": [
+          "non-positive step",
+          "step so small that energy round-off dominates the difference"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Static zero-temperature DFT on the Born-Oppenheimer surface with a self-consistent ground state at each epsilon; only the explicit strain dependence of the Hamiltonian contributes (variational stress theorem).",
+        "binding": "soft",
+        "variables_bound": [
+          "E_func",
+          "epsilon"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a static, self-consistent zero-temperature DFT ground state (adiabatic Born-Oppenheimer) at each strain? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Small/linear strains and a smooth E(epsilon) free of level crossings or structural transitions are required for the derivative to be well-defined.",
+        "binding": "soft",
+        "variables_bound": [
+          "epsilon",
+          "h",
+          "E_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume small strains and a smooth, transition-free energy curve E(epsilon)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Cell volume must be strictly positive and must correspond to the same cell whose energy E reports.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_cell",
+          "E_func"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "V_cell \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Pulay/incomplete-basis corrections are assumed absent or folded into E_func.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume Pulay/incomplete-basis stress corrections are negligible or already included in E? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "V_cell -\u003e 0 causes division by zero / diverging stress",
+      "flat energy curve (dE/d_epsilon = 0) gives zero stress (unstrained equilibrium)",
+      "h too small lets SCF noise dominate the finite difference, corrupting the derivative",
+      "non-smooth E at a phase transition or level crossing yields a meaningless or unstable derivative",
+      "positive epsilon under the tensile convention yields positive (tensile) sigma"
+    ]
+  }
+]

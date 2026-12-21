@@ -1,0 +1,570 @@
+[
+  {
+    "function_name": "galerkin_stiffness_element_1d",
+    "function_context": "Computes the scalar axial stiffness coefficient k = E*A/L (N/m) that populates the 2x2 element stiffness matrix of a two-node linear Lagrange (P1) bar finite element in 1D elastostatics.",
+    "params": {
+      "A_area": {
+        "precise_description": "Cross-sectional area A of the prismatic bar finite element, measured perpendicular to the bar axis, in square metres. It multiplies E to form the axial rigidity EA (N) and is assumed constant along the element (prismatic). It is a geometric area of a structural bar, not a surface load area or a contact area.",
+        "canonical_names": [
+          "cross-sectional area A",
+          "bar area A"
+        ],
+        "source_type": "defined",
+        "economic_type": "area",
+        "is_not": [
+          "not the surface area over which a load acts",
+          "not the bar length L (this is a transverse area)",
+          "not the moment of inertia (this is area A, not second moment I)",
+          "not a varying area along the element (assumed constant/prismatic)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "physical bar cross-sections from MEMS (um^2) to large structural members"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 100,
+          "note": "nano-scale rods to very large engineering members"
+        },
+        "invalid_conditions": [
+          "A_area \u003c= 0 (nonphysical or degenerate element)"
+        ]
+      },
+      "E_young": {
+        "precise_description": "Young's modulus E of the bar material in pascals, relating axial stress to axial strain via sigma = E*epsilon (1D Hooke's law). It enters linearly so element stiffness scales directly with material stiffness; assumed constant (homogeneous) over the element and strictly positive for stable elastic solids.",
+        "canonical_names": [
+          "Young's modulus E",
+          "elastic modulus E"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the shear modulus G",
+          "not the bulk modulus K",
+          "not a stress value sigma (this is the modulus, a material constant)",
+          "not a tangent/secant modulus of nonlinear material (linear elastic assumed)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 1000000000000,
+          "note": "soft polymers (~kPa-MPa) to stiff metals/ceramics (~100s GPa-TPa)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1500000000000,
+          "note": "very soft gels up to diamond/graphene-scale moduli"
+        },
+        "invalid_conditions": [
+          "E_young \u003c= 0 (unstable/nonphysical elastic material)"
+        ]
+      },
+      "L_element": {
+        "precise_description": "Length L of the single finite element (distance between its two nodes) along the bar axis, in metres. It appears in the denominator because longer elements are axially softer (shape-function gradient is 1/L), so k is inversely proportional to L. This is one mesh-element span, not the full physical member length.",
+        "canonical_names": [
+          "element length L",
+          "mesh spacing h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the full bar/member length (this is one discretized element)",
+          "not the cross-sectional dimension (this is along the axis)",
+          "not a displacement or elongation",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100,
+          "note": "MEMS-scale to large structural element spans"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 10000,
+          "note": "atomic-scale to very long single elements"
+        },
+        "invalid_conditions": [
+          "L_element \u003c= 0 (zero/negative element length gives singular k)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Small-strain, linear-elastic, isotropic, prismatic, homogeneous bar under purely axial loading (no bending, shear, torsion, buckling, or geometric/material nonlinearity).",
+        "binding": "hard",
+        "variables_bound": [
+          "E_young",
+          "A_area",
+          "L_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume linear-elastic small-strain axial behavior with constant E and A over the element? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All three inputs must be strictly positive for a physically meaningful, nonsingular stiffness.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_young",
+          "A_area",
+          "L_element"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "E_young \u003e 0 and A_area \u003e 0 and L_element \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "L_element -\u003e 0 gives k -\u003e infinity (rigid element, ill-conditioned global matrix)",
+      "L_element -\u003e infinity gives k -\u003e 0 (vanishing axial stiffness)",
+      "A_area -\u003e 0 or E_young -\u003e 0 gives k -\u003e 0 (no stiffness)"
+    ]
+  },
+  {
+    "function_name": "fe_mass_matrix_1d",
+    "function_context": "Computes the diagonal entry rho*A*L/3 (kg) of the 2-node consistent (Galerkin) element mass matrix M = (rho*A*L/6)*[[2,1],[1,2]] for a linear 1D bar element.",
+    "params": {
+      "A": {
+        "precise_description": "Cross-sectional area A of the bar element in square metres, assumed uniform along the element. Together with rho and L it sets the element mass rho*A*L and the inertia per unit length rho*A. It is a transverse geometric area, not a surface or load area.",
+        "canonical_names": [
+          "cross-sectional area A",
+          "bar area A"
+        ],
+        "source_type": "defined",
+        "economic_type": "area",
+        "is_not": [
+          "not the bar length",
+          "not a surface/contact area",
+          "not the second moment of area I",
+          "not a load-application area"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "MEMS to large structural bar cross-sections"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 100,
+          "note": "nano-rods to very large members"
+        },
+        "invalid_conditions": [
+          "A \u003c= 0 (degenerate/nonphysical)"
+        ]
+      },
+      "L_element": {
+        "precise_description": "Length L of the finite element along the bar axis in metres. It scales every mass-matrix entry linearly; a finer mesh (smaller L) gives proportionally smaller inertia entries. This is a single element span, not the full bar length.",
+        "canonical_names": [
+          "element length L",
+          "mesh spacing h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the full member length",
+          "not a transverse dimension",
+          "not a displacement",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100,
+          "note": "MEMS-scale to large structural element spans"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 10000,
+          "note": "atomic-scale to very long single elements"
+        },
+        "invalid_conditions": [
+          "L_element \u003c= 0 (zero/negative element length)"
+        ]
+      },
+      "rho": {
+        "precise_description": "Mass density rho of the bar material in kilograms per cubic metre. It multiplies area and length to set the total element mass rho*A*L and scales every mass-matrix entry linearly. It is a volumetric mass density, not a linear or surface density.",
+        "canonical_names": [
+          "mass density rho",
+          "material density rho"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not a linear mass density (kg/m)",
+          "not a surface mass density (kg/m^2)",
+          "not a charge or energy density",
+          "not the inertia per unit length rho*A (this is the volumetric density)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 22600,
+          "note": "from light foams/gases to densest metals (osmium ~22600 kg/m^3)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "rarefied media to exotic dense materials"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (nonphysical negative/zero density)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Uniform (prismatic, homogeneous) linear 2-node bar element with constant rho and A; consistent (not lumped) mass formulation from exact integration of N_i*N_j.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "A",
+          "L_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the consistent mass matrix (rho*A*L/6)[[2,1],[1,2]] with constant rho and A over the element? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Total element mass (row-sum over both rows) equals rho*A*L, conserving physical mass.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "A",
+          "L_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the total element mass conserved as rho*A*L? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All inputs strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "A",
+          "L_element"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0 and A \u003e 0 and L_element \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "any input -\u003e 0 gives mass entry -\u003e 0 (massless element, singular M^-1 in explicit dynamics)",
+      "L_element -\u003e infinity gives unbounded inertia",
+      "all positive inputs yield strictly positive diagonal entry"
+    ]
+  },
+  {
+    "function_name": "fe_load_vector_uniform",
+    "function_context": "Computes the work-equivalent per-node force q*L/2 (N) assigned to each node of a 2-node linear (P1) element under a uniformly distributed line load q.",
+    "params": {
+      "L_element": {
+        "precise_description": "Length of the single finite element (distance between its two end nodes) over which the uniform load is integrated, in metres. It sets both the integration domain of the shape functions and the total resultant force q*L shared between the two nodes. This is one element span, not the full loaded member length.",
+        "canonical_names": [
+          "element length L",
+          "mesh spacing h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the full member length",
+          "not a transverse dimension",
+          "not a displacement",
+          "not the load magnitude"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100,
+          "note": "MEMS-scale to large structural element spans"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 10000,
+          "note": "atomic-scale to very long single elements"
+        },
+        "invalid_conditions": [
+          "L_element \u003c= 0 (zero/negative element length)"
+        ]
+      },
+      "q_load": {
+        "precise_description": "Magnitude of the uniformly distributed (line) load applied along the element, assumed constant over the element span, in newtons per metre. It is the forcing per unit length in the virtual-work integral F_i = integral q*N_i dx; positive values act in the assumed positive DOF direction. It is a force per unit length, not a total force or a pressure.",
+        "canonical_names": [
+          "distributed line load q",
+          "load intensity w"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a total force (this is force per unit length, N/m)",
+          "not a pressure (N/m^2)",
+          "not a point load at a node",
+          "not a volumetric body force"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "sign indicates load direction; magnitude spans light to heavy structural line loads"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "extreme distributed loads or scaled non-mechanical source intensities"
+        },
+        "invalid_conditions": [
+          "non-finite (NaN/inf) load"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Load q is constant over the straight element span (uniform distributed load), so the consistent vector coincides with the lumped tributary-length split (equal halves to each node).",
+        "binding": "hard",
+        "variables_bound": [
+          "q_load",
+          "L_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a constant (uniform) distributed load over a straight linear element so each node receives q*L/2? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Sum of the two nodal forces equals the total resultant q*L (force balance).",
+        "binding": "hard",
+        "variables_bound": [
+          "q_load",
+          "L_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do the two equal nodal forces sum to the total resultant q*L? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Element length must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_element"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_element \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "q_load = 0 gives zero nodal force",
+      "L_element -\u003e 0 gives vanishing nodal force",
+      "negative q_load flips the nodal force direction",
+      "large L_element scales force linearly"
+    ]
+  },
+  {
+    "function_name": "fe_shape_function_linear",
+    "function_context": "Returns the two dimensionless linear (P1) Lagrange shape-function values (N1,N2) = ((1-xi)/2, (1+xi)/2) on the reference element xi in [-1,+1] with nodes at xi=-1 and xi=+1.",
+    "params": {
+      "xi": {
+        "precise_description": "Natural (parent/reference) coordinate of the canonical 1D linear element, dimensionless, conventionally restricted to [-1,+1] with xi=-1 at node 1, xi=+1 at node 2, and xi=0 the midpoint where N1=N2=1/2. It selects the location at which the linear interpolation weights are evaluated and is mapped to physical coordinate via x(xi)=N1*x1+N2*x2.",
+        "canonical_names": [
+          "natural coordinate xi",
+          "reference coordinate xi"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the physical coordinate x (this is the parent/master coordinate)",
+          "not a node index",
+          "not a Gauss-weight (this is the evaluation location)",
+          "not an angle"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "standard element support; weights stay in [0,1]"
+        },
+        "edge_range": {
+          "min": -2,
+          "max": 2,
+          "note": "extrapolation outside element support, normally not used"
+        },
+        "invalid_conditions": [
+          "non-finite xi (NaN/inf)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Kronecker-delta nodal property Ni(xi_j)=delta_ij: N1=1 at xi=-1, N2=1 at xi=+1.",
+        "binding": "hard",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does each shape function equal 1 at its own node and 0 at the other node? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Partition of unity: N1+N2=1 for all xi (exact reproduction of constant fields, C0 consistency).",
+        "binding": "hard",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do the returned shape-function values sum to exactly 1? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Standard evaluation requires xi within [-1,+1]; outside is extrapolation.",
+        "binding": "soft",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "-1 \u003c= xi \u003c= 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "xi=-1 gives (1,0); xi=+1 gives (0,1); xi=0 gives (0.5,0.5)",
+      "|xi|\u003e1 yields a negative weight and one \u003e1 (extrapolation, partition of unity still holds)"
+    ]
+  },
+  {
+    "function_name": "fe_quadratic_shape",
+    "function_context": "Returns the three dimensionless quadratic (P2) Lagrange shape-function values (N1,N2,N3) = (xi*(xi-1)/2, 1-xi^2, xi*(xi+1)/2) on the reference element xi in [-1,+1] with nodes at xi=-1, 0, +1.",
+    "params": {
+      "xi": {
+        "precise_description": "Natural (parent/master) coordinate of the canonical 1D quadratic element, dimensionless, conventionally restricted to [-1,+1]; xi=-1 is the left end node (N1=1), xi=0 the central mid-side node (N2=1), and xi=+1 the right end node (N3=1). It selects where the quadratic interpolation weights are sampled and feeds the isoparametric map and Jacobian.",
+        "canonical_names": [
+          "natural coordinate xi",
+          "reference coordinate xi"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the physical coordinate x",
+          "not a node index",
+          "not a Gauss weight",
+          "not an angle or a linear-element coordinate (this is for a 3-node P2 element)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "standard P2 element support with mid-side node at xi=0"
+        },
+        "edge_range": {
+          "min": -2,
+          "max": 2,
+          "note": "extrapolation outside element support, normally not used"
+        },
+        "invalid_conditions": [
+          "non-finite xi (NaN/inf)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Cardinal/Kronecker-delta property Ni(xi_j)=delta_ij at the three nodes xi=-1,0,+1.",
+        "binding": "hard",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does each quadratic shape function equal 1 at its own node and 0 at the other two nodes? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Partition of unity: N1+N2+N3=1 identically, and the derivative sum dN1/dxi+dN2/dxi+dN3/dxi=0.",
+        "binding": "hard",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do the three returned shape-function values sum to exactly 1? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Standard evaluation requires xi within [-1,+1]; the mid-side node must be at xi=0.",
+        "binding": "soft",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "-1 \u003c= xi \u003c= 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "xi=-1 gives (1,0,0); xi=0 gives (0,1,0); xi=+1 gives (0,0,1)",
+      "|xi|\u003e1 yields extrapolated values (some negative), partition of unity still holds",
+      "N2=1-xi^2 peaks at 1 at the midpoint"
+    ]
+  },
+  {
+    "function_name": "fe_shape_linear_fn",
+    "function_context": "Returns the two dimensionless linear (P1) Lagrange shape-function values (N1,N2) = ((1-xi)/2, (1+xi)/2) for a 2-node line element on the reference coordinate xi in [-1,+1] (functionally identical to fe_shape_function_linear).",
+    "params": {
+      "xi": {
+        "precise_description": "Natural (parent/reference/master) coordinate of the master line element, dimensionless, restricted to [-1,+1]; xi=-1 locates node 1, xi=+1 locates node 2, and xi=0 the midpoint. It is the Gauss-Legendre evaluation/integration variable and is mapped to physical position via x(xi)=N1*x1+N2*x2.",
+        "canonical_names": [
+          "natural coordinate xi",
+          "master/reference coordinate xi"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the physical coordinate x",
+          "not a node index",
+          "not the Jacobian L/2",
+          "not an angle",
+          "not a quadratic-element coordinate (this is for a 2-node P1 element)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "standard line-element support; weights in [0,1]"
+        },
+        "edge_range": {
+          "min": -2,
+          "max": 2,
+          "note": "extrapolation outside element support, normally not used"
+        },
+        "invalid_conditions": [
+          "non-finite xi (NaN/inf)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Kronecker-delta nodal property Ni(xi_j)=delta_ij: N1=1 at xi=-1, N2=1 at xi=+1.",
+        "binding": "hard",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does each shape function equal 1 at its own node and 0 at the other node? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Partition of unity: N1+N2=1 for all xi, ensuring C0 continuity and constant-field reproduction.",
+        "binding": "hard",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do the returned shape-function values sum to exactly 1? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Standard evaluation requires xi within [-1,+1]; outside is extrapolation.",
+        "binding": "soft",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "-1 \u003c= xi \u003c= 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "xi=-1 gives (1,0); xi=+1 gives (0,1); xi=0 gives (0.5,0.5)",
+      "|xi|\u003e1 yields one negative and one \u003e1 weight (extrapolation), partition of unity preserved"
+    ]
+  }
+]

@@ -1,0 +1,992 @@
+[
+  {
+    "function_name": "effective_annual_rate_ear",
+    "function_context": "Converts a nominal (stated) annual interest rate with discrete periodic compounding into the effective annual rate (EAR), which accounts for intra-year compounding as defined in the Encyclopedia of Financial Models: EAR = (1 + i)^n − 1 where i = APR/n.",
+    "params": {
+      "compounding_periods": {
+        "precise_description": "The number of compounding periods per year (m), representing how frequently interest is compounded within one year. Common values are 1 (annual), 2 (semiannual), 4 (quarterly), 12 (monthly), 365 (daily). This is the 'n' in the EAR formula from the Encyclopedia of Financial Models: EAR = (1 + APR/n)^n − 1.",
+        "canonical_names": [
+          "compounding frequency",
+          "number of compounding periods per year",
+          "m",
+          "n"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of payment periods over the life of a loan",
+          "not the number of years",
+          "not infinity (which would require the continuous compounding formula EAR = e^APR − 1)",
+          "not the number of cash flows in an annuity"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Annual to daily compounding"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 8760,
+          "note": "Hourly compounding or higher frequencies approaching continuous"
+        },
+        "invalid_conditions": [
+          "compounding_periods \u003c= 0",
+          "compounding_periods is not a positive number",
+          "non-integer values may be mathematically valid but financially unconventional"
+        ]
+      },
+      "nominal_rate": {
+        "precise_description": "The nominal annual interest rate (APR), which is the stated annual rate that does not account for the effect of intra-year compounding. As defined in the Encyclopedia of Financial Models, APR = i × n where i is the rate per compounding period and n is the number of compounding periods per year. This is the rate before conversion to an effective basis.",
+        "canonical_names": [
+          "nominal interest rate",
+          "annual percentage rate",
+          "APR",
+          "stated annual rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the effective annual rate (which accounts for compounding)",
+          "not the periodic rate per compounding period (which is nominal_rate / compounding_periods)",
+          "not a continuously compounded rate",
+          "not a discount rate or yield to maturity"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 2,
+          "note": "Typical nominal rates for lending/savings; negative rates possible in some monetary regimes"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Extreme rates such as hyperinflationary environments or predatory lending"
+        },
+        "invalid_conditions": [
+          "nominal_rate / compounding_periods \u003c= -1 would cause the base of exponentiation to be non-positive"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The periodic rate (nominal_rate / compounding_periods) must be greater than -1 to ensure (1 + r/m) \u003e 0, otherwise the power operation is undefined for non-integer exponents.",
+        "binding": "hard",
+        "variables_bound": [
+          "nominal_rate",
+          "compounding_periods"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This formula uses discrete periodic compounding. For continuous compounding, the formula EAR = e^(nominal_rate) − 1 should be used instead, as noted in the Encyclopedia of Financial Models.",
+        "binding": "hard",
+        "variables_bound": [
+          "compounding_periods"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The APR (nominal_rate) understates the true annual cost of borrowing when compounding occurs more than once per year, as explicitly stated in the textbook passage on Lucky Break Loan Company.",
+        "binding": "soft",
+        "variables_bound": [
+          "nominal_rate",
+          "compounding_periods"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When compounding_periods = 1, EAR equals nominal_rate exactly (annual compounding).",
+      "As compounding_periods → ∞, EAR approaches e^(nominal_rate) − 1 (continuous compounding limit).",
+      "When nominal_rate = 0, EAR = 0 regardless of compounding_periods.",
+      "When nominal_rate is negative and nominal_rate/compounding_periods approaches -1, the result approaches -1 (total loss of principal)."
+    ]
+  },
+  {
+    "function_name": "number_of_periods",
+    "function_context": "Computes the number of compounding/payment periods required to either fully amortize a loan (reaching zero balance) or to grow a present value to a specified future value, given a fixed periodic interest rate and level periodic payment, using the standard TVM equation solved for n.",
+    "params": {
+      "fv": {
+        "precise_description": "The future value target at the end of the computed number of periods. For a fully amortizing loan, fv = 0 (the loan is completely paid off). For a savings goal, fv is the target accumulation. Default is 0.0, consistent with the fully amortizing loan assumption in the Encyclopedia of Financial Models.",
+        "canonical_names": [
+          "future value",
+          "FV",
+          "target value",
+          "terminal value"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the balloon payment (which is the remaining balance, not a target)",
+          "not the present value",
+          "not the total interest paid over the life of the loan"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Zero for fully amortizing loans; positive for savings targets"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Large institutional targets"
+        },
+        "invalid_conditions": [
+          "fv combined with pmt and pv such that the equation has no real solution"
+        ]
+      },
+      "pmt": {
+        "precise_description": "The fixed payment amount made each period. Following financial calculator sign conventions (as used by numpy_financial.nper), outflows are negative. For a borrower making loan payments, pmt is typically negative. This is the level annuity payment as described in the Encyclopedia of Financial Models' loan amortization section.",
+        "canonical_names": [
+          "periodic payment",
+          "annuity payment",
+          "PMT",
+          "loan payment"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total payment over the life of the loan",
+          "not the interest-only portion of a payment",
+          "not the principal-only portion of a payment",
+          "not a balloon payment at maturity"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Depends on loan size; sign convention matters"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Very large institutional loans"
+        },
+        "invalid_conditions": [
+          "pmt = 0 and fv = 0 and pv != 0 (loan never pays off)",
+          "pmt has same sign as pv with no fv offset (divergent balance)"
+        ]
+      },
+      "pv": {
+        "precise_description": "The present value, representing the current loan balance or investment amount. Under financial calculator sign conventions, a loan received by the borrower is typically entered as negative (cash outflow from the lender's perspective) or positive depending on perspective. In numpy_financial, for a loan being paid off, pv is typically negative (representing the initial cash inflow to the borrower that must be repaid).",
+        "canonical_names": [
+          "present value",
+          "loan amount",
+          "principal",
+          "PV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the future value or balloon payment",
+          "not the net present value of a project",
+          "not the market price of a bond",
+          "not the remaining balance after some payments"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Typical loan amounts; sign depends on convention"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Large institutional or sovereign loans"
+        },
+        "invalid_conditions": [
+          "pv = 0 and fv = 0 (trivially zero periods needed)"
+        ]
+      },
+      "rate": {
+        "precise_description": "The interest rate per compounding/payment period. For a monthly-pay loan with an 8% annual rate, this would be 0.08/12 = 0.006667. This is the periodic discount rate used in the standard present value of annuity formula, consistent with the Encyclopedia of Financial Models' treatment of term loan amortization.",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "i"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual nominal rate (APR) unless payments are annual",
+          "not the effective annual rate (EAR)",
+          "not a continuously compounded rate",
+          "not a spread or margin added to a reference rate"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.1,
+          "note": "Typical periodic rates for monthly/quarterly loans"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "Extreme periodic rates in distressed or hyperinflationary scenarios"
+        },
+        "invalid_conditions": [
+          "rate = 0 combined with pmt = 0 (no convergence possible)",
+          "rate \u003c= -1 (undefined compounding)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The TVM equation PV*(1+rate)^n + PMT*((1+rate)^n - 1)/rate + FV = 0 must have a positive real solution for n. This requires that the payment is sufficient to eventually offset the interest accrual on the balance.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "pmt",
+          "pv",
+          "fv"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Sign convention follows the cash flow direction: inflows are positive, outflows are negative. For a standard loan, pv (amount borrowed) and pmt (payments made) typically have opposite signs.",
+        "binding": "hard",
+        "variables_bound": [
+          "pmt",
+          "pv",
+          "fv"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "When rate = 0, the formula degenerates to n = -(pv + fv) / pmt, requiring pmt ≠ 0.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "rate",
+          "pmt",
+          "pv",
+          "fv"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When rate = 0, the number of periods is simply -(pv + fv) / pmt.",
+      "When pmt is exactly equal to the interest on pv (i.e., pmt = -pv * rate), the loan never amortizes and n → ∞.",
+      "If the payment is less than the periodic interest charge, the balance grows and no finite solution exists (returns NaN or error).",
+      "Result may be non-integer; in practice, the last period would have a partial payment."
+    ]
+  },
+  {
+    "function_name": "borrowing_base",
+    "function_context": "Computes the total borrowing base for an asset-based lending (ABL) facility by summing the product of each collateral category's eligible value and its corresponding advance rate, determining the maximum amount a lender will extend against pledged collateral.",
+    "params": {
+      "advance_rates": {
+        "precise_description": "An array of advance rates (as decimals between 0 and 1) corresponding to each collateral category. The advance rate represents the percentage of eligible collateral value that the lender is willing to lend against. Typical advance rates are 80-85% for eligible receivables, 50-65% for inventory, and lower for equipment. Each element must correspond positionally to the same category in eligible_collateral.",
+        "canonical_names": [
+          "advance rate",
+          "lending rate",
+          "collateral advance percentage",
+          "haircut complement"
+        ],
+        "source_type": "institutional",
+        "economic_type": "array",
+        "is_not": [
+          "not the interest rate on the loan",
+          "not the loan-to-value ratio (which is computed on total basis, not per category)",
+          "not the haircut (haircut = 1 − advance_rate)",
+          "not a discount rate or yield"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0% to 100% of eligible collateral; typically 50-90%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Advance rate above 100% would be unusual and risky"
+        },
+        "invalid_conditions": [
+          "advance_rates \u003c 0 (nonsensical)",
+          "advance_rates \u003e 1.0 (lending more than collateral value, extremely unusual)",
+          "array length mismatch with eligible_collateral"
+        ]
+      },
+      "eligible_collateral": {
+        "precise_description": "An array of monetary values representing the eligible collateral in each collateral category (e.g., accounts receivable, inventory, equipment). 'Eligible' means the collateral meets the lender's criteria for inclusion in the borrowing base—typically excluding aged receivables, disputed amounts, or ineligible inventory. Each element corresponds to one collateral category.",
+        "canonical_names": [
+          "eligible collateral",
+          "qualifying collateral",
+          "collateral value by category"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the total gross collateral (which includes ineligible portions)",
+          "not the appraised or market value of a single asset",
+          "not the loan amount or borrowing base itself",
+          "not the advance rate or haircut"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative collateral values per category"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Very large corporate or sovereign collateral pools"
+        },
+        "invalid_conditions": [
+          "negative collateral values (collateral cannot have negative eligible value)",
+          "array length mismatch with advance_rates"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "joint_parameter",
+        "constraint": "The arrays eligible_collateral and advance_rates must have the same length, with each element at index i representing the same collateral category.",
+        "binding": "hard",
+        "variables_bound": [
+          "eligible_collateral",
+          "advance_rates"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This calculation applies to asset-based lending (ABL) facilities where the maximum credit availability is determined by the quality and type of pledged collateral, not solely by the borrower's cash flow or creditworthiness.",
+        "binding": "hard",
+        "variables_bound": [
+          "eligible_collateral",
+          "advance_rates"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The borrowing base is typically recalculated periodically (monthly or more frequently) as collateral values change, and is subject to field examinations and audits by the lender.",
+        "binding": "soft",
+        "variables_bound": [
+          "eligible_collateral"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all advance_rates are 0, the borrowing base is 0 regardless of collateral values.",
+      "If all eligible_collateral values are 0, the borrowing base is 0.",
+      "A single-category array reduces to eligible_collateral[0] * advance_rates[0].",
+      "Empty arrays return 0.0 (sum of empty product)."
+    ]
+  },
+  {
+    "function_name": "payment_shock_ratio",
+    "function_context": "Computes the payment shock ratio, an underwriting metric that measures the percentage increase in a borrower's periodic payment obligation when transitioning from an old payment to a new (typically higher) payment, used to assess affordability risk in mortgage and consumer lending.",
+    "params": {
+      "new_payment": {
+        "precise_description": "The new monthly (or periodic) payment amount that the borrower will be required to make after a loan modification, rate reset, refinancing, or transition from renting to owning. This is the proposed or projected payment under the new terms, expressed as a positive monetary amount.",
+        "canonical_names": [
+          "new monthly payment",
+          "proposed payment",
+          "post-reset payment"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total debt service including all obligations (that would be used in DTI)",
+          "not the interest-only portion of the payment",
+          "not the old/previous payment amount",
+          "not a ratio or percentage"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "Typical monthly housing or loan payments"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Very large commercial or jumbo loan payments"
+        },
+        "invalid_conditions": [
+          "new_payment \u003c 0 (payments are positive outflows)"
+        ]
+      },
+      "old_payment": {
+        "precise_description": "The previous monthly (or periodic) payment amount that the borrower was making before the change in terms. For a first-time homebuyer, this might be the prior rent payment. For an ARM reset, this is the payment under the prior interest rate. Must be positive and non-zero as it serves as the denominator.",
+        "canonical_names": [
+          "old monthly payment",
+          "previous payment",
+          "pre-reset payment",
+          "prior housing payment"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the new/proposed payment",
+          "not the total income of the borrower",
+          "not the principal balance of the loan",
+          "not a ratio or rate"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "Must be positive; typical monthly housing payments"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 10000000,
+          "note": "Very small prior payments would produce very large shock ratios"
+        },
+        "invalid_conditions": [
+          "old_payment = 0 (division by zero)",
+          "old_payment \u003c 0 (nonsensical for a payment amount)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "old_payment must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "old_payment"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A payment shock ratio above 0.20 (20%) is commonly considered a risk flag in mortgage underwriting, though thresholds vary by lender and regulatory guidance.",
+        "binding": "soft",
+        "variables_bound": [
+          "new_payment",
+          "old_payment"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This metric is primarily used in residential mortgage underwriting, particularly for adjustable-rate mortgages (ARMs) at reset dates, and for first-time homebuyers transitioning from rent to mortgage payments.",
+        "binding": "soft",
+        "variables_bound": [
+          "new_payment",
+          "old_payment"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When new_payment equals old_payment, the shock ratio is 0 (no change).",
+      "When new_payment is less than old_payment, the ratio is negative (payment decrease).",
+      "When old_payment approaches 0, the ratio approaches infinity.",
+      "When new_payment is 0 (e.g., forbearance), the ratio is -1 (100% decrease)."
+    ]
+  },
+  {
+    "function_name": "interest_only_payment",
+    "function_context": "Computes the monthly interest-only payment on a loan by dividing the annual interest charge by 12, applicable during the interest-only period of a loan where no principal amortization occurs and the borrower pays only the accrued interest each month.",
+    "params": {
+      "annual_interest_rate": {
+        "precise_description": "The annual nominal interest rate on the loan, expressed as a decimal (e.g., 0.08 for 8%). The implementation divides this by 12 to obtain the monthly interest charge, implying simple division (APR convention) rather than compounding conversion. This is consistent with the Encyclopedia of Financial Models' treatment where 'the rate per month is 8% ÷ 12 = 0.6667% per month.'",
+        "canonical_names": [
+          "annual interest rate",
+          "nominal annual rate",
+          "APR",
+          "stated annual rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the monthly periodic rate (which is annual_interest_rate / 12)",
+          "not the effective annual rate (EAR)",
+          "not a continuously compounded rate",
+          "not a spread or margin alone (it is the full coupon rate)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Typical annual rates for mortgages and consumer loans"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 1,
+          "note": "Negative rates in some regimes; very high rates for subprime or distressed lending"
+        },
+        "invalid_conditions": [
+          "No strict mathematical invalidity, but negative rates produce negative payments (lender pays borrower)"
+        ]
+      },
+      "loan_amount": {
+        "precise_description": "The outstanding principal balance of the loan on which interest is being calculated. During an interest-only period, this balance remains constant because no principal is repaid. This is the full current loan balance, not a partial or amortized amount.",
+        "canonical_names": [
+          "outstanding loan balance",
+          "principal balance",
+          "loan amount",
+          "current balance"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the original loan amount if partial principal has been repaid",
+          "not the borrowing base or collateral value",
+          "not the monthly payment amount",
+          "not the present value of remaining cash flows"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Typical loan balances from consumer to commercial"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large institutional or sovereign loans"
+        },
+        "invalid_conditions": [
+          "loan_amount \u003c 0 (a negative balance would imply overpayment, not a loan)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The division by 12 assumes monthly payment frequency and simple APR-to-monthly conversion (APR/12), which is the standard US mortgage convention, not compounding-adjusted.",
+        "binding": "hard",
+        "variables_bound": [
+          "annual_interest_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This applies only during the interest-only period of a loan. Once amortization begins, the payment must include both interest and principal components, requiring a different calculation (e.g., PMT formula).",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_amount",
+          "annual_interest_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "During the interest-only period, the loan balance remains unchanged because no principal is repaid: ending balance = beginning balance.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_amount"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When annual_interest_rate = 0, the monthly interest-only payment is 0.",
+      "When loan_amount = 0, the payment is 0 regardless of rate.",
+      "For very high rates, the interest-only payment can exceed what a fully amortizing payment would be for a short-term loan.",
+      "Negative annual_interest_rate produces a negative payment (unusual but mathematically valid)."
+    ]
+  },
+  {
+    "function_name": "probability_of_default_scorecard_logit",
+    "function_context": "Estimates the probability of default (PD) for a set of borrowers using a logistic regression scorecard model trained on historical default data, where the log-odds of default is modeled as a linear function of borrower characteristics: logit(PD) = β₀ + β'X.",
+    "params": {
+      "X_predict": {
+        "precise_description": "The feature matrix for borrowers whose probability of default is to be predicted. Each row represents a borrower and each column must correspond to the same features (in the same order) as X_train. These are the new or out-of-sample observations for which PD estimates are generated.",
+        "canonical_names": [
+          "prediction feature matrix",
+          "out-of-sample predictors",
+          "scoring features"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the training feature matrix (X_train)",
+          "not the predicted probabilities (output)",
+          "not the model coefficients",
+          "not a single scalar feature value"
+        ],
+        "valid_range": {
+          "note": "Should be within the domain of X_train for reliable predictions"
+        },
+        "edge_range": {
+          "note": "Extrapolation beyond training data range may produce unreliable PDs"
+        },
+        "invalid_conditions": [
+          "different number of columns than X_train",
+          "contains NaN or infinite values",
+          "empty matrix"
+        ]
+      },
+      "X_train": {
+        "precise_description": "The training feature matrix where each row represents a historical borrower observation and each column represents a predictor variable (e.g., credit score, debt-to-income ratio, loan-to-value ratio, employment status). These are the independent variables used to fit the logistic regression model that maps borrower characteristics to default probability.",
+        "canonical_names": [
+          "training feature matrix",
+          "training predictors",
+          "independent variables",
+          "scorecard inputs"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the prediction feature matrix (X_predict)",
+          "not the target/label vector (y_train)",
+          "not the model coefficients or weights",
+          "not a single borrower's feature vector"
+        ],
+        "valid_range": {
+          "note": "Depends on feature scaling; typically standardized or raw financial metrics"
+        },
+        "edge_range": {
+          "note": "Extreme feature values may cause convergence issues"
+        },
+        "invalid_conditions": [
+          "X_train has different number of columns than X_predict",
+          "X_train has zero rows",
+          "X_train contains NaN or infinite values"
+        ]
+      },
+      "y_train": {
+        "precise_description": "The training label vector containing binary default indicators for each observation in X_train. A value of 1 indicates the borrower defaulted within the observation window, and 0 indicates non-default (performing). This is the dependent variable in the logistic regression, representing the realized credit outcome.",
+        "canonical_names": [
+          "default indicator",
+          "default label",
+          "binary default flag",
+          "target variable"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "indicator",
+        "is_not": [
+          "not a continuous probability of default (it is binary 0/1)",
+          "not a loss given default (LGD) value",
+          "not a credit score or rating",
+          "not the predicted PD output"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Binary: 0 = non-default, 1 = default"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "All-zero or all-one vectors are degenerate cases"
+        },
+        "invalid_conditions": [
+          "values other than 0 or 1",
+          "length mismatch with X_train rows",
+          "all identical values (model cannot discriminate)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The logistic regression models PD as: P(default=1|X) = 1 / (1 + exp(-(β₀ + β'X))), ensuring output is bounded between 0 and 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "X_train",
+          "y_train",
+          "X_predict"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "X_train and X_predict must have the same number of features (columns) and features must represent the same variables in the same order.",
+        "binding": "hard",
+        "variables_bound": [
+          "X_train",
+          "X_predict"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The model assumes the relationship between features and log-odds of default is linear and stationary. The training data should be representative of the population being scored; model performance degrades under regime shifts or population drift.",
+        "binding": "soft",
+        "variables_bound": [
+          "X_train",
+          "y_train",
+          "X_predict"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The implementation uses sklearn's LogisticRegression with max_iter=1000 and default L2 regularization (C=1.0), which may differ from a pure maximum likelihood estimation used in traditional scorecard development.",
+        "binding": "soft",
+        "variables_bound": [
+          "X_train",
+          "y_train"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If y_train contains all zeros or all ones, the model cannot learn a meaningful decision boundary and predictions will be degenerate.",
+      "Perfect separation in the training data may cause convergence warnings with logistic regression.",
+      "X_predict values far outside the training data range may produce PDs near 0 or 1 due to the sigmoid function's asymptotic behavior.",
+      "With very few training samples relative to features, the model may overfit and produce unreliable PD estimates."
+    ]
+  },
+  {
+    "function_name": "balloon_payment",
+    "function_context": "Computes the balloon payment (outstanding principal balance at maturity) for a loan where the actual payment term is shorter than the full amortization schedule, consistent with the Encyclopedia of Financial Models' treatment where the loan payment is calculated based on a longer amortization period but the remaining balance is due as a lump sum at the end of the shorter payment term.",
+    "params": {
+      "loan_amount": {
+        "precise_description": "The original principal amount of the loan at origination. This is the initial amount borrowed, used as the present value in the amortization calculation. In the Encyclopedia of Financial Models example, this is $100,000 for the balloon loan illustration.",
+        "canonical_names": [
+          "original loan amount",
+          "principal",
+          "loan balance at origination",
+          "PV"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the balloon payment itself (which is the output)",
+          "not the remaining balance after some payments",
+          "not the total of all payments made over the life of the loan",
+          "not the future value target"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Typical loan amounts"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large institutional loans"
+        },
+        "invalid_conditions": [
+          "loan_amount \u003c 0 (negative loan amount is nonsensical)",
+          "loan_amount = 0 (no loan exists)"
+        ]
+      },
+      "n_amortization_periods": {
+        "precise_description": "The total number of periods over which the loan would be fully amortized if all scheduled payments were made. This determines the level payment amount. For example, a 30-year mortgage with monthly payments has n_amortization_periods = 360. In the Encyclopedia of Financial Models' balloon example, a 24-year loan has n_amortization_periods = 24 (annual payments).",
+        "canonical_names": [
+          "amortization term",
+          "total amortization periods",
+          "N_amort",
+          "amortization schedule length"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the actual number of payments made before the balloon (that is n_payment_periods)",
+          "not the number of years (unless payments are annual)",
+          "not the number of compounding periods per year"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "1 period to 50 years of monthly payments"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1200,
+          "note": "Very long amortization schedules"
+        },
+        "invalid_conditions": [
+          "n_amortization_periods \u003c= 0",
+          "n_amortization_periods \u003c n_payment_periods (would imply payments beyond full amortization)"
+        ]
+      },
+      "n_payment_periods": {
+        "precise_description": "The actual number of payment periods before the balloon payment is due. This is strictly less than n_amortization_periods for a balloon loan. The remaining balance after n_payment_periods of level payments (computed on the longer amortization schedule) constitutes the balloon payment. For example, if amortization is 24 years but the loan matures in 10 years, n_payment_periods = 10.",
+        "canonical_names": [
+          "loan term",
+          "payment periods before balloon",
+          "actual term",
+          "maturity in periods"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the full amortization period (n_amortization_periods)",
+          "not the number of compounding periods per year",
+          "not the number of years remaining on the loan"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 599,
+          "note": "Must be at least 1 and typically less than n_amortization_periods"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1199,
+          "note": "0 would mean immediate balloon (full loan amount due)"
+        },
+        "invalid_conditions": [
+          "n_payment_periods \u003c 0",
+          "n_payment_periods \u003e n_amortization_periods (no balloon needed; loan fully amortized)"
+        ]
+      },
+      "rate": {
+        "precise_description": "The interest rate per payment period. For a monthly-pay loan with an annual rate of 5%, this would be 0.05/12. This periodic rate is used both to compute the level amortizing payment and to calculate the future value (remaining balance). Despite the parameter name suggesting 'risk-free rate,' in this loan context it is the contractual loan interest rate per period.",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "loan rate per period",
+          "i"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual nominal rate (unless payments are annual)",
+          "not the effective annual rate",
+          "not a risk-free government bond rate (despite the parameter name)",
+          "not a continuously compounded rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "Typical monthly or quarterly periodic rates"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.2,
+          "note": "Negative rates or very high periodic rates"
+        },
+        "invalid_conditions": [
+          "rate \u003c= -1 (undefined compounding)",
+          "rate = 0 handled as special case in fallback code"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The level payment is computed as PMT = loan_amount × rate × (1+rate)^n_amort / ((1+rate)^n_amort − 1), and the balloon is the future value of the loan after n_payment_periods of these payments: FV = loan_amount × (1+rate)^n_pay − PMT × ((1+rate)^n_pay − 1) / rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_amount",
+          "rate",
+          "n_amortization_periods",
+          "n_payment_periods"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This applies to balloon loans where the contractual maturity is shorter than the amortization schedule, as described in the Encyclopedia of Financial Models: 'the calculation of the payment is modified' to include a balloon payment at the end.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_amortization_periods",
+          "n_payment_periods"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "n_payment_periods should be less than n_amortization_periods for a meaningful balloon payment. If they are equal, the balloon payment is zero (fully amortizing loan).",
+        "binding": "soft",
+        "variables_bound": [
+          "n_amortization_periods",
+          "n_payment_periods"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "When rate = 0, the fallback formula uses simple linear amortization: PMT = loan_amount / n_amortization_periods, and balloon = loan_amount − PMT × n_payment_periods.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When n_payment_periods = n_amortization_periods, the balloon payment is 0 (fully amortizing).",
+      "When n_payment_periods = 0, the balloon payment equals the full loan_amount (no payments made).",
+      "When rate = 0, amortization is linear and the balloon is loan_amount × (1 − n_payment_periods / n_amortization_periods).",
+      "When n_payment_periods = 1, the balloon is the loan amount plus interest minus one payment."
+    ]
+  },
+  {
+    "function_name": "cost_of_risk",
+    "function_context": "Computes the cost of risk ratio, a key banking asset quality metric that measures the loan loss provision (impairment charge) as a proportion of the average gross loan portfolio, indicating the annualized credit cost borne by the lender.",
+    "params": {
+      "average_gross_loans": {
+        "precise_description": "The average gross loan balance over the reporting period, typically calculated as the simple average of the beginning and ending gross loan balances. 'Gross' means before deducting the loan loss allowance/reserve. This denominator normalizes the provision charge to the size of the loan book, enabling comparison across institutions of different sizes.",
+        "canonical_names": [
+          "average gross loans",
+          "average loan portfolio",
+          "average loan book",
+          "mean gross lending"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not the net loan balance (which is gross loans minus allowance)",
+          "not the end-of-period loan balance alone",
+          "not the total assets of the bank",
+          "not the risk-weighted assets (RWA)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000000000,
+          "note": "Must be positive; ranges from small community banks to global systemically important banks"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000000000,
+          "note": "Very small portfolios or very large global banks"
+        },
+        "invalid_conditions": [
+          "average_gross_loans = 0 (division by zero)",
+          "average_gross_loans \u003c 0 (nonsensical for a loan portfolio)"
+        ]
+      },
+      "loan_loss_provision": {
+        "precise_description": "The total loan loss provision (also called impairment charge or provision for credit losses) recognized during the reporting period. This is the income statement charge that reflects the lender's estimate of expected credit losses on the loan portfolio, including both specific and general provisions under applicable accounting standards (e.g., IFRS 9 expected credit loss model or US GAAP CECL).",
+        "canonical_names": [
+          "loan loss provision",
+          "provision for credit losses",
+          "impairment charge",
+          "credit cost"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the loan loss reserve/allowance (which is the cumulative balance sheet stock, not the periodic flow)",
+          "not the actual charge-offs or write-offs during the period",
+          "not the expected loss (EL = PD × LGD × EAD, which is a risk model output, not an accounting charge)",
+          "not the net interest income"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Non-negative for normal provisioning; can be negative for provision releases"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 100000000000,
+          "note": "Negative values represent provision releases/write-backs; very large values during financial crises"
+        },
+        "invalid_conditions": [
+          "No strict mathematical invalidity, but negative provisions (releases) produce negative cost of risk"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "average_gross_loans must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "average_gross_loans"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Cost of risk is typically expressed in basis points (multiply by 10,000) or as a percentage for reporting purposes. The raw output is a decimal ratio.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_loss_provision",
+          "average_gross_loans"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The provision and average loans should correspond to the same reporting period (e.g., annual provision divided by average annual loan balance) for the ratio to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_loss_provision",
+          "average_gross_loans"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Under IFRS 9 / CECL, provisions are forward-looking (expected credit losses), which may cause cost of risk to spike during economic downturns even before actual defaults materialize.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_loss_provision"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When loan_loss_provision = 0, cost of risk is 0 (no credit cost recognized).",
+      "When loan_loss_provision is negative (provision release), cost of risk is negative, indicating improving credit quality.",
+      "As average_gross_loans approaches 0, the ratio approaches infinity (degenerate portfolio).",
+      "A cost of risk above 0.05 (500 bps) typically indicates severe portfolio stress."
+    ]
+  }
+]

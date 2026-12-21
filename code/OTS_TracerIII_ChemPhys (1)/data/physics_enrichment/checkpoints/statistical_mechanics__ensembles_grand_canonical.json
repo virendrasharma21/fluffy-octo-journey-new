@@ -1,0 +1,588 @@
+[
+  {
+    "function_name": "grand_canonical_partition_function",
+    "function_context": "Computes the grand canonical partition function (Gibbs sum) Z_G = sum_N sum_i exp(-(E_i^(N) - mu*N)/(k_B*T)) by an explicit double sum over particle-number sectors and microstate energies.",
+    "params": {
+      "N_particles_array": {
+        "precise_description": "1D array of integer particle-number values N over which the grand sum runs (e.g. 0,1,2,...). Each N enters the Gibbs factor as a fugacity weight z^N = exp(mu*N/(k_B*T)) and must be aligned position-by-position with the rows of the energies container so that energies[k] is the spectrum for N = N_particles_array[k].",
+        "canonical_names": [
+          "particle number N",
+          "occupation number sectors"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the mean particle number \u003cN\u003e (this is the discrete index set being summed)",
+          "not a continuous variable (these are non-negative integer counts)",
+          "not the microstate index i (this labels N-particle sectors, not states within a sector)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative integers; upper truncation set by where Gibbs factors become negligible"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "very large N sectors for macroscopic systems, usually truncated"
+        },
+        "invalid_conditions": [
+          "negative N",
+          "non-integer particle counts",
+          "length mismatch with energies container"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute temperature of the reservoir in kelvin, entering through the thermal energy k_B*T = 1/beta that scales the Gibbs-factor exponent. It controls the sharpness of the Gibbs distribution: T -\u003e 0 selects the lowest E_i - mu*N states, high T flattens the weights toward the classical regime. Must be strictly positive since the code divides by k_B*T.",
+        "canonical_names": [
+          "temperature T",
+          "reservoir temperature"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a kinetic energy or period (this is thermodynamic temperature in K)",
+          "not the critical temperature",
+          "not the inverse temperature beta=1/(k_B*T)"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "physical equilibrium temperatures in kelvin"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "ultracold gases to stellar interiors"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (division by zero / negative absolute temperature)"
+        ]
+      },
+      "energies": {
+        "precise_description": "Ragged 2D container energies[N][i]: for each entry in N_particles_array it holds the array of microstate energies E_i (in joules) of the N-particle sector. These are the E_i in each Gibbs factor exp(-(E_i - mu*N)/(k_B*T)); their reference zero must be chosen consistently with mu_chem since only E_i - mu*N is physical. Index alignment with N_particles_array is by iteration position.",
+        "canonical_names": [
+          "microstate energy spectrum E_i^(N)",
+          "N-particle energy levels"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the free energy or grand potential (these are raw microstate energies)",
+          "not the chemical-potential-shifted energy E_i - mu*N (the subtraction is applied internally)",
+          "not a single energy (this is a ragged collection of spectra per N)"
+        ],
+        "valid_range": {
+          "min": -1e-10,
+          "max": 1e-10,
+          "note": "atomic/molecular energies in joules; sign relative to chosen zero"
+        },
+        "edge_range": {
+          "min": -0.00001,
+          "max": 0.00001,
+          "note": "macroscopic many-particle energies"
+        },
+        "invalid_conditions": [
+          "row count mismatch with N_particles_array",
+          "non-finite energy values"
+        ]
+      },
+      "mu_chem": {
+        "precise_description": "Chemical potential mu in joules, the reservoir-imposed energy cost of adding one particle and the Lagrange multiplier conjugate to particle number. It sets the fugacity z = exp(mu/(k_B*T)) and thereby the mean occupation; larger mu drives \u003cN\u003e up. For bosons mu must lie below the ground-state energy. Sign and magnitude are referenced to the same energy zero as the entries of energies.",
+        "canonical_names": [
+          "chemical potential mu",
+          "Fermi level (electrons)"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the total energy E_i (this is the per-particle conjugate field)",
+          "not the fugacity z itself (z = exp(mu/(k_B*T)))",
+          "not the mean energy or grand potential"
+        ],
+        "valid_range": {
+          "min": -1e-10,
+          "max": 1e-10,
+          "note": "joules, referenced to same zero as energies"
+        },
+        "edge_range": {
+          "min": -0.00001,
+          "max": 0.00001,
+          "note": "highly degenerate Fermi systems"
+        },
+        "invalid_conditions": [
+          "for bosons mu above the single-particle ground-state energy (divergent occupancy)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Temperature must be strictly positive for the thermal energy k_B*T to be a valid positive scale and to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0",
+        "judge_rubric": "Is the temperature strictly positive? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "N_particles_array and energies must be aligned position-by-position so energies[k] is the spectrum for N_particles_array[k].",
+        "binding": "hard",
+        "variables_bound": [
+          "N_particles_array",
+          "energies"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the particle-number list and the energy spectra index-aligned by position? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The energy reference zero for energies and mu_chem must be chosen consistently since only E_i - mu*N is physically meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "energies",
+          "mu_chem"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the microstate energies and the chemical potential referenced to the same energy zero? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "For bosonic systems the chemical potential must lie below the single-particle ground-state energy to avoid divergent occupation.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "mu_chem",
+          "energies"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "For a bosonic spectrum, is mu below the ground-state energy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T -\u003e 0: exponents diverge, sum collapses onto the lowest E_i - mu*N state (numerical overflow/underflow likely without log-sum-exp).",
+      "Large energy spectra or large N: bare exp can overflow to inf; log-sum-exp regularization advised.",
+      "mu very large positive: high-N Gibbs factors dominate and may overflow.",
+      "Empty arrays return Z_G = 0, which is unphysical (Z_G should be \u003e= 1 for N=0 sector with E=0)."
+    ]
+  },
+  {
+    "function_name": "particle_number_fluctuation_grand",
+    "function_context": "Computes the grand-canonical particle-number variance \u003c(Delta N)^2\u003e = k_B*T*(d\u003cN\u003e/dmu) by central-differencing a supplied callable \u003cN\u003e(mu), falling back to the classical Poisson result variance = \u003cN\u003e when no callable is given.",
+    "params": {
+      "N_avg": {
+        "precise_description": "Average particle number \u003cN\u003e (dimensionless count) used as the classical Poisson fallback variance = \u003cN\u003e when no callable is supplied, and as a natural scale for the fluctuation. Convention \u003cN\u003e \u003e= 0.",
+        "canonical_names": [
+          "mean particle number \u003cN\u003e"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the variance itself (this is the first moment, returned only in the Poisson fallback)",
+          "not an integer microstate count (this is the ensemble-averaged real-valued \u003cN\u003e)",
+          "not the chemical potential"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "non-negative mean occupation"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+60,
+          "note": "macroscopic particle numbers"
+        },
+        "invalid_conditions": [
+          "negative mean particle number"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute temperature in kelvin (T \u003e 0); sets the thermal energy k_B*T that multiplies the susceptibility d\u003cN\u003e/dmu, fixing the magnitude of thermal number fluctuations, and is the temperature held constant in the isothermal derivative (d\u003cN\u003e/dmu)_{T,V}.",
+        "canonical_names": [
+          "temperature T"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a kinetic energy (this is thermodynamic temperature in K)",
+          "not the critical temperature",
+          "not the inverse temperature beta"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "physical temperatures in kelvin"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "ultracold to stellar"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "Z_G": {
+        "precise_description": "Preferred: a Python callable returning the mean particle number \u003cN\u003e(mu) at fixed T and V, central-differenced to evaluate d\u003cN\u003e/dmu. If not callable it is treated as inert context (a grand-partition-function value) and the routine returns the Poisson fallback; physically it encodes the grand partition function Xi whose log-derivatives generate the cumulants of N.",
+        "canonical_names": [
+          "mean-occupation function \u003cN\u003e(mu)",
+          "grand partition function Xi"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the variance (this is the function whose derivative gives it)",
+          "not the energy spectrum",
+          "not the chemical potential (it is a function of mu)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+300,
+          "note": "either a callable or a positive Xi scalar"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+300,
+          "note": "large partition-function magnitudes"
+        },
+        "invalid_conditions": [
+          "a callable returning negative \u003cN\u003e",
+          "non-finite return values"
+        ]
+      },
+      "dmu": {
+        "precise_description": "Optional chemical-potential step in joules for the symmetric central difference (\u003cN\u003e(mu+dmu) - \u003cN\u003e(mu-dmu))/(2*dmu); defaults to ~1e-4*k_B*T, small enough to approximate the derivative yet large enough to avoid round-off. Controls the numerical accuracy of (d\u003cN\u003e/dmu)_{T,V}.",
+        "canonical_names": [
+          "finite-difference step dmu"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the chemical potential mu itself (this is an infinitesimal increment)",
+          "not a physical energy scale of the system (purely numerical)",
+          "not the thermal energy k_B*T (it defaults to a small fraction of it)"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e-20,
+          "note": "small joule increment, ~1e-4*k_B*T"
+        },
+        "edge_range": {
+          "min": 1e-35,
+          "max": 1e-18,
+          "note": "very fine or coarse differencing"
+        },
+        "invalid_conditions": [
+          "dmu = 0 (division by zero in the difference)",
+          "dmu so small that round-off dominates"
+        ]
+      },
+      "mu": {
+        "precise_description": "Chemical potential in joules at which the variance is evaluated; the field conjugate to particle number whose infinitesimal change drives particle exchange with the reservoir, entering via the activity z = exp(mu/(k_B*T)). It is the point about which the central difference of \u003cN\u003e(mu) is taken.",
+        "canonical_names": [
+          "chemical potential mu",
+          "Fermi level"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the differencing step dmu (this is the central point)",
+          "not the fugacity z = exp(mu/(k_B*T))",
+          "not the mean energy"
+        ],
+        "valid_range": {
+          "min": -1e-10,
+          "max": 1e-10,
+          "note": "joules"
+        },
+        "edge_range": {
+          "min": -0.00001,
+          "max": 0.00001,
+          "note": "degenerate systems"
+        },
+        "invalid_conditions": [
+          "for bosons mu above the ground-state energy"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Temperature must be strictly positive so k_B*T is a valid positive thermal scale.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0",
+        "judge_rubric": "Is the temperature strictly positive? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Fluctuation-dissipation theorem: the variance equals k_B*T times the isothermal-isochoric susceptibility (d\u003cN\u003e/dmu)_{T,V}, requiring T and V held fixed during the derivative.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "Z_G",
+          "mu"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the derivative d\u003cN\u003e/dmu taken at fixed temperature and volume (isothermal-isochoric)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The result is a non-negative variance (particles^2); a stable equilibrium system has d\u003cN\u003e/dmu \u003e= 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "Z_G",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the resulting number variance non-negative? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The Poisson fallback variance = \u003cN\u003e is only valid in the classical dilute (Maxwell-Boltzmann) regime, not for degenerate quantum gases.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "N_avg",
+          "Z_G"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "If the Poisson fallback is used, is the system in the classical/dilute regime? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "No callable supplied: returns float(N_avg), the classical Poisson variance = \u003cN\u003e.",
+      "Degenerate Fermi gas (\u003cN\u003e(mu) nearly flat at E_F): d\u003cN\u003e/dmu small, variance \u003c\u003c \u003cN\u003e (Pauli suppression).",
+      "Approaching BEC or a critical point: d\u003cN\u003e/dmu (compressibility) diverges, variance grows giant.",
+      "dmu too small: round-off error dominates the central difference; too large: truncation error.",
+      "T -\u003e 0: k_B*T prefactor vanishes, suppressing thermal fluctuations."
+    ]
+  },
+  {
+    "function_name": "grand_potential",
+    "function_context": "Computes the grand potential Omega = -k_B*T*ln(Z_G) for the ideal classical gas, using ln(Z_G) = \u003cN\u003e, so the result collapses to Omega = -N*k_B*T = -P*V.",
+    "params": {
+      "N": {
+        "precise_description": "Mean (expected) particle number \u003cN\u003e in the grand canonical ensemble (dimensionless count); for the ideal classical gas it equals ln(Z_G) = z*V/lambda^3, so it directly stands in for the log grand partition function. It is a derived quantity \u003cN\u003e = -(dOmega/dmu) controlled by the reservoir chemical potential and volume; must be non-negative.",
+        "canonical_names": [
+          "mean particle number \u003cN\u003e",
+          "log grand partition function ln(Z_G)"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an integer microstate count (this is the ensemble-averaged real-valued \u003cN\u003e)",
+          "not the grand partition function Z_G itself (it equals ln(Z_G) for the ideal gas)",
+          "not the pressure or grand potential"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "non-negative mean occupation"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+60,
+          "note": "macroscopic particle numbers"
+        },
+        "invalid_conditions": [
+          "negative mean particle number"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature in kelvin; sets the thermal energy scale k_B*T that multiplies the log-partition function, appears in the fugacity z = exp(mu/(k_B*T)) and the thermal de Broglie wavelength lambda ~ T^(-1/2), and is the natural variable of Omega via S = -(dOmega/dT). Must be positive.",
+        "canonical_names": [
+          "temperature T"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a kinetic energy (this is thermodynamic temperature in K)",
+          "not the critical temperature",
+          "not the inverse temperature beta"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "physical temperatures in kelvin"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "ultracold to stellar"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid only for the ideal classical (Maxwell-Boltzmann) gas, where ln(Z_G) = \u003cN\u003e exactly (z*V/lambda^3); not valid for interacting or degenerate quantum gases.",
+        "binding": "hard",
+        "variables_bound": [
+          "N",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the ideal classical (Maxwell-Boltzmann) gas assumed so that ln(Z_G) = \u003cN\u003e? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0",
+        "judge_rubric": "Is the temperature strictly positive? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mean particle number must be non-negative for a physical equilibrium gas.",
+        "binding": "hard",
+        "variables_bound": [
+          "N"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "N \u003e= 0",
+        "judge_rubric": "Is the mean particle number non-negative? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Omega = -P*V for a homogeneous single phase, so the returned value is negative for a stable gas (since N,T,k_B \u003e 0).",
+        "binding": "soft",
+        "variables_bound": [
+          "N",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the grand potential negative (as expected for a stable single-phase ideal gas)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N = 0: Omega = 0 (empty system).",
+      "T -\u003e 0: Omega -\u003e 0 (prefactor k_B*T vanishes), losing the equation-of-state content.",
+      "Large N or T: Omega magnitude grows linearly, no overflow concern for typical inputs.",
+      "Negative N (unphysical) would give positive Omega, signalling invalid input."
+    ]
+  },
+  {
+    "function_name": "fugacity_ideal_gas",
+    "function_context": "Computes the dimensionless fugacity (absolute activity) z = exp(mu/(k_B*T)) of the grand canonical ensemble from the chemical potential and temperature.",
+    "params": {
+      "T": {
+        "precise_description": "Absolute temperature T in kelvin (must be \u003e 0); it sets the thermal energy scale k_B*T against which the chemical potential is measured, defining beta = 1/(k_B*T) so that z = exp(beta*mu). Raising T at fixed mu drives z toward 1, while lowering T sharpens the distinction between classical and quantum-degenerate regimes.",
+        "canonical_names": [
+          "temperature T"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a kinetic energy (this is thermodynamic temperature in K)",
+          "not the critical/BEC temperature",
+          "not the inverse temperature beta = 1/(k_B*T)"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "physical temperatures in kelvin"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "ultracold gases to stellar interiors"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (division by zero / negative absolute temperature)"
+        ]
+      },
+      "mu": {
+        "precise_description": "Chemical potential mu in joules; the Gibbs free-energy cost of adding one particle, mu = (dG/dN)_{T,P} = (dF/dN)_{T,V}. It enters only through the dimensionless ratio mu/(k_B*T): mu \u003c 0 gives z \u003c 1 (dilute/non-degenerate), mu = 0 gives z = 1, mu \u003e 0 gives z \u003e 1. Sign and magnitude are set by the reservoir the system equilibrates with.",
+        "canonical_names": [
+          "chemical potential mu",
+          "Fermi level"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the fugacity z itself (z = exp(mu/(k_B*T)))",
+          "not the total or mean energy",
+          "not the activity coefficient (z is the absolute activity)"
+        ],
+        "valid_range": {
+          "min": -1e-10,
+          "max": 1e-10,
+          "note": "joules; sign relative to chosen zero"
+        },
+        "edge_range": {
+          "min": -0.00001,
+          "max": 0.00001,
+          "note": "highly degenerate Fermi systems with large positive mu"
+        },
+        "invalid_conditions": [
+          "for bosons mu above the ground-state energy (z \u003e 1 forbidden, signals BEC)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Temperature must be strictly positive so beta = 1/(k_B*T) is finite and positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0",
+        "judge_rubric": "Is the temperature strictly positive? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "For bosons the fugacity is bounded by 1 (mu below ground-state energy); z -\u003e 1 signals the onset of Bose-Einstein condensation. Fermions allow z \u003e\u003e 1 in the degenerate limit.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "mu",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "For a bosonic system, is the resulting fugacity at most 1 (mu below the ground state)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The small-z (z \u003c\u003c 1, large negative mu) limit is the classical non-degenerate Maxwell-Boltzmann regime; z near or above 1 indicates quantum degeneracy.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the regime classification (classical vs degenerate) consistent with the computed fugacity magnitude? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The exponent mu/(k_B*T) must be dimensionless, requiring mu and k_B*T in the same energy units (joules).",
+        "binding": "hard",
+        "variables_bound": [
+          "mu",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are mu and k_B*T in consistent energy units making the exponent dimensionless? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "mu = 0: z = 1 exactly.",
+      "mu \u003c\u003c 0 (large negative): z -\u003e 0, deep classical/dilute limit.",
+      "mu \u003e\u003e 0 with low T: z overflows to inf (extreme Fermi degeneracy) due to large exponent.",
+      "T -\u003e 0 at fixed mu: exponent diverges, z -\u003e 0 (mu\u003c0) or inf (mu\u003e0).",
+      "T -\u003e infinity: z -\u003e 1 regardless of mu sign."
+    ]
+  }
+]

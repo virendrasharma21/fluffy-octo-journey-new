@@ -1,0 +1,520 @@
+[
+  {
+    "function_name": "line_tension_contact_line",
+    "function_context": "Extracts the three-phase contact-line tension tau (in N) from a linear regression of measured cos(theta) versus 1/R for sessile micro/nanodroplets, returning tau = -gamma_LV * slope of the modified Young equation cos(theta) = cos(theta_Y) - tau/(gamma_LV*R).",
+    "params": {
+      "R_drop_array": {
+        "precise_description": "Array (or single float) of sessile-drop base radii R_i in metres, i.e. the radius of the circular three-phase solid-liquid-vapor contact line; these set the contact-line curvature kappa_i = 1/R_i used as the independent variable in the cos(theta)-vs-1/R fit. Values should span small to large radii to resolve both slope (tau/gamma_LV) and intercept (cos theta_Y).",
+        "canonical_names": [
+          "contact-line radius R",
+          "drop base radius",
+          "three-phase contact radius"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the spherical-cap radius of curvature of the liquid-vapor surface (this is the radius of the flat circular contact line on the substrate)",
+          "not the drop height or apex radius",
+          "not the curvature kappa itself (kappa = 1/R is derived internally)",
+          "not the molecular/precursor-film cutoff radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.0001,
+          "note": "nanometres to tens of micrometres, where line-tension curvature effects are measurable"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.01,
+          "note": "sub-nm (atomistic, continuum questionable) up to mm where the line term is negligibly small"
+        },
+        "invalid_conditions": [
+          "R_i \u003c= 0 (division by zero in 1/R)",
+          "fewer than 2 distinct points (cannot fit a line)",
+          "non-finite radii"
+        ]
+      },
+      "cos_theta_array": {
+        "precise_description": "Array (or single float) of measured cosines of the apparent contact angle theta_i at each corresponding radius R_i; dimensionless and physically bounded to [-1, 1]. These are the dependent-variable data fitted linearly against 1/R_i, with intercept = cos(theta_Y) and slope = -tau/gamma_LV. Element i must be paired with R_drop_array[i].",
+        "canonical_names": [
+          "cosine of apparent contact angle cos(theta)",
+          "cos theta_apparent"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the cosine of the macroscopic Young angle cos(theta_Y) (that is the fitted intercept, the R-\u003einf limit)",
+          "not the contact angle theta itself (this is its cosine)",
+          "not a dynamic/advancing/receding angle (this is the apparent equilibrium angle at each R)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "cosine of a physical angle in [0, pi]"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "endpoints correspond to complete wetting (1) and complete dewetting (-1)"
+        },
+        "invalid_conditions": [
+          "|cos theta| \u003e 1 (unphysical angle)",
+          "array length mismatch with R_drop_array"
+        ]
+      },
+      "gamma_lv": {
+        "precise_description": "Liquid-vapor surface tension gamma_LV of the droplet liquid against its own vapor, in N/m (= J/m^2), the LV term of Young's equation. It is the scale converting the fitted regression slope into a line tension via tau = -gamma_LV * slope. Must be a positive scalar (e.g. ~0.072 N/m for water-air).",
+        "canonical_names": [
+          "liquid-vapor surface tension gamma_LV",
+          "surface tension gamma"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the solid-liquid or solid-vapor interfacial tension",
+          "not the line tension tau (that is the output, units N not N/m)",
+          "not a 3D bulk pressure or energy density"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "typical liquids ~0.02-0.073 N/m; molten metals up to ~0.5 N/m"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1.5,
+          "note": "near-critical or surfactant-laden interfaces approach zero; some liquid metals exceed 1 N/m"
+        },
+        "invalid_conditions": [
+          "gamma_lv \u003c= 0 (no free surface energy scale)",
+          "non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The modified Young equation cos(theta) = cos(theta_Y) - tau/(gamma_LV*R) is linear in 1/R, so the data must follow this linear law; nonlinearity indicates breakdown (e.g. very small R where higher-order curvature or disjoining-pressure terms matter).",
+        "binding": "soft",
+        "variables_bound": [
+          "R_drop_array",
+          "cos_theta_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat cos(theta) as a linear function of 1/R consistent with the generalized Young/Boruvka-Neumann equation? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "At least two distinct (R, cos_theta) data points are required to perform the linear regression.",
+        "binding": "hard",
+        "variables_bound": [
+          "R_drop_array",
+          "cos_theta_array"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(R_drop_array) \u003e= 2",
+        "judge_rubric": "Were at least two data points provided? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Line tension matters only at micro/nanoscale; for macroscopic R the slope -\u003e 0 and tau is unresolvable, so radii must be small enough to expose the curvature term.",
+        "binding": "soft",
+        "variables_bound": [
+          "R_drop_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict line-tension effects to micro/nanodroplets rather than macroscopic drops? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "R_i -\u003e 0 makes 1/R_i blow up, dominating the fit and amplifying the line-tension term (numerically the largest leverage point).",
+      "R_i -\u003e infinity gives 1/R -\u003e 0, recovering the planar Young limit cos(theta_Y) as intercept; slope information vanishes.",
+      "If all R_i are nearly equal, the regression is ill-conditioned and slope (hence tau) is poorly determined.",
+      "R_i \u003c= 0 raises a division error / produces non-finite inv_R.",
+      "Fewer than 2 points raises ValueError."
+    ]
+  },
+  {
+    "function_name": "contact_angle_hysteresis",
+    "function_context": "Computes the contact-angle hysteresis Delta_theta = theta_a - theta_r (in radians) as the angular width of the metastable pinning band between the advancing and receding contact angles of a sessile drop.",
+    "params": {
+      "theta_advancing": {
+        "precise_description": "Advancing contact angle theta_a in radians, the maximum metastable angle the three-phase contact line sustains just before it depins and advances over fresh dry solid (upper edge of the pinning interval). Physically theta_a \u003e= theta_Y \u003e= theta_r and it enters the difference with a positive sign.",
+        "canonical_names": [
+          "advancing contact angle theta_a"
+        ],
+        "source_type": "measured",
+        "economic_type": "angle",
+        "is_not": [
+          "not the equilibrium/Young angle theta_Y (this is the larger metastable advancing bound)",
+          "not the receding angle theta_r",
+          "not a rate-dependent dynamic contact angle (Cox-Voinov); this is the quasi-static depinning threshold",
+          "not in degrees (radians here)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3.14159265,
+          "note": "0 to pi radians; physical contact angles"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 3.14159265,
+          "note": "near pi for superhydrophobic surfaces"
+        },
+        "invalid_conditions": [
+          "theta_advancing \u003c 0",
+          "theta_advancing \u003e pi",
+          "theta_advancing \u003c theta_receding (gives negative hysteresis)"
+        ]
+      },
+      "theta_receding": {
+        "precise_description": "Receding contact angle theta_r in radians, the minimum angle the three-phase line sustains just before it depins and recedes (dewets) the solid (lower edge of the pinning interval). Physically theta_r \u003c= theta_Y \u003c= theta_a and it is subtracted in the formula.",
+        "canonical_names": [
+          "receding contact angle theta_r"
+        ],
+        "source_type": "measured",
+        "economic_type": "angle",
+        "is_not": [
+          "not the equilibrium/Young angle theta_Y (this is the smaller metastable receding bound)",
+          "not the advancing angle theta_a",
+          "not the static deposited angle of a pinned drop",
+          "not in degrees (radians here)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3.14159265,
+          "note": "0 to pi radians"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 3.14159265,
+          "note": "can approach 0 on high-hysteresis/sticky surfaces"
+        },
+        "invalid_conditions": [
+          "theta_receding \u003c 0",
+          "theta_receding \u003e pi",
+          "theta_receding \u003e theta_advancing (gives negative hysteresis)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "For a physically ordered measurement the advancing angle is at least the receding angle, so the hysteresis is non-negative.",
+        "binding": "soft",
+        "variables_bound": [
+          "theta_advancing",
+          "theta_receding"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "theta_advancing \u003e= theta_receding",
+        "judge_rubric": "Is the advancing angle greater than or equal to the receding angle (non-negative hysteresis)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Both angles must lie in [0, pi] radians and represent quasi-static depinning thresholds, not rate-dependent dynamic contact angles.",
+        "binding": "hard",
+        "variables_bound": [
+          "theta_advancing",
+          "theta_receding"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0.0 \u003c= theta_receding \u003c= 3.141592653589793 and 0.0 \u003c= theta_advancing \u003c= 3.141592653589793",
+        "judge_rubric": "Are both contact angles in the physical range [0, pi] radians? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "theta_advancing == theta_receding gives Delta_theta = 0, the ideal Young surface with no hysteresis.",
+      "theta_advancing \u003c theta_receding yields an unphysical negative result (inputs reversed).",
+      "Inputs in degrees rather than radians silently inflate the numeric result by a factor of ~57.3."
+    ]
+  },
+  {
+    "function_name": "spreading_coeff",
+    "function_context": "Computes the Harkins spreading coefficient S = gamma_SV - gamma_SL - gamma_LV (in J/m^2), the thermodynamic driving force determining whether a liquid totally wets (S\u003e=0) or partially wets (S\u003c0) a substrate.",
+    "params": {
+      "gamma_lv": {
+        "precise_description": "Liquid-vapor surface tension gamma_LV of the free liquid surface, in J/m^2 (= N/m), the energy per unit area of the new liquid-vapor interface created when the drop spreads; subtracted in S and the normalizing scale relating S to the Young angle via S = gamma_LV(cos theta_Y - 1). Positive (e.g. ~0.072 N/m for water).",
+        "canonical_names": [
+          "liquid-vapor surface tension gamma_LV",
+          "surface tension gamma"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the solid-liquid or solid-vapor tension",
+          "not the spreading coefficient S itself",
+          "not the work of cohesion W_c = 2*gamma_LV (it is half of that)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "typical liquids 0.02-0.073 J/m^2"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1.5,
+          "note": "near-critical/surfactant-laden -\u003e 0; liquid metals \u003e 1"
+        },
+        "invalid_conditions": [
+          "gamma_lv \u003c= 0",
+          "non-finite"
+        ]
+      },
+      "gamma_sl": {
+        "precise_description": "Solid-liquid interfacial free energy gamma_SL in J/m^2 (= N/m), the excess free energy per unit area of the interface formed where liquid contacts the solid; subtracted in S because this interface is newly created upon spreading. Physically positive; lowered by surfactants/surface treatments that promote wetting.",
+        "canonical_names": [
+          "solid-liquid interfacial tension gamma_SL"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the liquid-vapor or solid-vapor tension",
+          "not the work of adhesion W_a",
+          "not a bulk solid surface energy in vacuum (it is the wetted-interface energy)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "non-negative interfacial energy, J/m^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "high-energy solids against poorly wetting liquids"
+        },
+        "invalid_conditions": [
+          "gamma_sl \u003c 0",
+          "non-finite"
+        ]
+      },
+      "gamma_sv": {
+        "precise_description": "Solid-vapor (solid-gas) interfacial free energy gamma_SV in J/m^2 (= N/m), the excess free energy per unit area of the bare solid surface in equilibrium with the vapor; the positive (energy-gaining) term in S since covering it removes this interface. Use the equilibrium value (gamma_S0 - pi_e) for the equilibrium spreading coefficient or the clean dry value for the initial one.",
+        "canonical_names": [
+          "solid-vapor interfacial tension gamma_SV",
+          "solid surface energy"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the solid-liquid tension gamma_SL",
+          "not the liquid-vapor tension gamma_LV",
+          "not the in-vacuum solid surface energy gamma_S0 unless spreading pressure pi_e is zero"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3,
+          "note": "low-energy polymers ~0.02 up to high-energy metals/oxides J/m^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "clean metals/ceramics can exceed 1 J/m^2"
+        },
+        "invalid_conditions": [
+          "gamma_sv \u003c 0",
+          "non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "All three inputs are interfacial free energies with the same units (J/m^2); S is dimensionally an energy per area, valid for a smooth, rigid, chemically homogeneous substrate in thermodynamic equilibrium.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma_lv",
+          "gamma_sl",
+          "gamma_sv"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were all three tensions treated as interfacial energies in consistent J/m^2 units for an ideal Young surface? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Sign of S sets the wetting regime: S\u003e0 total wetting (theta=0), S=0 wetting transition, S\u003c0 partial wetting with finite theta_Y where cos theta_Y = 1 + S/gamma_LV (requires -2*gamma_LV \u003c= S \u003c= 0 for a physical angle).",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_lv",
+          "gamma_sl",
+          "gamma_sv"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer interpret the sign of S as the wetting regime (total vs partial vs transition)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "S = 0 marks the wetting transition (theta_Y = 0 boundary).",
+      "S \u003e 0 (gamma_SV \u003e gamma_SL + gamma_LV) predicts complete spreading into a thin film.",
+      "S \u003c -2*gamma_LV would imply cos theta_Y \u003c -1, unphysical, signaling inconsistent tension inputs.",
+      "gamma_lv -\u003e 0 makes the cos theta_Y mapping singular (S/gamma_LV diverges)."
+    ]
+  },
+  {
+    "function_name": "young_dupre_adhesion",
+    "function_context": "Computes the work of adhesion per unit area W_a = gamma_SV + gamma_LV - gamma_SL (J/m^2) via the Dupre relation, optionally cross-checking it against the Young-Dupre form gamma_LV*(1+cos theta) when a contact angle is supplied.",
+    "params": {
+      "gamma_lv": {
+        "precise_description": "Liquid-vapor surface tension of the liquid against its own vapor, in N/m (= J/m^2); the most directly measurable tension and the overall energy scale of the Young-Dupre factorization W_a = gamma_LV*(1+cos theta). The liquid's cohesive work is W_coh = 2*gamma_LV. Must be positive.",
+        "canonical_names": [
+          "liquid-vapor surface tension gamma_LV",
+          "surface tension gamma"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the solid-liquid or solid-vapor tension",
+          "not the work of adhesion W_a (the output)",
+          "not the work of cohesion 2*gamma_LV"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "typical liquids 0.02-0.073 N/m"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1.5,
+          "note": "near-critical -\u003e 0; liquid metals \u003e 1"
+        },
+        "invalid_conditions": [
+          "gamma_lv \u003c= 0",
+          "non-finite"
+        ]
+      },
+      "gamma_sl": {
+        "precise_description": "Solid-liquid interfacial free energy (surface tension) in N/m (= J/m^2), the excess free energy per unit area of the wetted solid-liquid contact; enters the Dupre balance with a minus sign because separating the interface releases this stored energy. Positive and typically the largest single unknown, eliminated via Young's equation.",
+        "canonical_names": [
+          "solid-liquid interfacial tension gamma_SL"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the liquid-vapor or solid-vapor tension",
+          "not the work of adhesion",
+          "not the dry solid surface energy"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "non-negative interfacial energy J/m^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "high-energy solid / poorly wetting liquid"
+        },
+        "invalid_conditions": [
+          "gamma_sl \u003c 0",
+          "non-finite"
+        ]
+      },
+      "gamma_sv": {
+        "precise_description": "Solid-vapor (solid-air) interfacial free energy of the dry solid in equilibrium with the liquid's vapor, in N/m (= J/m^2); entered with a plus sign as one of the two bare surfaces created upon separation. Should strictly include any equilibrium spreading-pressure reduction from adsorbed vapor.",
+        "canonical_names": [
+          "solid-vapor interfacial tension gamma_SV",
+          "solid surface energy"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the solid-liquid tension gamma_SL",
+          "not the liquid-vapor tension gamma_LV",
+          "not the in-vacuum solid surface energy unless spreading pressure is zero"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3,
+          "note": "low-energy polymers to high-energy metals/oxides J/m^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "clean metals/ceramics can exceed 1 J/m^2"
+        },
+        "invalid_conditions": [
+          "gamma_sv \u003c 0",
+          "non-finite"
+        ]
+      },
+      "theta": {
+        "precise_description": "Optional equilibrium Young contact angle in radians, measured through the liquid from the solid surface to the liquid-vapor tangent at the three-phase line (0 = perfect wetting, pi/2 = neutral, pi = perfect non-wetting). When supplied it is only a consistency cross-check: the code recomputes W_a = gamma_LV*(1+cos theta) and asserts agreement with the tension-based value within tight tolerance.",
+        "canonical_names": [
+          "Young contact angle theta_Y",
+          "equilibrium contact angle"
+        ],
+        "source_type": "measured",
+        "economic_type": "angle",
+        "is_not": [
+          "not the advancing or receding angle (this is the unique equilibrium Young angle)",
+          "not an apparent angle on a rough/heterogeneous surface (assumes ideal Young surface)",
+          "not in degrees (radians)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3.14159265,
+          "note": "0 to pi radians"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 3.14159265,
+          "note": "endpoints are complete wetting and perfect non-wetting"
+        },
+        "invalid_conditions": [
+          "theta \u003c 0",
+          "theta \u003e pi",
+          "value inconsistent with the supplied tensions (triggers assertion failure)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes a smooth, rigid, chemically homogeneous, non-deformable solid in mechanical and thermodynamic equilibrium with negligible line tension, gravity, hysteresis, and roughness (no Wenzel/Cassie corrections).",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_lv",
+          "gamma_sl",
+          "gamma_sv",
+          "theta"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an ideal smooth rigid homogeneous Young surface with negligible line tension and hysteresis? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "When theta is provided it must be consistent with Young's equation cos(theta) = (gamma_SV - gamma_SL)/gamma_LV; otherwise an assertion fails.",
+        "binding": "hard",
+        "variables_bound": [
+          "gamma_lv",
+          "gamma_sl",
+          "gamma_sv",
+          "theta"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "theta is None or abs((gamma_sv + gamma_lv - gamma_sl) - gamma_lv*(1.0 + __import__('math').cos(theta))) \u003c= 1e-9 + 1e-6*abs(gamma_lv*(1.0 + __import__('math').cos(theta)))",
+        "judge_rubric": "Is the supplied contact angle consistent with the tensions via Young's equation within tolerance? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Physical wetting bounds: W_a in [0, 2*gamma_LV], where W_a = 0 at theta=pi (no wetting) and W_a = 2*gamma_LV at theta=0 (adhesion equals cohesion, complete wetting).",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_lv",
+          "gamma_sl",
+          "gamma_sv"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0.0 \u003c= (gamma_sv + gamma_lv - gamma_sl) \u003c= 2.0*gamma_lv",
+        "judge_rubric": "Is the resulting work of adhesion within the physical range [0, 2*gamma_LV]? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "theta = 0 gives W_a = 2*gamma_LV (complete wetting, adhesion = cohesion).",
+      "theta = pi gives W_a = 0 (perfect non-wetting).",
+      "theta = pi/2 gives W_a = gamma_LV.",
+      "Inconsistent (gamma, theta) inputs trigger the assertion failure.",
+      "W_a \u003e 2*gamma_LV would be unphysical (implies cos theta \u003e 1), signaling bad tension inputs."
+    ]
+  }
+]

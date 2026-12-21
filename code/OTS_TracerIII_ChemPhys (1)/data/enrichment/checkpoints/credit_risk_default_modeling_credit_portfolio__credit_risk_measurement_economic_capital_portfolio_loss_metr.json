@@ -1,0 +1,1053 @@
+[
+  {
+    "function_name": "credit_var",
+    "function_context": "Computes Credit Value-at-Risk (Credit VaR) as the difference between the loss quantile at a specified confidence level and the expected (mean) loss of a simulated portfolio loss distribution, representing the unexpected loss component of portfolio credit risk.",
+    "params": {
+      "alpha": {
+        "precise_description": "The confidence level for the Credit VaR calculation, representing the probability level at which the loss quantile is computed. For example, alpha=0.99 means the 99th percentile of the loss distribution is used. This is the same confidence level concept used in Basel II/III economic capital frameworks where typical values are 0.99 or 0.999.",
+        "canonical_names": [
+          "confidence level",
+          "VaR confidence level",
+          "quantile level"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the significance level (1 - alpha) used in hypothesis testing",
+          "not the asset correlation parameter rho in the Vasicek model",
+          "not a probability of default",
+          "not the tail probability (which would be 1 - alpha)"
+        ],
+        "valid_range": {
+          "min": 0.9,
+          "max": 0.9999,
+          "note": "Typical credit risk confidence levels range from 90% to 99.99%"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 0.99999,
+          "note": "Values below 0.9 are unusual but technically valid; extremely high values approach the maximum loss"
+        },
+        "invalid_conditions": [
+          "alpha \u003c= 0",
+          "alpha \u003e= 1",
+          "alpha is not a scalar"
+        ]
+      },
+      "loss_distribution": {
+        "precise_description": "An array of simulated portfolio credit losses, typically generated via Monte Carlo simulation of a credit portfolio model. Each element represents the total portfolio loss in one simulation scenario. Losses are expressed as positive values (a loss of $1M is represented as 1,000,000). This is the empirical loss distribution from which both the expected loss (mean) and the VaR quantile are extracted.",
+        "canonical_names": [
+          "simulated portfolio loss distribution",
+          "Monte Carlo loss scenarios",
+          "portfolio loss sample"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a single expected loss value",
+          "not a probability distribution function (it is a sample of realized losses)",
+          "not exposure paths (which represent mark-to-market values, not losses)",
+          "not returns or P\u0026L (losses here are positive values representing credit losses)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Portfolio losses are non-negative; the array should contain a sufficiently large number of scenarios for stable quantile estimation"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "All-zero array would yield zero Credit VaR; very small sample sizes produce unstable quantile estimates"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "array contains NaN values",
+          "array has fewer elements than required for meaningful quantile estimation at the given alpha"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Credit VaR = quantile(alpha) - E[loss], which isolates the unexpected loss component. This is consistent with the economic capital framework where expected loss is covered by provisions and unexpected loss by capital.",
+        "binding": "hard",
+        "variables_bound": [
+          "alpha",
+          "loss_distribution"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Credit VaR is defined as unexpected loss, not total loss. The expected loss is subtracted because it is assumed to be covered by loan loss reserves or pricing (spread income). This follows the Basel II/III convention for economic capital.",
+        "binding": "hard",
+        "variables_bound": [
+          "loss_distribution"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The loss distribution should be generated from a sufficiently large number of Monte Carlo scenarios (typically 10,000+) to ensure stable quantile estimation at high confidence levels.",
+        "binding": "soft",
+        "variables_bound": [
+          "loss_distribution",
+          "alpha"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all losses in the distribution are identical, Credit VaR is zero since quantile equals the mean.",
+      "If alpha approaches 1.0, the VaR quantile approaches the maximum simulated loss, and Credit VaR approaches max(loss) - mean(loss).",
+      "If the loss distribution contains only zeros, Credit VaR is zero.",
+      "With very few simulation paths, the quantile estimate at high alpha may be unreliable and jump discontinuously."
+    ]
+  },
+  {
+    "function_name": "loss_rate",
+    "function_context": "Computes the loss rate as the ratio of net credit losses to the average outstanding loan balance over a period, a standard banking metric used to assess the realized credit loss experience of a loan portfolio.",
+    "params": {
+      "average_loans": {
+        "precise_description": "The average outstanding loan balance over the measurement period, typically computed as the simple average of beginning and ending loan balances (or a time-weighted average). This serves as the denominator normalizing net credit losses to produce a rate. Expressed in currency units (e.g., dollars).",
+        "canonical_names": [
+          "average outstanding loan balance",
+          "average loan portfolio balance",
+          "average loans outstanding"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not the nominal exposure at a single point in time (it is an average over the period)",
+          "not the total committed credit facility amount (which includes undrawn portions)",
+          "not the face value of bonds in a portfolio",
+          "not the exposure at default (EAD) used in Basel IRB models"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be positive; represents the average loan book size in currency units"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "note": "Very small average loan balances are unusual but valid for small portfolios"
+        },
+        "invalid_conditions": [
+          "average_loans \u003c= 0",
+          "average_loans is zero (division by zero)"
+        ]
+      },
+      "net_credit_losses": {
+        "precise_description": "Net credit losses over the measurement period, defined as gross charge-offs (loans written off as uncollectible) minus recoveries on previously charged-off loans. This is the realized loss amount in currency units that the portfolio experienced during the period.",
+        "canonical_names": [
+          "net credit losses",
+          "net charge-offs",
+          "net loan losses"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not gross charge-offs (which do not net out recoveries)",
+          "not expected loss (which is a forward-looking probabilistic estimate)",
+          "not loan loss provisions or allowances (which are accounting reserves, not realized losses)",
+          "not loss given default (LGD), which is a percentage"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Typically non-negative; net losses are positive when charge-offs exceed recoveries"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "note": "Can be negative if recoveries exceed charge-offs in a period, producing a negative loss rate"
+        },
+        "invalid_conditions": [
+          "net_credit_losses is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The loss rate is an annualized or period-specific metric. If net_credit_losses covers a quarter, the result is a quarterly loss rate, not annualized unless explicitly adjusted.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_credit_losses",
+          "average_loans"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Loss rate = net_credit_losses / average_loans. The result is a dimensionless ratio (or percentage when multiplied by 100).",
+        "binding": "hard",
+        "variables_bound": [
+          "net_credit_losses",
+          "average_loans"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If net_credit_losses is zero, the loss rate is zero, indicating no realized credit losses.",
+      "If net_credit_losses is negative (recoveries exceed charge-offs), the loss rate is negative.",
+      "If average_loans approaches zero, the loss rate approaches infinity (division by near-zero denominator).",
+      "If both numerator and denominator are zero, the result is NaN."
+    ]
+  },
+  {
+    "function_name": "structural_credit_spread_approximation",
+    "function_context": "Estimates the credit spread implied by a Merton-style structural model of risky debt, derived from the relationship between the firm's total asset value, the present value of its debt, and its equity value, using the formula s = -ln[(D·e^{-rT} + E) / V_A] / T.",
+    "params": {
+      "T": {
+        "precise_description": "Time to maturity of the firm's debt in years. In the Merton (1974) structural model framework, this is the single maturity date at which the firm's debt obligation comes due and at which default can occur (in the basic Merton model, default only occurs at maturity). This parameter determines the horizon over which the credit spread is annualized.",
+        "canonical_names": [
+          "time to maturity",
+          "debt maturity",
+          "T"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the current time or valuation date",
+          "not the time to default (which is stochastic)",
+          "not the duration of the bond",
+          "not the tenor of a CDS contract"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "Typical corporate debt maturities range from a few months to 30 years"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 50,
+          "note": "Very short maturities can produce extreme spreads; very long maturities are unusual for corporate debt"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (logarithm division by zero or negative time)",
+          "T is NaN"
+        ]
+      },
+      "asset_value": {
+        "precise_description": "The total market value of the firm's assets (V_A) in the Merton structural model. Per Merton (1974), the firm's asset value equals the sum of the market value of equity and the market value of debt. This is typically unobservable and must be estimated, often by solving the Merton model equations using observed equity value and equity volatility.",
+        "canonical_names": [
+          "firm asset value",
+          "total asset value",
+          "V_A",
+          "enterprise value"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the book value of assets from accounting statements",
+          "not the equity value alone",
+          "not the face value of debt",
+          "not the market capitalization (which is only the equity component)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be strictly positive; represents the total value of the firm's assets"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "note": "Near-zero asset values imply the firm is essentially worthless"
+        },
+        "invalid_conditions": [
+          "asset_value \u003c= 0 (logarithm of non-positive number)",
+          "asset_value is NaN"
+        ]
+      },
+      "debt": {
+        "precise_description": "The face value (par value) of the firm's debt (D) in the Merton structural model. This is the contractual amount the firm must repay at maturity T. In the formula, it is discounted at the risk-free rate to obtain its present value D·e^{-rT}. Per Merton (1974), the firm is assumed to have a single zero-coupon debt issue.",
+        "canonical_names": [
+          "face value of debt",
+          "debt face value",
+          "default barrier",
+          "D"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the market value of debt (which reflects credit risk)",
+          "not the book value of total liabilities",
+          "not the loss given default",
+          "not the present value of debt (the discounting is done within the formula)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; represents the contractual obligation"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero debt implies no credit risk and the spread should be zero or near-zero"
+        },
+        "invalid_conditions": [
+          "debt \u003c 0",
+          "debt is NaN"
+        ]
+      },
+      "equity": {
+        "precise_description": "The market value of the firm's equity (E). In the Merton structural model, equity is viewed as a call option on the firm's assets with a strike price equal to the face value of debt. This is typically observable as the firm's market capitalization (share price × shares outstanding).",
+        "canonical_names": [
+          "market value of equity",
+          "equity value",
+          "market capitalization",
+          "E"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the book value of equity from the balance sheet",
+          "not the firm's total asset value",
+          "not the equity volatility",
+          "not the share price alone (it is price × shares outstanding)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; equity value cannot be negative due to limited liability"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero equity implies the firm is at or past the default boundary"
+        },
+        "invalid_conditions": [
+          "equity \u003c 0",
+          "equity is NaN"
+        ]
+      },
+      "risk_free_rate": {
+        "precise_description": "The continuously compounded risk-free interest rate (r) used to discount the face value of debt to its present value. In the Merton (1974) model, this is assumed constant. The formula uses continuous compounding: D·e^{-rT}. Typically proxied by the Treasury yield for the corresponding maturity.",
+        "canonical_names": [
+          "risk-free rate",
+          "risk-free interest rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the credit spread (which is what this function computes)",
+          "not the yield to maturity of the risky bond",
+          "not a discrete compounding rate (the formula uses continuous compounding via e^{-rT})",
+          "not the hazard rate or default intensity"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Typically between -5% and 20% in modern markets; negative rates are possible"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments such as hyperinflation or deeply negative rate regimes"
+        },
+        "invalid_conditions": [
+          "risk_free_rate is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The argument of the logarithm (D·e^{-rT} + E) / V_A must be positive. If this ratio exceeds 1, the spread is negative, which is economically unusual but mathematically possible if the sum of PV(debt) and equity exceeds asset value.",
+        "binding": "hard",
+        "variables_bound": [
+          "debt",
+          "risk_free_rate",
+          "T",
+          "equity",
+          "asset_value"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This approximation assumes a Merton-style single zero-coupon debt structure. It does not account for coupon payments, multiple debt tranches, or first-passage default (Black-Cox). As noted in the Encyclopedia of Financial Models, the basic Merton model assumes default can only occur at debt maturity.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "debt"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Under the Modigliani-Miller framework assumed in Merton's model, V_A = market value of equity + market value of debt. If the inputs are consistent with this identity, the spread reflects the credit risk premium. The formula uses continuous compounding throughout.",
+        "binding": "hard",
+        "variables_bound": [
+          "asset_value",
+          "equity",
+          "debt",
+          "risk_free_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The structural model assumes assets are perfectly liquid and traded in efficient markets with no transaction costs, as stated in the Encyclopedia of Financial Models. Violations of these assumptions (e.g., illiquid assets) may cause the approximation to be inaccurate.",
+        "binding": "soft",
+        "variables_bound": [
+          "asset_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If (D·e^{-rT} + E) / V_A = 1, the spread is exactly zero.",
+      "If (D·e^{-rT} + E) / V_A \u003e 1, the spread is negative, which is economically unusual.",
+      "If (D·e^{-rT} + E) / V_A approaches 0, the spread approaches positive infinity.",
+      "As T approaches 0, the spread can become very large or very small depending on the ratio, and division by near-zero T amplifies any deviation from 1 in the log argument.",
+      "If debt is zero, the formula reduces to s = -ln(E / V_A) / T, which should be near zero if E ≈ V_A."
+    ]
+  },
+  {
+    "function_name": "through_the_cycle_pd",
+    "function_context": "Computes the through-the-cycle (TTC) probability of default as the simple arithmetic mean of observed annual default rates over a long historical horizon spanning multiple business cycles, consistent with the 'through the cycle' concept described in the Encyclopedia of Financial Models where TTC PD represents a very long-term default probability that smooths cyclical variation.",
+    "params": {
+      "default_history": {
+        "precise_description": "An array-like of annual default rates (expressed as decimals, e.g., 0.02 for 2%) observed over a long time horizon that ideally spans multiple complete business cycles. Each element represents the realized default rate for a given year (or period) for a particular rating grade, sector, or portfolio. As described in the Encyclopedia of Financial Models, 'through the cycle' corresponds to approximately 30 years of historical experience, making this array ideally 20-30+ elements long.",
+        "canonical_names": [
+          "historical default rates",
+          "annual default frequencies",
+          "observed default rates"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not a point-in-time (PIT) probability of default (which reflects current economic conditions)",
+          "not a single-year default probability",
+          "not a cumulative default probability over multiple years",
+          "not a hazard rate or default intensity (which is an instantaneous rate)",
+          "not a credit score or rating (which must be mapped to default probabilities)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Each element is a default rate between 0 (no defaults) and 1 (all obligors defaulted)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Annual default rates above 50% are extremely rare even for the lowest-rated cohorts"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "contains negative values",
+          "contains values \u003e 1",
+          "array has too few elements to represent multiple business cycles (soft constraint)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "TTC PD is computed as a simple arithmetic mean of annual default rates. This assumes each year is equally weighted. Some practitioners use weighted averages or geometric means, but this implementation uses the arithmetic mean.",
+        "binding": "hard",
+        "variables_bound": [
+          "default_history"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The TTC PD concept assumes the historical sample spans at least one full business cycle (expansion and recession). As noted in the Encyclopedia of Financial Models, rating agencies report about 30 years of historical experience. Short histories biased toward expansions or recessions will produce biased TTC PD estimates.",
+        "binding": "soft",
+        "variables_bound": [
+          "default_history"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "TTC PD is used in Basel IRB models for capital allocation and is distinct from point-in-time (PIT) PD used in IFRS 9/CECL expected credit loss calculations. The Encyclopedia of Financial Models notes that TTC PD converges to the long-run default probability at the right-hand side of the term structure of default probabilities.",
+        "binding": "soft",
+        "variables_bound": [
+          "default_history"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all elements in default_history are identical, TTC PD equals that constant value.",
+      "If default_history contains a single element, TTC PD equals that single observation (no smoothing occurs).",
+      "If all elements are zero, TTC PD is zero, implying no historical defaults were observed.",
+      "An array with very few elements may not represent a full business cycle, making the TTC PD estimate unreliable."
+    ]
+  },
+  {
+    "function_name": "vasicek_one_factor_portfolio_loss_quantile",
+    "function_context": "Computes the conditional portfolio loss quantile under the Vasicek/Basel II single-factor Gaussian copula model for a homogeneous credit portfolio, using the formula L_alpha = LGD × Φ((Φ^{-1}(PD) + √ρ × Φ^{-1}(α)) / √(1-ρ)), which is the foundation of the Basel II IRB capital formula.",
+    "params": {
+      "alpha": {
+        "precise_description": "The quantile level (confidence level) for the portfolio loss distribution. In the Basel II IRB framework, this is set to 0.999 (99.9%), representing the loss level that is exceeded with only 0.1% probability over a one-year horizon. This is the supervisory confidence level for determining regulatory capital.",
+        "canonical_names": [
+          "confidence level",
+          "quantile level",
+          "Basel confidence level"
+        ],
+        "source_type": "institutional",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the probability of default PD",
+          "not the asset correlation parameter rho",
+          "not the significance level (1 - alpha)",
+          "not the recovery rate"
+        ],
+        "valid_range": {
+          "min": 0.95,
+          "max": 0.9999,
+          "note": "Basel II uses 0.999; economic capital models may use 0.99 to 0.9999"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 0.999999,
+          "note": "Values below 0.95 are unusual for capital calculations; values extremely close to 1 approach the worst-case scenario"
+        },
+        "invalid_conditions": [
+          "alpha \u003c= 0",
+          "alpha \u003e= 1"
+        ]
+      },
+      "lgd": {
+        "precise_description": "Loss Given Default (LGD), the fraction of exposure that is lost if default occurs, after accounting for recoveries. Expressed as a decimal (e.g., 0.45 means 45% loss). In the Basel II framework, LGD is either prescribed by the regulator (Foundation IRB) or estimated by the bank (Advanced IRB). Per the Encyclopedia of Financial Models, LGD = 1 - recovery rate.",
+        "canonical_names": [
+          "loss given default",
+          "LGD",
+          "severity"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the recovery rate (LGD = 1 - recovery rate)",
+          "not the probability of default",
+          "not the loss on default (LD = Pdirty - RR) as defined in the Encyclopedia of Financial Models for bond portfolios",
+          "not the expected loss (which is PD × LGD × EAD)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 means full recovery; 1 means total loss"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "LGD of 0 or 1 are boundary cases; Basel II Foundation IRB prescribes 0.45 for senior unsecured claims"
+        },
+        "invalid_conditions": [
+          "lgd \u003c 0",
+          "lgd \u003e 1"
+        ]
+      },
+      "pd_value": {
+        "precise_description": "The probability of default (PD) for the homogeneous portfolio, representing the unconditional one-year probability that an obligor defaults. In the Basel II IRB framework, this is the through-the-cycle or long-run average PD assigned to the rating grade. Expressed as a decimal (e.g., 0.01 for 1%).",
+        "canonical_names": [
+          "probability of default",
+          "PD",
+          "one-year default probability"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the hazard rate or default intensity (which is an instantaneous rate)",
+          "not the cumulative multi-year default probability",
+          "not the conditional default probability given a systematic factor realization",
+          "not the loss given default"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.5,
+          "note": "Basel II floors PD at 0.03% for most exposures; values above 50% are extremely rare"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 0.99,
+          "note": "PD near 0 produces near-zero loss quantile; PD near 1 produces loss quantile approaching LGD"
+        },
+        "invalid_conditions": [
+          "pd_value \u003c= 0 (Φ^{-1}(0) is -∞)",
+          "pd_value \u003e= 1 (Φ^{-1}(1) is +∞)"
+        ]
+      },
+      "rho": {
+        "precise_description": "The asset correlation parameter (ρ) in the single-factor Gaussian copula model, representing the sensitivity of each obligor's asset return to the common systematic risk factor. In the Basel II IRB framework, ρ is prescribed as a function of PD (e.g., ranging from 0.12 to 0.24 for corporate exposures). Higher ρ implies greater portfolio concentration risk and fatter tails in the loss distribution.",
+        "canonical_names": [
+          "asset correlation",
+          "rho",
+          "systematic risk factor loading squared",
+          "Basel asset correlation"
+        ],
+        "source_type": "institutional",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the default correlation between two obligors (which is a function of ρ and PD)",
+          "not the equity return correlation",
+          "not the factor loading itself (the factor loading is √ρ)",
+          "not the correlation between default and recovery rates"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "Basel II prescribes 0.12-0.24 for corporates; higher values for sovereign/bank exposures"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 0.99,
+          "note": "ρ near 0 implies independent defaults (loss quantile approaches PD×LGD); ρ near 1 implies perfect correlation (binary portfolio loss)"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (denominator √(1-ρ) must be positive and model requires positive correlation)",
+          "rho \u003e= 1 (division by zero in √(1-ρ))"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The formula L_alpha = LGD × Φ((Φ^{-1}(PD) + √ρ × Φ^{-1}(α)) / √(1-ρ)) is derived from the Vasicek (1987/2002) asymptotic single-factor model assuming an infinitely granular (perfectly diversified) portfolio where idiosyncratic risk is fully diversified away. The conditional default probability given the systematic factor is Φ((Φ^{-1}(PD) - √ρ × Z) / √(1-ρ)), and the quantile is obtained by setting Z = -Φ^{-1}(α).",
+        "binding": "hard",
+        "variables_bound": [
+          "pd_value",
+          "rho",
+          "alpha",
+          "lgd"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This formula assumes a homogeneous portfolio where all obligors have the same PD, LGD, and asset correlation. For heterogeneous portfolios, granularity adjustments or full Monte Carlo simulation are needed.",
+        "binding": "hard",
+        "variables_bound": [
+          "pd_value",
+          "lgd",
+          "rho"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The model assumes obligor asset returns follow a single-factor Gaussian copula structure. This is the foundation of the Basel II IRB approach. The Gaussian copula assumption has been criticized for underestimating tail dependence.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "pd_value"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "In Basel II, rho is a decreasing function of PD: ρ = 0.12 × (1 - e^{-50×PD})/(1 - e^{-50}) + 0.24 × (1 - (1 - e^{-50×PD})/(1 - e^{-50})) for corporate exposures. This function is not enforced here but is the regulatory convention.",
+        "binding": "soft",
+        "variables_bound": [
+          "rho",
+          "pd_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If rho approaches 0, the loss quantile approaches LGD × PD (independent defaults, fully diversified portfolio).",
+      "If rho approaches 1, √(1-ρ) approaches 0, causing the argument of Φ to approach ±∞, and the loss quantile approaches either 0 or LGD (binary outcome).",
+      "If PD is very small (e.g., 0.0001), Φ^{-1}(PD) is a large negative number, and the loss quantile is very small.",
+      "If alpha = 0.5, Φ^{-1}(0.5) = 0, and the formula simplifies to LGD × Φ(Φ^{-1}(PD) / √(1-ρ)).",
+      "If LGD = 0, the loss quantile is zero regardless of other parameters."
+    ]
+  },
+  {
+    "function_name": "z_spread",
+    "function_context": "Computes the Z-spread (zero-volatility spread), defined as the constant spread added to each point on the Treasury spot rate curve such that the sum of discounted cash flows (using continuous compounding) equals the bond's observed market price, solved numerically via root-finding.",
+    "params": {
+      "cash_flows": {
+        "precise_description": "An array of the bond's future cash flows in currency units, including periodic coupon payments and the final principal repayment. Each element corresponds to a cash flow at the time specified by the corresponding element in time_periods. For a standard fixed-rate bond, intermediate elements are coupon payments and the last element includes the final coupon plus par value.",
+        "canonical_names": [
+          "bond cash flows",
+          "coupon and principal payments",
+          "CF_t"
+        ],
+        "source_type": "contractual",
+        "economic_type": "array",
+        "is_not": [
+          "not the present values of cash flows (these are undiscounted future amounts)",
+          "not the yield or rate (these are currency amounts)",
+          "not a single lump-sum payment (it is an array of multiple payments)",
+          "not net cash flows after netting (these are gross bond payments)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Cash flows are non-negative for standard bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero intermediate cash flows are valid for zero-coupon bonds"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "all cash flows are zero (no solution exists)",
+          "length differs from time_periods or spot_rates"
+        ]
+      },
+      "initial_guess": {
+        "precise_description": "The initial guess for the Z-spread used to seed the numerical root-finding algorithm (Brent's method). Expressed as a decimal (e.g., 0.01 for 100 basis points). This parameter affects convergence speed but not the final result if the solution exists within the search bounds [-0.5, 5.0].",
+        "canonical_names": [
+          "initial guess",
+          "starting value"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the actual Z-spread (it is a starting point for the solver)",
+          "not the yield to maturity",
+          "not the credit spread from a structural model"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 5,
+          "note": "Should be within the solver's search bounds"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 5,
+          "note": "The implementation uses Brent's method with bounds [-0.5, 5.0], so the initial guess is less critical"
+        },
+        "invalid_conditions": [
+          "initial_guess is NaN"
+        ]
+      },
+      "market_price": {
+        "precise_description": "The current observed market price of the bond in currency units (dirty price, i.e., clean price plus accrued interest, or the full price at which the bond trades). The Z-spread is the constant spread that equates the present value of cash flows to this price. Must be consistent with the cash flow amounts (e.g., if cash flows assume $100 par, market_price should be on the same scale).",
+        "canonical_names": [
+          "market price",
+          "bond price",
+          "dirty price",
+          "full price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the par value or face value of the bond",
+          "not the clean price (unless accrued interest is zero)",
+          "not the present value computed from the model (it is the target the model must match)",
+          "not a yield or rate"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 200,
+          "note": "For a $100 par bond, typical prices range from deep discount to premium"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "Distressed bonds can trade at very low prices; some bonds trade at significant premiums"
+        },
+        "invalid_conditions": [
+          "market_price \u003c= 0",
+          "market_price is NaN"
+        ]
+      },
+      "spot_rates": {
+        "precise_description": "An array of continuously compounded Treasury (risk-free) spot rates corresponding to each cash flow date. Each element r_t is the zero-coupon yield for maturity t, derived from the Treasury yield curve. The Z-spread z is added to each spot rate so that the discounting uses (r_t + z) for each cash flow. Must have the same length as cash_flows and time_periods.",
+        "canonical_names": [
+          "Treasury spot rates",
+          "zero-coupon rates",
+          "risk-free spot rates",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not par yields or coupon-bearing bond yields",
+          "not forward rates",
+          "not the yield to maturity of the risky bond",
+          "not credit-adjusted rates (the Z-spread is the credit/liquidity adjustment)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Continuously compounded spot rates typically between -5% and 20%"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "length differs from cash_flows",
+          "contains NaN values"
+        ]
+      },
+      "time_periods": {
+        "precise_description": "An array of time periods in years corresponding to each cash flow date, measured from the valuation date. For example, [0.5, 1.0, 1.5, 2.0] for a bond with semi-annual coupons maturing in 2 years. Must have the same length as cash_flows and spot_rates.",
+        "canonical_names": [
+          "cash flow times",
+          "payment dates in years",
+          "time to cash flow",
+          "t"
+        ],
+        "source_type": "contractual",
+        "economic_type": "array",
+        "is_not": [
+          "not the bond's maturity (which is only the last element)",
+          "not the duration of the bond",
+          "not coupon periods in number of periods (these are in years)",
+          "not accrual periods"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Time periods must be positive; range from near-term to long-dated bonds"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short-dated or very long-dated bonds"
+        },
+        "invalid_conditions": [
+          "any element \u003c= 0",
+          "length differs from cash_flows",
+          "contains NaN values",
+          "not monotonically increasing (soft constraint)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Z-spread is defined by the equation: market_price = Σ CF_t × exp(-(r_t + z) × t). The implementation uses continuous compounding (exp function), not discrete compounding. This is consistent with the continuous-time formulation but differs from some market conventions that use semi-annual compounding.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "spot_rates",
+          "time_periods",
+          "market_price"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The arrays cash_flows, spot_rates, and time_periods must all have the same length, with each index i representing the same cash flow event.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "spot_rates",
+          "time_periods"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Z-spread assumes no optionality in the bond. For callable or putable bonds, the option-adjusted spread (OAS) should be used instead. The Z-spread equals the OAS only for option-free bonds.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "market_price"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The solver searches for z in [-0.5, 5.0]. If no root exists in this range (e.g., the market price is too low or too high relative to cash flows), the fallback minimizer finds the z that minimizes |PV - market_price|.",
+        "binding": "hard",
+        "variables_bound": [
+          "market_price",
+          "cash_flows",
+          "spot_rates",
+          "time_periods"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If market_price equals the sum of cash flows discounted at spot rates alone, the Z-spread is zero.",
+      "If market_price is very low (distressed bond), the Z-spread is very large.",
+      "If market_price exceeds the undiscounted sum of cash flows, no positive Z-spread solution exists; the solver may return a large negative spread or the fallback minimizer result.",
+      "If spot_rates are all zero and time_periods are all zero, the PV equals the sum of cash flows regardless of z, and no unique solution exists.",
+      "The Brent solver may fail if the function does not change sign in [-0.5, 5.0], triggering the fallback bounded minimizer."
+    ]
+  },
+  {
+    "function_name": "reduced_form_cds_hazard_relation",
+    "function_context": "Computes the approximate CDS spread under the reduced-form (intensity-based) credit risk framework, where the CDS spread is approximated as the product of the hazard rate (default intensity) and the loss given default, i.e., CDS spread ≈ λ × LGD.",
+    "params": {
+      "hazard_rate": {
+        "precise_description": "The hazard rate (default intensity) λ, representing the instantaneous conditional probability of default per unit time in the reduced-form framework. As described in the Encyclopedia of Financial Models, in intensity models the default time is the first jump of a Poisson (or Cox) process with intensity λ. This is a continuously compounded rate, not a discrete probability. Expressed as a decimal per annum (e.g., 0.02 for 2% per year).",
+        "canonical_names": [
+          "hazard rate",
+          "default intensity",
+          "lambda",
+          "instantaneous default rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the probability of default over a discrete period (PD), though for small values λ ≈ PD for a one-year horizon",
+          "not the CDS spread itself (which is λ × LGD under this approximation)",
+          "not the credit spread on a bond (which includes liquidity and other components)",
+          "not the risk-free interest rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Typical hazard rates range from near 0 for investment-grade to 0.20+ for distressed credits"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Extremely distressed credits can have very high hazard rates; zero implies no default risk"
+        },
+        "invalid_conditions": [
+          "hazard_rate \u003c 0 (negative default intensity is not meaningful)"
+        ]
+      },
+      "loss_given_default": {
+        "precise_description": "Loss Given Default (LGD), the fraction of the notional exposure that is lost upon default of the reference entity, after accounting for recovery. Expressed as a decimal (e.g., 0.60 means 60% loss, implying 40% recovery). In CDS markets, the standard assumption is often LGD = 0.60 (40% recovery) for senior unsecured corporate debt.",
+        "canonical_names": [
+          "loss given default",
+          "LGD",
+          "1 minus recovery rate",
+          "severity"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the recovery rate (LGD = 1 - recovery rate)",
+          "not the expected loss (which is PD × LGD × EAD)",
+          "not the CDS spread",
+          "not the loss on default (LD = Pdirty - RR) used in bond portfolio credit risk as defined in the Encyclopedia of Financial Models"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 means full recovery; 1 means total loss"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "CDS market convention typically assumes 0.60 for corporates; subordinated debt may have higher LGD"
+        },
+        "invalid_conditions": [
+          "loss_given_default \u003c 0",
+          "loss_given_default \u003e 1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The approximation CDS spread ≈ λ × LGD holds exactly for a flat hazard rate term structure with continuous premium payments and no accrued premium at default. For non-flat term structures or discrete premium payments, the relationship is approximate.",
+        "binding": "soft",
+        "variables_bound": [
+          "hazard_rate",
+          "loss_given_default"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This approximation applies to single-name CDS contracts under the reduced-form framework. It does not apply to index CDS, nth-to-default baskets, or other structured credit derivatives without modification.",
+        "binding": "hard",
+        "variables_bound": [
+          "hazard_rate",
+          "loss_given_default"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In the reduced-form framework, the hazard rate is specified under the risk-neutral measure, not the physical measure. Market-implied hazard rates from CDS spreads reflect risk-neutral default probabilities, which are typically higher than physical default probabilities due to the credit risk premium.",
+        "binding": "soft",
+        "variables_bound": [
+          "hazard_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The approximation assumes independence between the default process and recovery rate, consistent with the reduced-form modeling convention described in the Encyclopedia of Financial Models.",
+        "binding": "soft",
+        "variables_bound": [
+          "hazard_rate",
+          "loss_given_default"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If hazard_rate is zero, the CDS spread is zero (no default risk).",
+      "If loss_given_default is zero, the CDS spread is zero (full recovery, no loss upon default).",
+      "If loss_given_default is 1, the CDS spread equals the hazard rate (total loss upon default).",
+      "For very high hazard rates, the linear approximation becomes less accurate as the true CDS spread relationship is nonlinear."
+    ]
+  },
+  {
+    "function_name": "potential_future_exposure_pfe",
+    "function_context": "Computes Potential Future Exposure (PFE) as the specified quantile of a simulated distribution of future exposure values at a given future time point, used in counterparty credit risk measurement to estimate the near-worst-case exposure a firm faces from a counterparty.",
+    "params": {
+      "confidence_level": {
+        "precise_description": "The confidence level for the PFE quantile calculation, expressed as a decimal (e.g., 0.95 for the 95th percentile or 0.97 for the 97th percentile). PFE at this level represents the exposure amount that will not be exceeded with probability equal to the confidence level. The implementation converts this to a percentile by multiplying by 100 for use with np.percentile.",
+        "canonical_names": [
+          "PFE confidence level",
+          "quantile level",
+          "percentile level"
+        ],
+        "source_type": "institutional",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the probability of default",
+          "not the VaR confidence level for market risk (though the concept is analogous)",
+          "not the significance level (1 - confidence_level)",
+          "not the asset correlation parameter"
+        ],
+        "valid_range": {
+          "min": 0.9,
+          "max": 0.99,
+          "note": "Typical PFE confidence levels are 0.95 or 0.97 per regulatory and internal risk management standards"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 0.9999,
+          "note": "Values below 0.90 are unusual for PFE; values above 0.99 approach extreme tail exposure"
+        },
+        "invalid_conditions": [
+          "confidence_level \u003c= 0",
+          "confidence_level \u003e= 1"
+        ]
+      },
+      "exposure_paths": {
+        "precise_description": "An array of simulated exposure values at a specific future time point, with one value per Monte Carlo simulation path. Each element represents the positive mark-to-market value (or replacement cost) of a derivative portfolio or netting set at that future date under one simulated scenario. As described in the CVA context, these are typically generated via Monte Carlo simulation of underlying risk factors. Exposure values are typically floored at zero (only positive exposures represent credit risk to the counterparty).",
+        "canonical_names": [
+          "simulated exposure distribution",
+          "future exposure values",
+          "exposure at future date",
+          "Monte Carlo exposure paths"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the expected exposure (EE), which is the mean of this distribution",
+          "not the current exposure (which is today's mark-to-market, not a future simulation)",
+          "not the exposure at default (EAD) used in Basel IRB (which is a regulatory concept)",
+          "not a loss distribution (exposures are pre-default values, not losses)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Exposures are typically non-negative (floored at zero for uncollateralized positions); values depend on the notional and market conditions"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "All-zero exposures occur when the portfolio is deeply out-of-the-money in all scenarios"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "contains NaN values",
+          "insufficient number of paths for stable quantile estimation"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "PFE is computed at a specific future time point. A full PFE profile requires computing PFE at multiple future dates. This function computes PFE for a single time point.",
+        "binding": "hard",
+        "variables_bound": [
+          "exposure_paths"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The exposure_paths array should contain a sufficiently large number of Monte Carlo scenarios (typically 1,000-100,000) for stable quantile estimation at the specified confidence level.",
+        "binding": "soft",
+        "variables_bound": [
+          "exposure_paths",
+          "confidence_level"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "PFE is a counterparty credit risk metric. Exposure values are typically computed as max(V, 0) where V is the mark-to-market value, reflecting that credit risk exists only when the portfolio has positive value to the measuring party. Collateral agreements (CSAs) may reduce exposure.",
+        "binding": "soft",
+        "variables_bound": [
+          "exposure_paths"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all exposure values are zero, PFE is zero (no credit exposure in any scenario).",
+      "If all exposure values are identical, PFE equals that constant value.",
+      "If confidence_level is 0.5, PFE is the median exposure.",
+      "With very few simulation paths, the quantile estimate may be unstable and sensitive to individual scenarios.",
+      "If confidence_level approaches 1.0, PFE approaches the maximum simulated exposure."
+    ]
+  }
+]

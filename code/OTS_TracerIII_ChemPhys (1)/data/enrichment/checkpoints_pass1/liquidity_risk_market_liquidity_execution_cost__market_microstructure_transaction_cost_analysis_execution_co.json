@@ -1,0 +1,917 @@
+[
+  {
+    "function_name": "quoted_spread_pct",
+    "function_context": "Computes the quoted bid-ask spread as a percentage of the mid-price, which is the most fundamental measure of the cost of immediacy (round-trip transaction cost) in market microstructure, reflecting market maker compensation and prevailing liquidity conditions.",
+    "params": {
+      "ask": {
+        "precise_description": "The best (lowest) ask price currently displayed in the limit order book, representing the minimum price at which a market maker or limit order seller is willing to sell the security. This is the inside ask or best offer price at a specific point in time.",
+        "canonical_names": [
+          "best ask",
+          "inside ask",
+          "best offer",
+          "ask price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the last traded price (which may differ from the current ask)",
+          "not the volume-weighted average ask across multiple levels of the order book",
+          "not the ask price at a future time (that would be mid_price_future in realized spread)",
+          "not the execution price of a trade"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive; covers penny stocks to high-priced securities"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Very low-priced OTC securities or very high-priced shares like BRK.A"
+        },
+        "invalid_conditions": [
+          "ask \u003c= 0",
+          "ask \u003c bid (crossed market, though briefly possible in practice)",
+          "ask is NaN or null"
+        ]
+      },
+      "bid": {
+        "precise_description": "The best (highest) bid price currently displayed in the limit order book, representing the maximum price at which a market maker or limit order buyer is willing to purchase the security. This is the inside bid or national best bid at a specific point in time.",
+        "canonical_names": [
+          "best bid",
+          "inside bid",
+          "bid price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the last traded price",
+          "not the volume-weighted average bid across multiple depth levels",
+          "not the arrival price used in implementation shortfall calculations",
+          "not a theoretical fair value"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive; covers penny stocks to high-priced securities"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Very low-priced OTC securities or very high-priced shares"
+        },
+        "invalid_conditions": [
+          "bid \u003c= 0",
+          "bid \u003e ask (crossed market)",
+          "bid is NaN or null"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "ask \u003e= bid must hold for a valid (non-crossed) market; the mid-price (ask + bid) / 2 must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The quoted spread percentage is expressed as a decimal fraction (not basis points or percentage points). Multiply by 100 for percentage or by 10000 for basis points.",
+        "binding": "hard",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to any security with a two-sided quote (equities, bonds, FX, options). For securities without continuous two-sided quotes, the measure may not be meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When ask == bid (zero spread, locked market), the function returns 0.0, indicating zero cost of immediacy.",
+      "When both ask and bid approach zero, the mid-price approaches zero causing potential floating-point precision issues or division by near-zero.",
+      "If ask \u003c bid (crossed market), the function returns a negative value, which is economically anomalous."
+    ]
+  },
+  {
+    "function_name": "realized_spread",
+    "function_context": "Computes the realized spread as defined in market microstructure literature (e.g., Huang and Stoll, 1996), measuring the actual revenue earned by a liquidity provider by comparing the trade price to the midpoint at a future time (typically 5 minutes post-trade), thereby netting out adverse selection costs from the effective spread.",
+    "params": {
+      "mid_price_future": {
+        "precise_description": "The midpoint of the bid-ask spread at time t+Δ, where Δ is a fixed interval after the trade (commonly 5 minutes, 15 minutes, or 30 minutes). This future midpoint reflects the information content that has been incorporated into prices since the trade, and is used to decompose the effective spread into realized spread and adverse selection components.",
+        "canonical_names": [
+          "post-trade midpoint",
+          "future midquote",
+          "mid-price at t+delta"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the midpoint at the time of the trade (that is mid_price in effective_spread)",
+          "not the execution price of a subsequent trade",
+          "not the closing price of the day",
+          "not the arrival price used in implementation shortfall"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be a valid positive price"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Extreme prices for illiquid or high-priced securities"
+        },
+        "invalid_conditions": [
+          "mid_price_future \u003c= 0",
+          "mid_price_future is NaN"
+        ]
+      },
+      "side": {
+        "precise_description": "Trade direction indicator classifying whether the trade was buyer-initiated (+1) or seller-initiated (-1), typically determined by the Lee-Ready algorithm or similar trade classification methods. A buyer-initiated trade executes at or near the ask; a seller-initiated trade executes at or near the bid.",
+        "canonical_names": [
+          "trade direction",
+          "trade sign",
+          "aggressor side",
+          "Lee-Ready indicator"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "indicator",
+        "is_not": [
+          "not a continuous variable; it is strictly +1 or -1",
+          "not the position direction of a portfolio (long/short)",
+          "not the order side in implementation shortfall (which uses the same convention but different context)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Only values -1 and +1 are valid"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "No edge range beyond the two valid values"
+        },
+        "invalid_conditions": [
+          "side == 0",
+          "side is not in {-1, +1}"
+        ]
+      },
+      "trade_price": {
+        "precise_description": "The actual execution price of the trade at time t, which is the price at which the transaction was consummated. For buyer-initiated trades this is typically at or above the midpoint; for seller-initiated trades it is typically at or below the midpoint.",
+        "canonical_names": [
+          "execution price",
+          "trade price",
+          "transaction price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the midpoint price at the time of the trade",
+          "not the arrival price (decision price) used in implementation shortfall",
+          "not the average execution price across multiple fills",
+          "not the mid_price_future (post-trade midpoint)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be a valid positive traded price"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Extreme prices for illiquid or high-priced securities"
+        },
+        "invalid_conditions": [
+          "trade_price \u003c= 0",
+          "trade_price is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The factor of 2 in the formula (2 * side * (trade_price - mid_price_future)) makes the realized spread comparable to the effective spread (also scaled by 2), so that Effective Spread = Realized Spread + 2 * Adverse Selection Component.",
+        "binding": "hard",
+        "variables_bound": [
+          "side",
+          "trade_price",
+          "mid_price_future"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The time interval Δ between the trade and the future midpoint observation must be consistent across all trades in a sample for meaningful aggregation. Common choices are 5 minutes (Huang \u0026 Stoll) or 30 minutes.",
+        "binding": "soft",
+        "variables_bound": [
+          "mid_price_future"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "A positive realized spread indicates the market maker earned revenue after accounting for price movement; a negative realized spread indicates the market maker lost money due to adverse selection exceeding the quoted spread.",
+        "binding": "soft",
+        "variables_bound": [
+          "trade_price",
+          "mid_price_future",
+          "side"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If trade_price == mid_price_future, the realized spread is zero, meaning the market maker earned no profit from the trade.",
+      "If the price moves strongly against the market maker (adverse selection dominates), the realized spread becomes negative.",
+      "If side is incorrectly classified, the sign of the realized spread is inverted, leading to erroneous interpretation."
+    ]
+  },
+  {
+    "function_name": "implementation_shortfall",
+    "function_context": "Computes the implementation shortfall (IS) cost as defined by Perold (1988), measuring the total cost of executing a trade relative to the arrival price (decision price), expressed in currency units as the difference between the execution price and the arrival price scaled by trade direction and quantity.",
+    "params": {
+      "arrival_price": {
+        "precise_description": "The market price (typically the midpoint of the bid-ask spread) at the time the investment decision was made or the order was submitted to the trading desk. This is the benchmark price against which execution quality is measured in Perold's implementation shortfall framework. Also known as the decision price.",
+        "canonical_names": [
+          "arrival price",
+          "decision price",
+          "benchmark price",
+          "Perold benchmark"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the VWAP benchmark (which averages over the execution window)",
+          "not the closing price benchmark",
+          "not the execution price (which is the actual fill price)",
+          "not the mid_price_future used in realized spread calculations"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be a valid positive market price"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Extreme prices for illiquid or high-priced securities"
+        },
+        "invalid_conditions": [
+          "arrival_price \u003c= 0",
+          "arrival_price is NaN"
+        ]
+      },
+      "execution_price": {
+        "precise_description": "The average price at which the order was actually executed, potentially across multiple fills. This is the volume-weighted average execution price if the order was filled in multiple tranches. It represents the actual cost basis of the trade.",
+        "canonical_names": [
+          "average execution price",
+          "fill price",
+          "VWAP of fills"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the arrival price (benchmark at decision time)",
+          "not the trade_price of a single transaction in effective/realized spread",
+          "not the closing price",
+          "not a limit order price (which is the desired price, not the actual fill)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be a valid positive price"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Extreme prices for illiquid or high-priced securities"
+        },
+        "invalid_conditions": [
+          "execution_price \u003c= 0",
+          "execution_price is NaN"
+        ]
+      },
+      "quantity": {
+        "precise_description": "The total number of shares or units actually traded (filled quantity). This scales the per-share implementation shortfall into a total dollar cost of execution. It should be the absolute number of shares traded, with direction captured by the side parameter.",
+        "canonical_names": [
+          "shares traded",
+          "fill quantity",
+          "executed quantity"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the order quantity (which may be larger if partially filled)",
+          "not the dollar notional value of the trade",
+          "not the shares_traded used in dollar_volume (though conceptually similar, context differs)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000000000,
+          "note": "At least 1 share; upper bound for very large institutional orders"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000000,
+          "note": "Very large block trades in liquid markets"
+        },
+        "invalid_conditions": [
+          "quantity \u003c= 0",
+          "quantity is NaN",
+          "quantity is not a finite number"
+        ]
+      },
+      "side": {
+        "precise_description": "Trade direction indicator: +1 for a buy order and -1 for a sell order. For a buy, a higher execution price than arrival price represents a cost (positive IS); for a sell, a lower execution price than arrival price represents a cost. The sign convention ensures IS is positive when execution is unfavorable.",
+        "canonical_names": [
+          "trade direction",
+          "order side",
+          "buy/sell indicator"
+        ],
+        "source_type": "contractual",
+        "economic_type": "indicator",
+        "is_not": [
+          "not the Lee-Ready trade classification (which infers direction from tick data)",
+          "not a continuous variable",
+          "not the sign of the portfolio position"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Only values -1 and +1 are valid"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "No edge range beyond the two valid values"
+        },
+        "invalid_conditions": [
+          "side == 0",
+          "side is not in {-1, +1}"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The result is in currency units (e.g., dollars), not in percentage or basis points. To express as a percentage, divide by (arrival_price * quantity). Positive values indicate execution cost; negative values indicate execution gain (price improvement).",
+        "binding": "hard",
+        "variables_bound": [
+          "execution_price",
+          "arrival_price",
+          "quantity",
+          "side"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "For a buy (side=+1), IS \u003e 0 when execution_price \u003e arrival_price (slippage). For a sell (side=-1), IS \u003e 0 when execution_price \u003c arrival_price (slippage).",
+        "binding": "hard",
+        "variables_bound": [
+          "execution_price",
+          "arrival_price",
+          "side"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This simplified IS formula does not account for opportunity cost of unexecuted shares, commissions, or delay costs. The full Perold IS framework decomposes into delay cost, market impact, and opportunity cost.",
+        "binding": "soft",
+        "variables_bound": [
+          "execution_price",
+          "arrival_price",
+          "quantity",
+          "side"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If execution_price == arrival_price, IS is zero, indicating perfect execution at the benchmark.",
+      "If quantity is very large, the IS in dollar terms can be enormous even for small per-share slippage.",
+      "Negative IS (price improvement) is possible and valid, indicating the trader executed at a better price than the arrival benchmark."
+    ]
+  },
+  {
+    "function_name": "market_impact_breakeven",
+    "function_context": "Computes the breakeven alpha required to justify a trade given its total execution costs, expressed as a fraction of the trade's notional value; a trade is only profitable if the expected alpha exceeds this breakeven threshold.",
+    "params": {
+      "notional": {
+        "precise_description": "The total notional (dollar) value of the trade, computed as price times quantity. This is the denominator used to express execution costs as a fraction of trade size, enabling comparison of execution costs across trades of different sizes.",
+        "canonical_names": [
+          "trade notional",
+          "notional value",
+          "trade size in dollars"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the number of shares (that is quantity)",
+          "not the total execution cost",
+          "not the portfolio notional or AUM",
+          "not the market capitalization of the security"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000000,
+          "note": "Must be strictly positive; ranges from small retail trades to very large institutional trades"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Very small trades or extremely large sovereign/institutional trades"
+        },
+        "invalid_conditions": [
+          "notional \u003c= 0",
+          "notional is NaN"
+        ]
+      },
+      "total_execution_cost": {
+        "precise_description": "The total cost of executing the trade in currency units, including market impact (both temporary and permanent), commissions, fees, and any other explicit or implicit transaction costs. This is the numerator in the breakeven alpha calculation.",
+        "canonical_names": [
+          "total execution cost",
+          "total transaction cost",
+          "all-in execution cost"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not just the commission cost (it includes market impact)",
+          "not just the spread cost (it includes all cost components)",
+          "not the implementation shortfall (which is a specific benchmark-relative measure)",
+          "not expressed as a percentage (it is in currency units)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero if no costs; can be very large for illiquid block trades"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Extremely high costs for very illiquid securities or massive block trades"
+        },
+        "invalid_conditions": [
+          "total_execution_cost \u003c 0 (costs should be non-negative)",
+          "total_execution_cost is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The result is a dimensionless fraction (not percentage or basis points). Multiply by 10000 for basis points. The breakeven alpha represents the minimum expected return needed to cover execution costs.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_execution_cost",
+          "notional"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "notional must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "notional"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This is a single-trade breakeven analysis. For portfolio-level analysis, one would aggregate across all trades and consider correlation of alphas and costs.",
+        "binding": "soft",
+        "variables_bound": [
+          "total_execution_cost",
+          "notional"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If total_execution_cost == 0, the breakeven alpha is 0, meaning any positive alpha justifies the trade.",
+      "If notional approaches zero, the breakeven alpha approaches infinity, indicating the trade is not economically viable.",
+      "If total_execution_cost exceeds notional, the breakeven alpha exceeds 1 (100%), which is economically unrealistic for most strategies."
+    ]
+  },
+  {
+    "function_name": "effective_spread",
+    "function_context": "Computes the effective spread as 2 times the absolute deviation of the trade price from the prevailing midpoint, measuring the actual round-trip transaction cost incurred by a trader, which may differ from the quoted spread when trades execute inside or outside the quotes (price improvement or price worsening).",
+    "params": {
+      "mid_price": {
+        "precise_description": "The midpoint of the national best bid and offer (NBBO) at the time of the trade, computed as (best_bid + best_ask) / 2. This serves as the benchmark fair value against which the execution price is compared. It represents the prevailing equilibrium price at the moment of execution.",
+        "canonical_names": [
+          "midpoint",
+          "mid-price",
+          "midquote",
+          "NBBO midpoint"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the mid_price_future used in realized spread (which is the midpoint at t+Δ)",
+          "not the arrival price in implementation shortfall (which is the midpoint at order submission time)",
+          "not the last traded price",
+          "not the VWAP"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be a valid positive price"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Extreme prices for illiquid or high-priced securities"
+        },
+        "invalid_conditions": [
+          "mid_price \u003c= 0",
+          "mid_price is NaN"
+        ]
+      },
+      "trade_price": {
+        "precise_description": "The actual execution price of the individual trade. This is the price at which the transaction was consummated, which may be at, inside, or outside the quoted bid-ask spread depending on order type, market conditions, and execution venue.",
+        "canonical_names": [
+          "execution price",
+          "trade price",
+          "transaction price",
+          "fill price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the midpoint price (which is the benchmark)",
+          "not the average execution price across multiple fills (as in implementation shortfall)",
+          "not the quoted ask or bid price",
+          "not the arrival price"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be a valid positive traded price"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Extreme prices for illiquid or high-priced securities"
+        },
+        "invalid_conditions": [
+          "trade_price \u003c= 0",
+          "trade_price is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The factor of 2 converts the half-spread (one-way cost) to a full round-trip spread measure, making it directly comparable to the quoted spread. This follows the standard market microstructure convention.",
+        "binding": "hard",
+        "variables_bound": [
+          "trade_price",
+          "mid_price"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The effective spread is always non-negative due to the absolute value operation. It equals the quoted spread when trades execute exactly at the bid or ask, is less than the quoted spread when there is price improvement, and exceeds it when trades execute outside the quotes.",
+        "binding": "hard",
+        "variables_bound": [
+          "trade_price",
+          "mid_price"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The result is in the same currency units as the prices (not a percentage). To express as a percentage, divide by mid_price. This differs from quoted_spread_pct which returns a percentage.",
+        "binding": "hard",
+        "variables_bound": [
+          "trade_price",
+          "mid_price"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If trade_price == mid_price, the effective spread is 0, indicating the trade executed at the midpoint (maximum price improvement).",
+      "If trade_price is far from mid_price (e.g., block trade with large market impact), the effective spread can significantly exceed the quoted spread.",
+      "The absolute value ensures the measure is symmetric for buyer- and seller-initiated trades, unlike the realized spread which requires a side indicator."
+    ]
+  },
+  {
+    "function_name": "amihud_illiquidity",
+    "function_context": "Computes the Amihud (2002) illiquidity ratio as the time-series average of the daily ratio of absolute return to dollar trading volume, measuring the price impact per unit of trading volume; higher values indicate greater illiquidity and larger price impact per dollar traded.",
+    "params": {
+      "dollar_volume": {
+        "precise_description": "An array of dollar trading volumes for each period (typically daily), where each element equals price × shares traded for that period. This is the denominator in the Amihud ratio for each observation and represents the total dollar value of shares exchanged. Can be computed by the dollar_volume function (price * shares_traded).",
+        "canonical_names": [
+          "dollar volume",
+          "dollar trading volume",
+          "turnover in dollars",
+          "DVOL"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not share volume (number of shares traded without price weighting)",
+          "not the notional value of a single trade",
+          "not the market capitalization",
+          "not a single scalar value (it is an array matching the returns array)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000000,
+          "note": "Each element must be strictly positive to avoid division by zero; ranges from micro-cap daily volume to mega-cap daily volume"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Very illiquid micro-cap stocks may have extremely low daily dollar volume"
+        },
+        "invalid_conditions": [
+          "any element \u003c= 0 (division by zero)",
+          "array length differs from returns array",
+          "contains NaN or Inf"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array of asset returns for each period (typically daily simple or log returns), corresponding element-wise to the dollar_volume array. The absolute value of each return is used in the numerator of the Amihud ratio to capture the magnitude of price change regardless of direction.",
+        "canonical_names": [
+          "daily returns",
+          "asset returns",
+          "period returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not cumulative returns over the entire period",
+          "not excess returns (returns minus risk-free rate)",
+          "not annualized returns",
+          "not dollar P\u0026L (returns are fractional price changes)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Daily returns typically between -0.20 and 0.20; extreme values possible for volatile stocks"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme daily moves during market crashes or short squeezes"
+        },
+        "invalid_conditions": [
+          "array length differs from dollar_volume array",
+          "contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The returns and dollar_volume arrays must have the same length, with each element corresponding to the same time period (typically the same trading day).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "dollar_volume"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All elements of dollar_volume must be strictly positive to avoid division by zero. Days with zero trading volume should be excluded from the sample.",
+        "binding": "hard",
+        "variables_bound": [
+          "dollar_volume"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Amihud (2002) measure is typically computed over a period such as one month or one year of daily data. The units are |return| / dollar, so the measure has units of inverse dollars. It is often scaled (e.g., multiplied by 10^6) for readability.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "dollar_volume"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The measure assumes that price impact is proportional to volume, which is a simplification. It is most meaningful for cross-sectional comparisons of liquidity across securities or for time-series analysis of a single security's liquidity.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "dollar_volume"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are zero, the Amihud ratio is zero, indicating no price impact (perfectly liquid or no price movement).",
+      "If dollar_volume contains very small values, the ratio can become extremely large, indicating extreme illiquidity.",
+      "A single observation with very low dollar_volume can dominate the mean, making the measure sensitive to outliers; robust alternatives use the median.",
+      "If the arrays have length 1, the mean is just the single observation, providing no averaging benefit."
+    ]
+  },
+  {
+    "function_name": "dollar_volume",
+    "function_context": "Computes the dollar trading volume as the product of price and number of shares traded, providing a standardized measure of trading activity that accounts for price level differences across securities and is used as an input to the Amihud illiquidity ratio and Amivest liquidity ratio.",
+    "params": {
+      "price": {
+        "precise_description": "The price of the security for the period, typically the closing price, VWAP, or average of high and low prices for the trading day. This price is used to convert share volume into dollar volume for comparability across securities with different price levels.",
+        "canonical_names": [
+          "security price",
+          "closing price",
+          "average price",
+          "trade price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the bid or ask price specifically (it is a representative price for the period)",
+          "not the market capitalization (which is price × total shares outstanding)",
+          "not the notional value of a derivative contract",
+          "not the arrival price or execution price in TCA context"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive; covers penny stocks to high-priced securities"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 500000,
+          "note": "Very low-priced OTC stocks or very high-priced shares like BRK.A"
+        },
+        "invalid_conditions": [
+          "price \u003c= 0",
+          "price is NaN"
+        ]
+      },
+      "shares_traded": {
+        "precise_description": "The total number of shares (or units) traded during the period, representing the share volume or trading volume in units. This is the raw count of shares exchanged, before being converted to dollar terms by multiplying by price.",
+        "canonical_names": [
+          "share volume",
+          "trading volume",
+          "volume",
+          "shares traded"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not dollar volume (which is the output of this function)",
+          "not the number of trades (trade count)",
+          "not shares outstanding (total issued shares)",
+          "not the quantity in an individual order"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero on non-trading days; very large for liquid mega-cap stocks"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Extremely high volume during market events or for very liquid ETFs"
+        },
+        "invalid_conditions": [
+          "shares_traded \u003c 0",
+          "shares_traded is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Dollar volume = price × shares_traded. The result is in the same currency as the price input. Both inputs must be non-negative for a meaningful result.",
+        "binding": "hard",
+        "variables_bound": [
+          "price",
+          "shares_traded"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "When used as input to the Amihud illiquidity ratio, dollar_volume should be computed for the same period (typically daily) as the corresponding return observation.",
+        "binding": "soft",
+        "variables_bound": [
+          "price",
+          "shares_traded"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If shares_traded == 0, dollar_volume is 0, which will cause division by zero if used in the Amihud illiquidity ratio.",
+      "If price is very small (penny stock) and shares_traded is very large, the dollar volume may still be modest.",
+      "The function performs simple multiplication with no overflow protection; extremely large inputs could cause numerical overflow."
+    ]
+  },
+  {
+    "function_name": "liquidity_adjusted_var",
+    "function_context": "Computes liquidity-adjusted Value at Risk (LVaR) by adding a liquidation cost add-on to the standard VaR estimate, following the approach of Bangia et al. (1999) where the total risk measure accounts for both market risk (standard VaR) and the cost of liquidating the position under stressed market conditions.",
+    "params": {
+      "liquidation_cost_addon": {
+        "precise_description": "The add-on representing the expected cost of liquidating the position, typically computed as half the bid-ask spread multiplied by the position size (in currency units), potentially stressed to reflect wider spreads during market dislocations. This captures the exogenous liquidity risk component that standard VaR ignores.",
+        "canonical_names": [
+          "liquidity cost add-on",
+          "liquidation cost",
+          "spread-based liquidity adjustment",
+          "exogenous liquidity cost"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the standard VaR estimate (which captures market risk only)",
+          "not the bid-ask spread itself (it is the spread applied to the position size)",
+          "not the market impact cost of trading (though it may include it in some formulations)",
+          "not expressed as a percentage (it is in currency units matching var_estimate)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero for perfectly liquid positions; can be very large for illiquid concentrated positions"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Extremely illiquid positions or stressed market conditions"
+        },
+        "invalid_conditions": [
+          "liquidation_cost_addon \u003c 0 (costs should be non-negative)",
+          "liquidation_cost_addon is NaN"
+        ]
+      },
+      "var_estimate": {
+        "precise_description": "The standard Value at Risk estimate in currency units, representing the maximum expected loss at a given confidence level (e.g., 95% or 99%) over a specified holding period, computed without any liquidity adjustment. This captures pure market risk under the assumption of frictionless liquidation.",
+        "canonical_names": [
+          "Value at Risk",
+          "VaR",
+          "standard VaR",
+          "market risk VaR"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the liquidity-adjusted VaR (which is the output of this function)",
+          "not the Expected Shortfall / CVaR (which is the expected loss beyond VaR)",
+          "not expressed as a percentage of portfolio value (it is in currency units)",
+          "not the liquidation cost add-on"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Non-negative (VaR is typically reported as a positive loss amount); ranges from small single-position VaR to large portfolio VaR"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large portfolios or extreme market conditions"
+        },
+        "invalid_conditions": [
+          "var_estimate \u003c 0 (VaR as a loss should be non-negative in this convention)",
+          "var_estimate is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "LVaR = VaR + liquidation_cost_addon. This is an additive decomposition where market risk and liquidity risk are treated as separate, additive components. The result is always \u003e= var_estimate.",
+        "binding": "hard",
+        "variables_bound": [
+          "var_estimate",
+          "liquidation_cost_addon"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both var_estimate and liquidation_cost_addon must be expressed in the same currency units and for the same position/portfolio. The VaR convention here treats losses as positive numbers.",
+        "binding": "hard",
+        "variables_bound": [
+          "var_estimate",
+          "liquidation_cost_addon"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This simple additive approach assumes independence between market risk and liquidity risk. More sophisticated models (e.g., Bangia et al. 1999) may model the spread as stochastic and correlated with returns, leading to a non-additive adjustment.",
+        "binding": "soft",
+        "variables_bound": [
+          "var_estimate",
+          "liquidation_cost_addon"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The confidence level and holding period of the VaR estimate should be consistent with the liquidation horizon assumed in computing the liquidation cost add-on.",
+        "binding": "soft",
+        "variables_bound": [
+          "var_estimate",
+          "liquidation_cost_addon"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If liquidation_cost_addon == 0, the LVaR equals the standard VaR, implying the position is perfectly liquid.",
+      "If var_estimate == 0 (e.g., a risk-free position), the LVaR equals just the liquidation cost, capturing pure liquidity risk.",
+      "For very illiquid positions, the liquidation_cost_addon can dominate the total LVaR, indicating liquidity risk exceeds market risk."
+    ]
+  }
+]

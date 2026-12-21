@@ -1,0 +1,837 @@
+[
+  {
+    "function_name": "garch_11",
+    "function_context": "Fits a GARCH(1,1) model with a constant mean specification to a return series via maximum likelihood estimation, returning estimated parameters (omega, alpha, beta), the conditional volatility series, and residuals, as defined by Bollerslev (1986): σ²_t = ω + α·ε²_{t-1} + β·σ²_{t-1}.",
+    "params": {
+      "alpha": {
+        "precise_description": "The ARCH coefficient α in the GARCH(1,1) variance equation σ²_t = ω + α·ε²_{t-1} + β·σ²_{t-1}. It governs the weight placed on the most recent squared innovation (news impact). If None, it is estimated via maximum likelihood. Per the Encyclopedia of Financial Models, α must be positive and α + β \u003c 1 for weak stationarity.",
+        "canonical_names": [
+          "ARCH coefficient",
+          "alpha",
+          "α",
+          "a1"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not the GARCH persistence coefficient β",
+          "not the long-run variance intercept ω",
+          "not the asymmetry/leverage coefficient γ in GJR-GARCH",
+          "not the significance level in VaR calculations"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Must be non-negative; typically 0.01–0.20 for financial return series"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Values above 0.3 are unusual but possible in highly volatile series"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "α + β ≥ 1 violates weak stationarity (though IGARCH allows equality)"
+        ]
+      },
+      "beta": {
+        "precise_description": "The GARCH coefficient β in the GARCH(1,1) variance equation σ²_t = ω + α·ε²_{t-1} + β·σ²_{t-1}. It governs the persistence of the previous period's conditional variance in the current forecast. If None, it is estimated via maximum likelihood. Per Fabozzi/Rachev, typical values are 0.85–0.95 for daily financial data.",
+        "canonical_names": [
+          "GARCH coefficient",
+          "beta",
+          "β",
+          "b1"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not the ARCH coefficient α (which weights the squared innovation)",
+          "not the decay factor λ in RiskMetrics EWMA",
+          "not the intercept ω",
+          "not a regression beta/market sensitivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Must be non-negative; typically 0.80–0.98"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 0.999,
+          "note": "Very high persistence near IGARCH"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "α + β ≥ 1 violates weak stationarity"
+        ]
+      },
+      "omega": {
+        "precise_description": "The constant intercept ω in the GARCH(1,1) variance equation σ²_t = ω + α·ε²_{t-1} + β·σ²_{t-1}. It represents the weighted contribution of the long-run average variance. The unconditional variance equals ω/(1 − α − β) when α + β \u003c 1. If None, it is estimated via MLE. Note: because the implementation scales returns by 100, the internally estimated ω is in percentage-squared units.",
+        "canonical_names": [
+          "GARCH intercept",
+          "omega",
+          "ω",
+          "long-run variance weight",
+          "a0"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "other",
+        "is_not": [
+          "not the unconditional variance itself (which is ω/(1−α−β))",
+          "not the ARCH coefficient α",
+          "not the GARCH coefficient β",
+          "not a volatility level"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.01,
+          "note": "In decimal-return-squared units; very small positive number for daily returns"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "Larger values possible for highly volatile assets"
+        },
+        "invalid_conditions": [
+          "Negative values (variance must be positive)",
+          "Zero combined with α + β = 1 yields degenerate IGARCH"
+        ]
+      },
+      "returns": {
+        "precise_description": "A one-dimensional array or pandas Series of asset returns (in decimal form, e.g., 0.01 for 1%). The implementation internally scales these by 100 to percentage returns for the `arch` library, then rescales outputs back. These are the observed return series r_t from which the conditional mean residuals ε_t and conditional variance σ²_t are jointly estimated.",
+        "canonical_names": [
+          "asset returns",
+          "return series",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not percentage returns (the function multiplies by 100 internally)",
+          "not log prices (these must be differenced first)",
+          "not residuals from a prior model",
+          "not intraday returns (this is designed for daily or lower frequency)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Decimal returns; -1.0 represents total loss, values beyond ±0.5 are extreme for daily data"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme daily returns during crises"
+        },
+        "invalid_conditions": [
+          "Fewer than ~10 observations (MLE will not converge)",
+          "All identical values (zero variance, no GARCH effect)",
+          "Contains NaN or Inf values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "For weak stationarity of the GARCH(1,1) process, α + β \u003c 1 must hold. The unconditional variance is ω/(1 − α − β). Per the Encyclopedia of Financial Models, the process is strictly stationary if E[log(β + α·z²)] \u003c 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "alpha",
+          "beta",
+          "omega"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The implementation uses mean='Constant', meaning the conditional mean is estimated as a constant μ, and residuals are ε_t = r_t − μ. This differs from garch_11_v2 which uses mean='Zero'.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Returns are internally scaled by 100 to percentage form for the arch library, and outputs (conditional_volatility, residuals) are rescaled back by dividing by 100. The omega parameter is returned in percentage-squared units as estimated by the library.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "omega"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Parameters alpha, beta, omega appear in the signature but are not actually used in the implementation — the model always estimates all parameters via MLE regardless of supplied values.",
+        "binding": "hard",
+        "variables_bound": [
+          "alpha",
+          "beta",
+          "omega"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If α + β approaches 1, the model approaches IGARCH (integrated GARCH) with infinite unconditional variance but still strictly stationary.",
+      "If the return series has very few observations, MLE may fail to converge.",
+      "If returns are constant (zero variance), the optimizer will likely fail or produce degenerate parameters.",
+      "If alpha and beta are both near zero, the conditional variance collapses to a constant (no GARCH effect)."
+    ]
+  },
+  {
+    "function_name": "garch_11_v2",
+    "function_context": "Fits a GARCH(1,1) model with a zero-mean specification (no constant in the mean equation) and returns the one-step-ahead forecast variance in addition to estimated parameters and conditional volatility, as per σ²_t = ω + α·ε²_{t-1} + β·σ²_{t-1}.",
+    "params": {
+      "returns": {
+        "precise_description": "A one-dimensional array or pandas Series of asset returns in decimal form (e.g., 0.01 for 1%). The implementation scales by 100 internally for the arch library. Unlike garch_11, this variant uses mean='Zero', so the entire return is treated as the innovation (ε_t = r_t) with no constant mean subtracted.",
+        "canonical_names": [
+          "asset returns",
+          "return series",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not percentage returns (internally multiplied by 100)",
+          "not demeaned returns (the zero-mean assumption is imposed by the model)",
+          "not log prices",
+          "not intraday high-frequency returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Decimal returns"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme daily returns"
+        },
+        "invalid_conditions": [
+          "Fewer than ~10 observations",
+          "All identical values",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Weak stationarity requires α + β \u003c 1. The unconditional variance is ω/(1 − α − β).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Uses mean='Zero', meaning the conditional mean is forced to zero. All return variation is attributed to the innovation process. This is appropriate when returns are already demeaned or when the mean is negligible relative to volatility (common for daily data).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The forecast_variance is rescaled by dividing by 10000 (= 100²) to convert from percentage-squared back to decimal-squared units. The conditional_volatility is divided by 100.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The one-step-ahead forecast variance is computed as: σ²_{T+1} = ω + α·ε²_T + β·σ²_T, using the last observation's squared residual and conditional variance.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If α + β = 1 (IGARCH), the forecast variance does not mean-revert and multi-step forecasts grow linearly.",
+      "If the last observation has a very large squared residual, the forecast variance will spike due to the ARCH term.",
+      "With very short return series, MLE may not converge or may produce unreliable parameter estimates.",
+      "The forecast_variance is a single scalar for the next period only (horizon=1)."
+    ]
+  },
+  {
+    "function_name": "realized_variance",
+    "function_context": "Computes realized variance as the sum of squared intraday (high-frequency) log returns over a given period, providing a non-parametric, model-free estimator of ex-post integrated variance as proposed by Andersen and Bollerslev (1998).",
+    "params": {
+      "intraday_returns": {
+        "precise_description": "A one-dimensional array of intraday (high-frequency) log returns r_{t,i} for i = 1, ..., n within a single trading day or period. These are typically computed as log(P_{t,i}/P_{t,i-1}) at fixed intervals (e.g., 5-minute, 15-minute). Per Merton (1980) and the Encyclopedia of Financial Models, as sampling frequency increases, the sum of squared returns converges to the integrated variance of the diffusion process, though microstructure noise introduces bias at ultra-high frequencies.",
+        "canonical_names": [
+          "intraday returns",
+          "high-frequency returns",
+          "r_{t,i}",
+          "intraperiod returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not daily returns (these are sub-daily observations within a single period)",
+          "not simple/arithmetic returns (should be log returns for the realized variance theory to hold)",
+          "not overnight returns (typically excluded from intraday RV calculations)",
+          "not a time series of daily realized variances"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Intraday log returns are typically very small, on the order of basis points to tens of basis points"
+        },
+        "edge_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "Flash crash or extreme intraday moves"
+        },
+        "invalid_conditions": [
+          "Empty array (no returns to sum)",
+          "Contains NaN or Inf",
+          "Single observation (degenerate estimate)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Realized variance RV_t = Σ r²_{t,i} is a consistent estimator of integrated variance under the assumption of a continuous semimartingale price process, as the number of intraday observations n → ∞ and the sampling interval → 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "intraday_returns"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "At very high sampling frequencies (e.g., tick-by-tick), microstructure noise (bid-ask bounce, discrete prices) biases realized variance upward. Common practice uses 5-minute or 15-minute sampling to balance bias and variance.",
+        "binding": "soft",
+        "variables_bound": [
+          "intraday_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The result is not annualized — it represents the variance over the specific period covered by the intraday returns. To annualize, multiply by the number of trading days per year.",
+        "binding": "hard",
+        "variables_bound": [
+          "intraday_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all intraday returns are zero, realized variance is zero.",
+      "A single very large intraday return will dominate the sum of squares.",
+      "With only one observation, the realized variance equals that single return squared — a degenerate estimate.",
+      "Negative returns contribute equally to realized variance as positive returns of the same magnitude (squaring removes sign)."
+    ]
+  },
+  {
+    "function_name": "realized_volatility",
+    "function_context": "Computes realized volatility as the square root of realized variance (sum of squared intraday returns), providing a model-free estimate of the standard deviation of returns over the period covered by the high-frequency data, following Andersen and Bollerslev (1998).",
+    "params": {
+      "intraday_returns": {
+        "precise_description": "A one-dimensional array of intraday (high-frequency) returns r_{t,i} for i = 1, ..., n within a single trading day or period. These are typically log returns computed at regular intervals (e.g., 5-minute). The function squares each return, sums them, and takes the square root. This is mathematically equivalent to sqrt(realized_variance(intraday_returns)).",
+        "canonical_names": [
+          "intraday returns",
+          "high-frequency returns",
+          "r_{t,i}"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not daily returns",
+          "not a pre-computed volatility estimate",
+          "not overnight returns",
+          "not annualized returns"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Intraday returns are typically very small"
+        },
+        "edge_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "Extreme intraday moves during flash crashes"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Realized volatility = sqrt(Σ r²_{t,i}) = sqrt(RV_t). It is the L2 norm of the intraday return vector, which under the continuous semimartingale assumption converges to the square root of integrated variance.",
+        "binding": "hard",
+        "variables_bound": [
+          "intraday_returns"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Subject to the same microstructure noise bias as realized variance at ultra-high frequencies. The square root transformation does not eliminate this bias.",
+        "binding": "soft",
+        "variables_bound": [
+          "intraday_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The output is not annualized. It represents the volatility (standard deviation) over the specific intraday period. To annualize, multiply by sqrt(number of trading days per year).",
+        "binding": "hard",
+        "variables_bound": [
+          "intraday_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all intraday returns are zero, realized volatility is zero.",
+      "Always non-negative by construction (square root of sum of squares).",
+      "With a single observation, equals the absolute value of that return.",
+      "Very sensitive to outlier intraday returns due to squaring."
+    ]
+  },
+  {
+    "function_name": "historical_var",
+    "function_context": "Computes historical (non-parametric) Value at Risk from the empirical return distribution by taking the negative of the α-quantile of observed returns, yielding VaR as a positive loss amount at the specified significance level.",
+    "params": {
+      "alpha": {
+        "precise_description": "The significance level for the VaR calculation, representing the probability of losses exceeding the VaR threshold. For example, α = 0.05 corresponds to the 95% confidence VaR (5th percentile of the return distribution). The implementation computes np.percentile(returns, alpha * 100), so α = 0.05 extracts the 5th percentile. Per the Encyclopedia of Financial Models, the 1% VaR uses α = 0.01.",
+        "canonical_names": [
+          "significance level",
+          "VaR confidence level complement",
+          "tail probability",
+          "α"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the confidence level (which would be 1 − α = 0.95)",
+          "not the failure rate (which is the ex-post observed exceedance frequency)",
+          "not the ARCH coefficient alpha in GARCH models",
+          "not a decay factor"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "Typical values: 0.01, 0.025, 0.05, 0.10"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 0.25,
+          "note": "Very small alpha requires many observations for reliable estimation"
+        },
+        "invalid_conditions": [
+          "alpha ≤ 0 (no valid quantile)",
+          "alpha ≥ 1 (not a valid probability)",
+          "alpha = 0 (minimum of the sample, not a proper VaR)"
+        ]
+      },
+      "returns": {
+        "precise_description": "A one-dimensional array or pandas Series of historical portfolio or asset returns (in decimal form). These represent the empirical return distribution from which the quantile is extracted. Per Fabozzi/Rachev, the statistical definition of VaR at level α is the empirical quantile at (1 − α) × 100%, but this implementation uses α directly as the left-tail probability (e.g., α = 0.05 means the 5th percentile).",
+        "canonical_names": [
+          "historical returns",
+          "portfolio returns",
+          "return series"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not simulated returns (that would be Monte Carlo VaR)",
+          "not GARCH-filtered standardized residuals",
+          "not P\u0026L in currency units (these are returns/rates)",
+          "not cumulative returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Decimal returns; -1.0 is total loss, positive values can be large for long horizons"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical range for daily returns"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Contains NaN",
+          "Fewer observations than 1/alpha (quantile estimation unreliable)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "VaR is returned as a positive number representing a loss. The implementation negates the quantile: VaR = -percentile(returns, α × 100). This convention assumes losses correspond to negative returns.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "alpha"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The number of historical observations should be sufficiently large relative to 1/α. For α = 0.01, at least 100 observations are needed for the quantile to be meaningful; 250+ (one year of daily data) is standard practice.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "alpha"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Historical simulation VaR makes no distributional assumptions — it uses the full empirical distribution including fat tails and skewness. However, it assumes the historical period is representative of future risk, which may not hold during regime changes.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Uses numpy's percentile function with linear interpolation by default. For small samples, the exact quantile depends on the interpolation method.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "alpha"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If alpha is very small (e.g., 0.001) and the sample is small, the VaR will be the minimum (most negative) return in the sample.",
+      "If all returns are positive, the VaR will be negative (indicating no loss at that confidence level).",
+      "If all returns are identical, VaR equals the negative of that return regardless of alpha.",
+      "With a single observation, VaR equals the negative of that observation for any alpha."
+    ]
+  },
+  {
+    "function_name": "riskmetrics_covariance",
+    "function_context": "Estimates the time-varying covariance matrix using the RiskMetrics EWMA (Exponentially Weighted Moving Average) approach, where Σ_t = λ·Σ_{t-1} + (1−λ)·r_t·r_t', as described in the JPMorgan RiskMetrics methodology with the standard daily decay factor of λ = 0.94.",
+    "params": {
+      "decay_factor": {
+        "precise_description": "The EWMA decay factor λ (lambda) controlling the exponential weighting of past observations in the covariance update Σ_t = λ·Σ_{t-1} + (1−λ)·r_t·r_t'. Per the RiskMetrics specification (Fabozzi/Rachev), the standard value is λ = 0.94 for daily data and λ = 0.97 for monthly data. Higher λ gives more weight to historical covariance (slower adaptation); lower λ gives more weight to recent observations (faster adaptation). The effective window length is approximately 1/(1−λ), so λ = 0.94 corresponds to roughly 17 days.",
+        "canonical_names": [
+          "decay factor",
+          "lambda",
+          "λ",
+          "EWMA smoothing parameter",
+          "RiskMetrics lambda"
+        ],
+        "source_type": "assumed",
+        "economic_type": "weight",
+        "is_not": [
+          "not the GARCH coefficient β (though mathematically similar in the univariate IGARCH case)",
+          "not the ARCH coefficient α",
+          "not a correlation coefficient",
+          "not a half-life parameter (half-life = ln(2)/ln(1/λ))"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 0.999,
+          "note": "Practical range; 0.94 is standard for daily, 0.97 for monthly"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 0.9999,
+          "note": "Very low λ makes the estimate depend almost entirely on the last observation; very high λ makes it nearly static"
+        },
+        "invalid_conditions": [
+          "λ ≤ 0 (weights become negative)",
+          "λ ≥ 1 (no weight on new observations, covariance never updates)",
+          "λ \u003e 1 (explosive weighting)"
+        ]
+      },
+      "returns": {
+        "precise_description": "A two-dimensional array or DataFrame of asset returns with shape (T × N), where T is the number of time periods (rows) and N is the number of assets (columns). Each row represents the vector of returns for all N assets at a given time t. These are used to compute the outer product r_t · r_t' at each step. The implementation initializes the covariance matrix with the outer product of the first observation and then recursively updates.",
+        "canonical_names": [
+          "multivariate return series",
+          "asset return matrix",
+          "r_t vector"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not a single asset's return series (must be 2D with multiple assets)",
+          "not a pre-computed covariance matrix",
+          "not demeaned returns (the implementation does not subtract means)",
+          "not correlation matrix inputs"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Each element is a decimal return; typical daily returns are within ±0.10"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme daily returns during crises"
+        },
+        "invalid_conditions": [
+          "Fewer than 2 time periods (T \u003c 2)",
+          "Single asset (N = 1, though technically works as 1×1 matrix)",
+          "Contains NaN or Inf",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The RiskMetrics EWMA model is equivalent to an IGARCH(1,1) with ω = 0, α = 1 − λ, β = λ, and α + β = 1. This means the unconditional variance is undefined (infinite), and the model does not mean-revert. Per Fabozzi/Rachev, this is the basic RiskMetrics specification.",
+        "binding": "hard",
+        "variables_bound": [
+          "decay_factor"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The implementation does NOT demean the returns before computing outer products. This means the covariance estimate includes the squared mean effect. For returns with near-zero mean (typical for daily data), this is negligible, but for longer horizons it introduces bias.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The covariance matrix initialization uses the outer product of the first observation r_0·r_0', which is a rank-1 matrix. The matrix becomes full-rank only after N or more observations with linearly independent return vectors.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The resulting covariance matrix is guaranteed to be positive semi-definite because it is a convex combination of positive semi-definite matrices (outer products are PSD, and the recursion preserves PSD).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "decay_factor"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If T = 1, the covariance matrix is simply the outer product of the single return vector (rank-1 matrix).",
+      "If decay_factor is very close to 1 (e.g., 0.999), the covariance matrix changes very slowly and is dominated by early observations.",
+      "If decay_factor is very close to 0, the covariance matrix is essentially the outer product of the last observation only.",
+      "If all returns for an asset are zero, the corresponding row and column of the covariance matrix will be zero.",
+      "The returned matrix is the covariance estimate as of the last observation (time T), not a series of matrices."
+    ]
+  },
+  {
+    "function_name": "gjr_garch",
+    "function_context": "Fits the GJR-GARCH(1,1,1) model of Glosten, Jagannathan, and Runkle (1993) with a constant mean, capturing asymmetric volatility response where negative shocks have a larger impact on future variance: σ²_t = ω + α·ε²_{t-1} + γ·I(ε_{t-1}\u003c0)·ε²_{t-1} + β·σ²_{t-1}.",
+    "params": {
+      "returns": {
+        "precise_description": "A one-dimensional array or pandas Series of asset returns in decimal form (e.g., 0.01 for 1%). The implementation scales by 100 internally for the arch library. The GJR-GARCH model is fitted with p=1 (one ARCH lag), o=1 (one asymmetric/leverage lag), q=1 (one GARCH lag), and mean='Constant'. Per the Encyclopedia of Financial Models, this model adds the leverage term γ·I(ε\u003c0)·ε² to capture the empirical finding that negative returns forecast higher volatility than positive returns of equal magnitude.",
+        "canonical_names": [
+          "asset returns",
+          "return series",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not percentage returns (internally multiplied by 100)",
+          "not standardized residuals",
+          "not log prices",
+          "not intraday returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Decimal returns"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme daily returns"
+        },
+        "invalid_conditions": [
+          "Fewer than ~15 observations (more parameters to estimate than GARCH(1,1))",
+          "All identical values",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Per the Encyclopedia of Financial Models (Glosten, Jagannathan, Runkle 1993), the stationarity condition for GJR-GARCH is α + β + γ/2 \u003c 1. The γ/2 term arises because the indicator I(ε\u003c0) activates with probability 1/2 under symmetric innovations.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "If γ \u003e 0, negative innovations ('bad news') increase conditional variance more than positive innovations of the same magnitude, capturing the leverage effect commonly observed in equity markets.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The conditional_volatility output is rescaled by dividing by 100 to convert from percentage units back to decimal units. The omega parameter is returned in the arch library's internal percentage-squared units.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Uses mean='Constant', so a constant conditional mean μ is estimated and subtracted before computing the variance equation residuals.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If γ = 0, the model reduces to the standard symmetric GARCH(1,1).",
+      "If γ \u003c 0 (unusual), positive shocks would increase variance more than negative shocks — opposite of the typical leverage effect.",
+      "If α + β + γ/2 approaches 1, the process approaches integrated GJR-GARCH with no mean reversion in variance.",
+      "With very few negative returns in the sample, the leverage parameter γ may be poorly identified.",
+      "The conditional_volatility series starts after initial observations needed for the recursion."
+    ]
+  },
+  {
+    "function_name": "monte_carlo_var",
+    "function_context": "Computes Value at Risk via Monte Carlo simulation by fitting a normal distribution (using sample mean and standard deviation) to historical returns, generating n_simulations random draws, and extracting the α-quantile as the VaR loss amount.",
+    "params": {
+      "confidence_level": {
+        "precise_description": "The confidence level for the VaR calculation, expressed as a probability (e.g., 0.95 for 95% VaR). The implementation converts this to a tail probability α = 1 − confidence_level and extracts the (α × 100)-th percentile of the simulated returns. For example, confidence_level = 0.95 means VaR at the 5th percentile; confidence_level = 0.99 means VaR at the 1st percentile.",
+        "canonical_names": [
+          "VaR confidence level",
+          "confidence level",
+          "1 − α"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the significance level α (which is 1 − confidence_level)",
+          "not the alpha parameter in historical_var (which is the tail probability directly)",
+          "not the ARCH coefficient alpha",
+          "not a probability of default"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 0.999,
+          "note": "Typical values: 0.90, 0.95, 0.99"
+        },
+        "edge_range": {
+          "min": 0.75,
+          "max": 0.9999,
+          "note": "Very high confidence levels require many simulations for stable estimates"
+        },
+        "invalid_conditions": [
+          "confidence_level ≤ 0",
+          "confidence_level ≥ 1",
+          "confidence_level \u003c 0.5 (not meaningful as a VaR confidence level)"
+        ]
+      },
+      "n_simulations": {
+        "precise_description": "The number of Monte Carlo random draws from the calibrated normal distribution N(μ, σ²). More simulations reduce the sampling error in the VaR estimate. The default of 10,000 is standard practice; for extreme quantiles (e.g., 99.9% VaR), more simulations are needed for convergence.",
+        "canonical_names": [
+          "number of simulations",
+          "Monte Carlo sample size",
+          "simulation count"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of historical observations",
+          "not the number of assets",
+          "not the forecast horizon",
+          "not the number of bootstrap resamples"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "1,000 minimum for reasonable accuracy; 10,000 is standard default"
+        },
+        "edge_range": {
+          "min": 100,
+          "max": 100000000,
+          "note": "Very few simulations give noisy estimates; very many are computationally expensive"
+        },
+        "invalid_conditions": [
+          "n_simulations ≤ 0",
+          "Non-integer values",
+          "n_simulations \u003c 1/(1 − confidence_level) means the tail may have zero observations"
+        ]
+      },
+      "returns": {
+        "precise_description": "A one-dimensional array of historical portfolio or asset returns (in decimal form) used to calibrate the Monte Carlo simulation. The sample mean (np.mean) and sample standard deviation (np.std with ddof=1, Bessel's correction) are computed from this array and used as the parameters μ and σ of the normal distribution from which simulated returns are drawn.",
+        "canonical_names": [
+          "historical returns",
+          "portfolio returns",
+          "calibration returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not simulated returns (these are the historical inputs used for calibration)",
+          "not P\u0026L in currency units",
+          "not GARCH-filtered returns",
+          "not cumulative returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Decimal returns"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily return range"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Single observation (std is undefined with ddof=1)",
+          "Contains NaN or Inf",
+          "All identical values (zero std, degenerate simulation)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "The simulation assumes returns are normally distributed with constant mean and variance. This ignores fat tails, skewness, volatility clustering, and serial dependence. Per the Encyclopedia of Financial Models, standardized GARCH residuals typically exhibit excess kurtosis (1% quantile of ~2.84 vs. normal 2.33), so this approach may underestimate tail risk.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "VaR is returned as a positive number: VaR = -percentile(simulated, α × 100). This follows the convention that VaR represents a loss amount.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "confidence_level"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The sample standard deviation uses Bessel's correction (ddof=1), giving σ = sqrt(Σ(r_i − μ)² / (n−1)). This provides an unbiased estimator of the population variance.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Results are not reproducible across calls unless a random seed is set externally (np.random.seed), because np.random.normal generates different draws each time.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_simulations"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If returns have zero variance (all identical), all simulated returns equal the mean, and VaR = -mean (which may be negative, indicating no loss).",
+      "With very few simulations and high confidence level (e.g., n_simulations=100, confidence_level=0.999), the 0.1th percentile is essentially the minimum of 100 draws — highly unstable.",
+      "If the mean return is significantly positive, the VaR may be negative (indicating expected gain exceeds the loss threshold).",
+      "Due to random sampling, repeated calls with the same inputs will produce slightly different VaR estimates; convergence improves with sqrt(n_simulations)."
+    ]
+  }
+]

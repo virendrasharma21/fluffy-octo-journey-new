@@ -1,0 +1,704 @@
+[
+  {
+    "function_name": "suv_standardized_uptake",
+    "function_context": "Computes the body-weight Standardized Uptake Value (SUVbw) as local tissue activity concentration times patient body weight divided by net injected dose, yielding a dimensionless ratio of observed to whole-body-expected tracer concentration.",
+    "params": {
+      "activity_conc": {
+        "precise_description": "Reconstructed, fully-corrected (attenuation, scatter, randoms, dead-time, decay-to-scan-time) radiotracer activity concentration in the target voxel or ROI, C, in becquerels per milliliter. It is the numerator of SUV and may represent SUVmax (hottest voxel), SUVmean (ROI average), or SUVpeak (small fixed-volume average).",
+        "canonical_names": [
+          "activity concentration C",
+          "tissue radioactivity concentration"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not total activity in Bq (this is a concentration in Bq/mL)",
+          "not the injected-dose-derived reference concentration D_inj/W (this is the measured local value)",
+          "not a dimensionless SUV (this is the pre-normalized concentration field)",
+          "not uncorrected raw counts (this is fully corrected)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Bq/mL; clinical FDG lesion concentrations typically 1e3-1e5 Bq/mL"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "very high near injection site or bladder"
+        },
+        "invalid_conditions": [
+          "negative concentration"
+        ]
+      },
+      "body_weight": {
+        "precise_description": "Patient body weight W expressed in grams, used as the tissue-equivalent distribution volume under the unit-density (1 g/mL) approximation that renders SUV dimensionless. SUV scales linearly with W; for obese patients SUVbw overestimates uptake because adipose absorbs little FDG.",
+        "canonical_names": [
+          "body weight W",
+          "patient mass"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not lean body mass (that gives SUL/SUVlbm)",
+          "not body surface area (that gives SUVbsa)",
+          "not the organ/lesion mass (this is whole-body weight)",
+          "not in kilograms here (must be grams for unit-density cancellation)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 300000,
+          "note": "grams; adult ~50000-120000 g"
+        },
+        "edge_range": {
+          "min": 500,
+          "max": 500000,
+          "note": "neonates to extreme obesity"
+        },
+        "invalid_conditions": [
+          "zero or negative weight"
+        ]
+      },
+      "injected_dose": {
+        "precise_description": "Net injected radioactivity D_inj in becquerels, equal to syringe assay minus residual, decay-corrected to scan-start (uptake-end) time via the radionuclide physical half-life. It sets the denominator reference concentration D_inj/W; extravasation, mis-assay, or missed decay correction biases SUV inversely.",
+        "canonical_names": [
+          "injected dose D_inj",
+          "net administered activity"
+        ],
+        "source_type": "measured",
+        "economic_type": "activity",
+        "is_not": [
+          "not the gross syringe activity (this is net of residual)",
+          "not the activity at injection time without decay correction (this is decay-corrected to scan start)",
+          "not an activity concentration (this is total Bq)",
+          "not the local lesion activity (this is whole-body administered)"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000,
+          "note": "Bq; clinical FDG ~1.5e8-7e8 Bq (150-700 MBq)"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 10000000000,
+          "note": "pediatric low-dose to therapy-level"
+        },
+        "invalid_conditions": [
+          "zero or negative dose (division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "Unit-density tissue assumption (1 mL of soft tissue masses ~1 g) is required for SUV to be dimensionless; weight must be in grams and concentration in Bq/mL so units cancel.",
+        "binding": "hard",
+        "variables_bound": [
+          "activity_conc",
+          "body_weight",
+          "injected_dose"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use body weight in grams and concentration in Bq/mL so the unit-density assumption makes SUV dimensionless? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Injected dose must be decay-corrected to scan-start time and reflect complete tracer delivery (no extravasation).",
+        "binding": "soft",
+        "variables_bound": [
+          "injected_dose"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the injected dose is decay-corrected to scan start and free of extravasation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "injected_dose -\u003e 0 gives division-by-zero / infinite SUV",
+      "activity_conc = 0 gives SUV = 0",
+      "SUV = 1 indicates perfectly uniform tracer distribution",
+      "mismatched units (kg instead of g) gives 1000x error"
+    ]
+  },
+  {
+    "function_name": "pet_random_coincidence_rate",
+    "function_context": "Computes the PET random (accidental) coincidence rate R_random = 2*tau*R1*R2 from two independent detector singles rates and the coincidence resolving half-width, in counts per second.",
+    "params": {
+      "R1": {
+        "precise_description": "Singles (single-event) count rate at detector element/block 1, the rate of all 511 keV-window single-photon detections before coincidence sorting, in counts per second (Hz). Grows roughly linearly with imaged activity and enters as one multiplicative factor in the random rate.",
+        "canonical_names": [
+          "singles rate R1",
+          "detector 1 single-event rate"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the coincidence rate (this is uncorrelated singles)",
+          "not the true coincidence rate (this is per-detector singles)",
+          "not the random rate itself (this is an input)",
+          "not the scatter rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Hz; PET singles up to ~1e7-1e8 s^-1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "very high flux first-pass cardiac"
+        },
+        "invalid_conditions": [
+          "negative rate"
+        ]
+      },
+      "R2": {
+        "precise_description": "Singles count rate at the opposing/partner detector element/block 2 along a candidate line of response, in counts per second (Hz). Same conventions as R1; the random rate is symmetric in R1 and R2 and proportional to their product.",
+        "canonical_names": [
+          "singles rate R2",
+          "detector 2 single-event rate"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the coincidence rate",
+          "not the true coincidence rate",
+          "not the random rate output",
+          "not detector 1's rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Hz"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "high-flux regime"
+        },
+        "invalid_conditions": [
+          "negative rate"
+        ]
+      },
+      "tau_window": {
+        "precise_description": "Coincidence resolving time tau, the half-width of the timing window in seconds; the circuit accepts a partner event within +/- tau giving an effective full window width 2*tau (hence the factor of 2). Typical PET values are sub-nanosecond to a few nanoseconds.",
+        "canonical_names": [
+          "coincidence resolving time tau",
+          "timing window half-width"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the full window width 2*tau (this is the half-width)",
+          "not the time-of-flight resolution (related but distinct)",
+          "not the scintillator decay time",
+          "not the dead time"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 1e-8,
+          "note": "s; ~0.1-10 ns typical PET"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1e-7,
+          "note": "ultra-fast TOF to slow BGO systems"
+        },
+        "invalid_conditions": [
+          "zero or negative tau",
+          "tau so large that R*tau is not \u003c\u003c 1 (formula invalid)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Non-paralyzable ideal coincidence logic with R*tau \u003c\u003c 1 (negligible pile-up / dead-time / multiple coincidences).",
+        "binding": "soft",
+        "variables_bound": [
+          "R1",
+          "R2",
+          "tau_window"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "R1 * tau_window \u003c 0.1 and R2 * tau_window \u003c 0.1"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Singles streams R1 and R2 are statistically independent stationary Poisson processes.",
+        "binding": "hard",
+        "variables_bound": [
+          "R1",
+          "R2"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the two singles rates as independent Poisson streams? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Rectangular timing window of full width 2*tau.",
+        "binding": "soft",
+        "variables_bound": [
+          "tau_window"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a rectangular coincidence window of full width 2*tau? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "any rate -\u003e 0 gives R_random = 0",
+      "tau -\u003e 0 gives R_random -\u003e 0 (TOF limit)",
+      "doubling activity quadruples R_random (quadratic scaling)",
+      "formula breaks down when R*tau approaches 1 (pile-up regime)"
+    ]
+  },
+  {
+    "function_name": "pet_necr",
+    "function_context": "Computes the PET Noise Equivalent Count Rate NECR = T^2/(T+S+2R) from true, scatter, and random coincidence rates, using the canonical NEMA T+S+2R denominator reflecting delayed-window randoms subtraction noise.",
+    "params": {
+      "R_random": {
+        "precise_description": "Random (accidental) coincidence rate R in counts per second, from two photons of unrelated annihilations arriving within the timing window. Enters the denominator as 2R (doubled variance from delayed-window randoms subtraction); scales quadratically with activity and causes the NECR peak/roll-off.",
+        "canonical_names": [
+          "random coincidence rate R",
+          "accidental coincidence rate"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the true coincidence rate",
+          "not the scatter rate",
+          "not the prompt rate (prompts = trues+scatter+randoms)",
+          "not the doubled term 2R itself (the function applies the factor 2)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Hz"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "high-flux saturation regime"
+        },
+        "invalid_conditions": [
+          "negative rate"
+        ]
+      },
+      "S_scatter": {
+        "precise_description": "Scatter coincidence rate S in counts per second: coincidences where at least one 511 keV photon Compton-scattered before detection, mispositioning the line of response. Contributes its full Poisson variance S to the denominator; grows linearly with activity.",
+        "canonical_names": [
+          "scatter coincidence rate S",
+          "scattered coincidence rate"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the random rate",
+          "not the true rate",
+          "not the scatter fraction SF=S/(T+S)",
+          "not the prompt rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Hz"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "large patient / high activity"
+        },
+        "invalid_conditions": [
+          "negative rate"
+        ]
+      },
+      "T_true": {
+        "precise_description": "True coincidence rate T in counts per second: genuine correctly-localized coincidences from a single annihilation whose two unscattered 511 keV photons strike opposing detectors within the window. Enters squared (T^2) as the signal; dominates NECR at low activity, grows ~linearly before dead-time saturation.",
+        "canonical_names": [
+          "true coincidence rate T",
+          "prompt unscattered coincidence rate"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the scatter rate",
+          "not the random rate",
+          "not the prompt rate",
+          "not NECR itself (this is the input signal term)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Hz; strictly positive for meaningful NECR"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "peak-NECR operating point"
+        },
+        "invalid_conditions": [
+          "negative rate",
+          "T=0 with nonzero denominator gives NECR=0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Uses the canonical T+S+2R denominator convention (delayed-window randoms subtraction); the factor 2 on R reflects doubled Poisson variance.",
+        "binding": "hard",
+        "variables_bound": [
+          "T_true",
+          "S_scatter",
+          "R_random"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the NECR denominator T+S+2R (canonical NEMA form with doubled randoms variance)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Denominator T+S+2R must be positive (at least one nonzero rate).",
+        "binding": "hard",
+        "variables_bound": [
+          "T_true",
+          "S_scatter",
+          "R_random"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(T_true + S_scatter + 2 * R_random) \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "all rates 0 gives 0/0 (undefined)",
+      "T dominant (low activity) gives NECR ~ T",
+      "R dominant (high activity) gives NECR roll-off / peak",
+      "increasing activity drives NECR through a maximum then decline"
+    ]
+  },
+  {
+    "function_name": "nuclear_medicine_effective_dose_mird",
+    "function_context": "Computes the MIRD-schema mean absorbed dose to a target region D = A_0 * tau * S, the product of administered activity, residence time, and the radionuclide/geometry S-factor, returned in gray.",
+    "params": {
+      "A_0": {
+        "precise_description": "Administered or initially-present activity in the source region at t=0, in becquerel (decays per second). Sets the absolute scale of cumulated activity A_tilde = A_0*tau and linearly scales the absorbed dose.",
+        "canonical_names": [
+          "administered activity A_0",
+          "initial source activity"
+        ],
+        "source_type": "measured",
+        "economic_type": "activity",
+        "is_not": [
+          "not the cumulated activity A_tilde=A_0*tau (this is the instantaneous initial activity)",
+          "not the target activity (this is source-region activity)",
+          "not an activity concentration",
+          "not the residence time"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Bq; diagnostic ~1e8, therapy up to ~1e10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "high-activity therapy boluses"
+        },
+        "invalid_conditions": [
+          "negative activity"
+        ]
+      },
+      "S_factor": {
+        "precise_description": "Radionuclide- and geometry-specific S-value in gray per (becquerel*second), equal to mean energy absorbed in target per decay divided by target mass, S = (1/M) sum_i E_i*y_i*phi_i. Embeds the emission spectrum, absorbed fractions, and target mass; tabulated for organ pairs in MIRD/OLINDA.",
+        "canonical_names": [
+          "S-factor",
+          "S-value",
+          "dose factor"
+        ],
+        "source_type": "derived",
+        "economic_type": "absorbed_dose",
+        "is_not": [
+          "not an absorbed dose itself despite the Gy unit (it is Gy per decay = Gy/(Bq*s))",
+          "not the radiation-weighting factor w_R",
+          "not the tissue-weighting factor w_T",
+          "not the absorbed fraction phi alone"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Gy/(Bq*s); typically ~1e-15 to 1e-9 per organ pair"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "tiny-mass self-irradiation cases"
+        },
+        "invalid_conditions": [
+          "negative S-factor"
+        ]
+      },
+      "t_residence": {
+        "precise_description": "Residence time (time-integrated activity coefficient) tau in seconds, tau = (1/A_0) integral_0^inf A(t) dt, the effective duration the activity persists set by combined physical and biological clearance (effective half-life). A_0*tau equals the total number of decays.",
+        "canonical_names": [
+          "residence time tau",
+          "time-integrated activity coefficient"
+        ],
+        "source_type": "derived",
+        "economic_type": "time",
+        "is_not": [
+          "not the physical half-life (this folds in biological clearance too)",
+          "not the effective half-life directly (it is the integral coefficient)",
+          "not the acquisition time",
+          "not the cumulated activity (multiply by A_0 for that)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "s; minutes to weeks depending on isotope/biology"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "very long-lived retained nuclides"
+        },
+        "invalid_conditions": [
+          "negative residence time"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes fixed source-target geometry and constant S-factor over the integration window, with mono-exponential (or sum-of-exponentials) clearance defining tau.",
+        "binding": "soft",
+        "variables_bound": [
+          "S_factor",
+          "t_residence"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume fixed geometry and time-constant S-factor over the integration period? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Product A_0[Bq]*tau[s]*S[Gy/(Bq*s)] yields absorbed dose in Gy; S must carry per-decay-per-mass units.",
+        "binding": "hard",
+        "variables_bound": [
+          "A_0",
+          "t_residence",
+          "S_factor"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat S as Gy per (Bq*s) so the product gives Gy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "any factor 0 gives D=0",
+      "linear scaling with each input",
+      "very long tau approaches total physical decay if biological clearance negligible",
+      "no singularities (pure product)"
+    ]
+  },
+  {
+    "function_name": "scintillation_detector_energy_resolution",
+    "function_context": "Computes the fractional energy resolution R = FWHM/E of a NaI(Tl) scintillation detector via the statistical 1/sqrt(E) law normalized to 7% at the 662 keV Cs-137 photopeak.",
+    "params": {
+      "E_gamma_keV": {
+        "precise_description": "Energy of the detected gamma-ray photopeak (full-energy deposition) in kiloelectronvolts; strictly positive. It sets the number of scintillation carriers N proportional to E, so larger E gives finer relative resolution via the 1/sqrt(E) scaling. Passing 662 returns exactly the 7% benchmark.",
+        "canonical_names": [
+          "gamma-ray energy E_gamma",
+          "photopeak energy"
+        ],
+        "source_type": "measured",
+        "economic_type": "energy",
+        "is_not": [
+          "not the reference energy 662 keV (which is hard-coded)",
+          "not the FWHM in keV (that is R times E)",
+          "not the energy in MeV or eV (must be keV)",
+          "not the deposited Compton continuum energy (this is the full-energy photopeak)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "keV; common gamma lines ~30-3000 keV"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 100000,
+          "note": "low-energy X-rays to high-energy gammas"
+        },
+        "invalid_conditions": [
+          "zero or negative energy (sqrt of negative / division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Captures only the statistical (carrier-counting) term; intrinsic non-proportionality, light-collection inhomogeneity, and electronic-noise terms (which add in quadrature) are neglected.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_gamma_keV"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the resolution is dominated by Poisson carrier statistics (pure 1/sqrt(E) law), neglecting intrinsic/inhomogeneity/noise terms? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Calibration is fixed to NaI(Tl) with R_ref=7% at E_ref=662 keV (Cs-137 benchmark); not valid for other scintillator types without recalibration.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_gamma_keV"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the 7% at 662 keV NaI(Tl) reference normalization? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Energy must be strictly positive for the square-root law.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_gamma_keV"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "E_gamma_keV \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "E_gamma_keV -\u003e 0 gives R -\u003e infinity (resolution diverges)",
+      "E_gamma_keV = 662 returns exactly 0.07",
+      "E_gamma_keV -\u003e infinity gives R -\u003e 0 (idealized, unphysical since other terms floor it)",
+      "negative E gives NaN from sqrt"
+    ]
+  },
+  {
+    "function_name": "gamma_camera_sensitivity",
+    "function_context": "Computes the planar/system sensitivity of a gamma (Anger) camera S = N/(A*t), the detected photopeak count rate per unit source activity, equivalently counts per decay (detection efficiency).",
+    "params": {
+      "A_source": {
+        "precise_description": "Activity of the calibrated point or sheet source at time of measurement, in becquerel (decays per second), typically assayed in a dose calibrator. For long acquisitions or short-lived isotopes it should be the decay-corrected mean activity over t. It is the source-strength denominator.",
+        "canonical_names": [
+          "source activity A",
+          "calibrated source strength"
+        ],
+        "source_type": "measured",
+        "economic_type": "activity",
+        "is_not": [
+          "not an injected patient dose (this is a calibration source)",
+          "not an activity concentration in Bq/mL (this is total Bq)",
+          "not the count rate (this is the activity input)",
+          "not the cumulated activity A*t"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 1000000000,
+          "note": "Bq; calibration sources ~1e4-1e8"
+        },
+        "edge_range": {
+          "min": 100,
+          "max": 10000000000,
+          "note": "very weak to count-rate-saturating sources"
+        },
+        "invalid_conditions": [
+          "zero or negative activity (division by zero)"
+        ]
+      },
+      "N_counts": {
+        "precise_description": "Total number of detected events recorded in the photopeak energy window over the whole acquisition; a dimensionless Poisson-distributed integer count (uncertainty sqrt(N)). Must be acquired in the fixed geometry, collimator, and energy window for which sensitivity is characterized.",
+        "canonical_names": [
+          "photopeak counts N",
+          "detected event count"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a count rate (this is integrated total counts)",
+          "not the activity (this is the detected-events numerator)",
+          "not the sensitivity output",
+          "not counts outside the energy window (only photopeak-window counts)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "dimensionless integer count"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "very long high-flux acquisitions"
+        },
+        "invalid_conditions": [
+          "negative count"
+        ]
+      },
+      "t_acquisition": {
+        "precise_description": "Acquisition/scan duration in seconds over which N_counts are integrated; A_source*t_acquisition gives the total decays during the measurement. Should be the live (dead-time-corrected) time near count-rate saturation so S reflects true efficiency.",
+        "canonical_names": [
+          "acquisition time t",
+          "scan duration"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the residence time (this is measurement duration)",
+          "not the real time if dead-time correction needed (should be live time)",
+          "not the coincidence window",
+          "not the isotope half-life"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 86400,
+          "note": "s; seconds to hours"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 604800,
+          "note": "fast frames to week-long counting"
+        },
+        "invalid_conditions": [
+          "zero or negative time (division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Operation below count-rate saturation/paralysis (linear regime) so detected counts scale with activity; near saturation use live (dead-time-corrected) time.",
+        "binding": "soft",
+        "variables_bound": [
+          "N_counts",
+          "A_source",
+          "t_acquisition"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the camera operates in the linear (non-saturated) count-rate regime with dead-time correction applied if needed? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Fixed source-detector geometry, collimator, and energy window matching the calibration condition, with negligible attenuation/scatter relative to reference.",
+        "binding": "hard",
+        "variables_bound": [
+          "N_counts",
+          "A_source",
+          "t_acquisition"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume fixed geometry, collimator, and energy window matching the calibration setup with negligible attenuation/scatter? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Activity is constant over t or decay-corrected to a mean value to keep S unbiased.",
+        "binding": "soft",
+        "variables_bound": [
+          "A_source",
+          "t_acquisition"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the source activity as constant over the acquisition or decay-corrected to a mean? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "A_source*t_acquisition -\u003e 0 gives division-by-zero / infinite sensitivity",
+      "N_counts = 0 gives S = 0",
+      "S is dimensionless (counts per decay) numerically equal to cps/Bq",
+      "near count-rate saturation S underestimates true efficiency unless live-time corrected"
+    ]
+  }
+]

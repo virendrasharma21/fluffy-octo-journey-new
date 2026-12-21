@@ -1,0 +1,824 @@
+[
+  {
+    "function_name": "gibbs_elasticity",
+    "function_context": "Computes the Gibbs (film) elasticity E_G = -2 d_gamma/d_ln(Gamma) of a two-surface surfactant film by central-finite-differencing a supplied surface-tension isotherm in ln(Gamma) space.",
+    "params": {
+      "Gamma": {
+        "precise_description": "The adsorbed surfactant surface excess (Gibbs adsorption variable) at the operating point on the isotherm where the dilational elasticity is evaluated, expressed as areal molar density in mol/m^2. It sets the position on gamma(Gamma) and is the base point about which the logarithmic perturbation Gamma*exp(+/-h) is taken; must be strictly positive so ln(Gamma) is defined.",
+        "canonical_names": [
+          "surface excess Gamma",
+          "adsorbed surfactant surface concentration"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the bulk molar concentration c (this is the interfacial areal excess in mol/m^2, not mol/m^3)",
+          "not the saturation surface excess Gamma_max (this is the actual coverage at the operating point)",
+          "not a number density per area (it is a molar areal density)",
+          "not the film thickness or area"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.00001,
+          "note": "physical adsorbed surface excess in mol/m^2; sub-monolayer to close-packed monolayer"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.00005,
+          "note": "very dilute coverage up to dense packing near saturation"
+        },
+        "invalid_conditions": [
+          "Gamma \u003c= 0 (ln undefined, unphysical negative coverage)"
+        ]
+      },
+      "gamma_func": {
+        "precise_description": "A Python callable representing the equilibrium surface-tension adsorption isotherm gamma(Gamma), mapping a surface excess in mol/m^2 to the surface tension in N/m. It encodes the chosen isotherm (Szyszkowski, Frumkin, Langmuir) and is sampled at Gamma*exp(+/-h) to obtain the logarithmic derivative; must be smooth and monotonically decreasing in Gamma for a positive (stable) elasticity.",
+        "canonical_names": [
+          "surface tension isotherm gamma(Gamma)",
+          "equilibrium tension function"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not gamma as a function of bulk concentration c (this maps surface excess Gamma, not c)",
+          "not the surface pressure Pi(Gamma)",
+          "not a single scalar tension value (it is a callable)",
+          "not the disjoining pressure isotherm"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.073,
+          "note": "returns surface tensions in N/m, typically below the clean-solvent value (~0.072 N/m for water)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "high-tension liquid metals or molten salts"
+        },
+        "invalid_conditions": [
+          "returns negative tension",
+          "non-monotonic or non-smooth over the sampled window",
+          "increasing in Gamma (would give negative elasticity, thermodynamically unstable)"
+        ]
+      },
+      "h_rel": {
+        "precise_description": "Dimensionless relative central-finite-difference step taken in ln(Gamma) space; the absolute step is h = h_rel*max(|ln Gamma|, 1) and the isotherm is sampled at Gamma*exp(+/-h). It is a purely numerical accuracy parameter, small enough for derivative accuracy yet large enough to avoid round-off cancellation; defaults to 1e-5.",
+        "canonical_names": [
+          "relative finite-difference step",
+          "numerical step size h_rel"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical length or thickness (it is a numerical step in log space)",
+          "not the absolute step h (h = h_rel*max(|ln Gamma|,1))",
+          "not a tolerance on the output value"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.001,
+          "note": "dimensionless step balancing truncation vs round-off error"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.01,
+          "note": "extreme but usable steps"
+        },
+        "invalid_conditions": [
+          "h_rel \u003c= 0",
+          "h_rel \u003e= 1 (samples too far, isotherm no longer locally linear)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Insoluble / Gibbs (high-frequency) limit: surfactant exchange with the bulk is frozen on the deformation timescale, so only the static dilational elasticity is captured (no surfactant relaxation, no imaginary/viscous part).",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat E_G as the insoluble/static Gibbs limit of the dilational modulus rather than the full frequency-dependent complex modulus? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Free film with two equivalent gas-liquid surfaces (factor of 2); for a single interface use E_s = E_G/2.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer interpret the factor 2 as accounting for the two surfaces of a free film? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Thermodynamic stability requires d_gamma/d_Gamma \u003c 0 so that E_G \u003e 0; a non-positive E_G signals an unstable interface.",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_func",
+          "Gamma"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer require/expect a monotonically decreasing isotherm yielding positive elasticity? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Gamma -\u003e 0 gives ln(Gamma) -\u003e -infinity and the perturbation sampling diverges (invalid)",
+      "for the Szyszkowski form gamma = gamma0 - a*ln(Gamma), E_G reduces exactly to 2a",
+      "if gamma_func is flat (no Gamma dependence), E_G -\u003e 0 (no Marangoni restoring force)",
+      "if the isotherm increases with Gamma, E_G \u003c 0 (unphysical unstable film)",
+      "too-large h_rel sees curvature and biases the derivative; too-small triggers round-off cancellation"
+    ]
+  },
+  {
+    "function_name": "run_and_tumble_msd",
+    "function_context": "Computes the exact mean-square displacement of a run-and-tumble (persistent random walk) active particle by double-integrating an exponentially decaying velocity autocorrelation, yielding the ballistic-to-diffusive crossover MSD.",
+    "params": {
+      "t": {
+        "precise_description": "Elapsed observation time since the start of the trajectory, in seconds; it is the upper limit of the double time-integral over the velocity autocorrelation. Valid in all regimes: t\u003c\u003ctau (ballistic, \u003cr^2\u003e~v^2 t^2), t~tau (crossover), and t\u003e\u003etau (diffusive, \u003cr^2\u003e~2 v^2 tau t).",
+        "canonical_names": [
+          "observation time t",
+          "lag time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the run/persistence time tau (this is the elapsed lab time)",
+          "not the tumble duration (tumbles are instantaneous in this model)",
+          "not a periodic time",
+          "not the inverse tumble rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative elapsed time in seconds; any duration of observation"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "very long-time tracking"
+        },
+        "invalid_conditions": [
+          "t \u003c 0 (negative elapsed time)"
+        ]
+      },
+      "tau": {
+        "precise_description": "Mean run (persistence) time between Poissonian tumbles, in seconds; it is the exponential decorrelation time of the velocity/orientation autocorrelation exp(-|t1-t2|/tau), equals the inverse tumble rate (tau = 1/alpha), and sets the ballistic-to-diffusive crossover scale and persistence length v*tau.",
+        "canonical_names": [
+          "run time tau",
+          "persistence/decorrelation time"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the observation time t (this is the intrinsic correlation time of the particle)",
+          "not the tumble duration",
+          "not a rotational diffusion time per se (here it is the run/orientation correlation time)",
+          "not a frequency (it is a time, tau = 1/tumble rate)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "typical bacterial run times ~1 s; broadly fractions of a second to seconds"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 10000,
+          "note": "very fast tumbling to highly persistent swimmers"
+        },
+        "invalid_conditions": [
+          "tau \u003c= 0 (correlation/exponential undefined, division by zero)"
+        ]
+      },
+      "v": {
+        "precise_description": "Constant swim (run) speed, the magnitude of the velocity during a ballistic run, in m/s; it sets the zero-lag VACF value \u003cv.v\u003e(0)=v^2, scales the entire MSD as v^2, and combines with tau to give persistence length v*tau and effective diffusivity ~v^2*tau.",
+        "canonical_names": [
+          "swim speed v",
+          "run speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the effective diffusive drift velocity (this is the instantaneous ballistic-run speed)",
+          "not the chemotactic drift speed",
+          "not a velocity component (it is the speed magnitude)",
+          "not the flock mean speed v0 from Toner-Tu"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.001,
+          "note": "microbial swim speeds ~10-50 um/s; up to ~1 mm/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "fast synthetic microswimmers or macroscopic active particles"
+        },
+        "invalid_conditions": [
+          "v \u003c 0 (speed magnitude must be non-negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Velocity autocorrelation is purely exponential \u003cv(t1).v(t2)\u003e = v^2 exp(-|t1-t2|/tau), i.e. Poissonian instantaneous tumbles with full orientation randomization and constant speed (ideal run-and-tumble / OU-velocity equivalent).",
+        "binding": "hard",
+        "variables_bound": [
+          "tau",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an exponentially decaying velocity autocorrelation with constant run speed and instantaneous tumbles? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Short-time ballistic limit (t\u003c\u003ctau): \u003cr^2\u003e ~ v^2 t^2; long-time diffusive limit (t\u003e\u003etau): \u003cr^2\u003e ~ 2 v^2 tau t.",
+        "binding": "soft",
+        "variables_bound": [
+          "t",
+          "tau",
+          "v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "t \u003e 0 and tau \u003e 0 and v \u003e= 0",
+        "judge_rubric": "Did the answer correctly identify the ballistic and diffusive limiting regimes? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "No translational thermal diffusion or hydrodynamic interactions are included; pure active persistence dominates the MSD.",
+        "binding": "soft",
+        "variables_bound": [
+          "v",
+          "tau"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer neglect passive thermal Brownian and hydrodynamic contributions to the MSD? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t -\u003e 0 gives \u003cr^2\u003e -\u003e 0 (and ~v^2 t^2 leading order)",
+      "t \u003e\u003e tau gives linear growth 2 v^2 tau t (diffusive)",
+      "tau -\u003e 0 (very fast tumbling) reduces to pure diffusion with D = v^2 tau",
+      "tau -\u003e infinity gives ballistic \u003cr^2\u003e -\u003e v^2 t^2 for all t",
+      "v = 0 gives \u003cr^2\u003e = 0 identically",
+      "the integrand has a |t1-t2| cusp on the diagonal handled by splitting the double integral"
+    ]
+  },
+  {
+    "function_name": "swimmer_flow_field",
+    "function_context": "Computes the far-field radial velocity component of the Stokes flow produced by a point force-dipole (stresslet) microswimmer in an unbounded viscous fluid as a function of distance and polar angle.",
+    "params": {
+      "eta": {
+        "precise_description": "Dynamic (shear) viscosity of the surrounding Newtonian fluid, in Pa*s; appears in the denominator so the induced far-field velocity is inversely proportional to viscosity, consistent with the Stokes equations eta*laplacian(u) = grad(pressure).",
+        "canonical_names": [
+          "dynamic viscosity eta",
+          "shear viscosity mu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu = eta/rho (this is dynamic viscosity in Pa*s)",
+          "not the active-suspension effective viscosity",
+          "not a surface/dilational viscosity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "water ~1e-3 Pa*s; aqueous/biological media"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "gases to viscous gels/polymer solutions"
+        },
+        "invalid_conditions": [
+          "eta \u003c= 0 (division by zero, unphysical negative viscosity)"
+        ]
+      },
+      "p": {
+        "precise_description": "Force-dipole (stresslet) strength of the swimmer, in N*m; magnitude set by propulsive thrust times dipole separation (~force times body length). Sign fixes swimming style: p\u003e0 pusher/extensile (fluid expelled along axis), p\u003c0 puller/contractile (fluid drawn in along axis); it multiplies the entire velocity field linearly.",
+        "canonical_names": [
+          "force-dipole strength p",
+          "stresslet strength"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a mechanical torque despite the N*m unit (it is a force-dipole/stresslet moment)",
+          "not a single point-force (Stokeslet) strength in N",
+          "not the source-dipole strength",
+          "not the active stress zeta (which is Pa)"
+        ],
+        "valid_range": {
+          "min": -1e-18,
+          "max": 1e-18,
+          "note": "bacterial dipoles ~1e-18 N*m (pN times um); sign indicates pusher(+)/puller(-)"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-12,
+          "note": "larger swimmers or stronger active units"
+        },
+        "invalid_conditions": [
+          "non-finite p",
+          "p = 0 (no dipole, trivially zero flow)"
+        ]
+      },
+      "r": {
+        "precise_description": "Radial distance from the point-dipole swimmer to the field point, in metres; the velocity falls off as 1/r^2 (stresslet decay), and the far-field expression is valid only for r much larger than the swimmer body size where higher multipoles are negligible.",
+        "canonical_names": [
+          "radial distance r",
+          "field-point distance"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the swimmer body size or dipole separation (this is distance to the observation point)",
+          "not a cylindrical radius (it is spherical radial distance)",
+          "not the persistence length"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "far-field distances, several body lengths to mm"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 1,
+          "note": "near-field (where formula breaks down) to large distances"
+        },
+        "invalid_conditions": [
+          "r \u003c= 0 (singularity at origin, division by zero)",
+          "r comparable to body size (far-field assumption violated)"
+        ]
+      },
+      "theta": {
+        "precise_description": "Polar angle measured from the swimming/dipole axis, in radians; enters via the axisymmetric factor 3*cos^2(theta)-1 = 2*P2(cos theta), positive/maximal along the axis (theta=0,pi), negative at the equator (theta=pi/2), and zero at the magic angle arccos(1/sqrt3) ~ 54.74 deg separating outflow from inflow.",
+        "canonical_names": [
+          "polar angle theta",
+          "angle from swimming axis"
+        ],
+        "source_type": "defined",
+        "economic_type": "angle",
+        "is_not": [
+          "not an azimuthal angle (flow is axisymmetric, only polar angle matters)",
+          "not the propagation angle of a Toner-Tu wave",
+          "not measured from the equatorial plane (measured from the swimming axis)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3.141592653589793,
+          "note": "polar angle in radians, 0 to pi"
+        },
+        "edge_range": {
+          "min": -3.141592653589793,
+          "max": 6.283185307179586,
+          "note": "wraps periodically; cos handles any real value"
+        },
+        "invalid_conditions": [
+          "non-finite theta"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Low-Reynolds-number Stokes flow (Re \u003c\u003c 1): inertia negligible, incompressible (div u = 0), linear and instantaneously reversible.",
+        "binding": "hard",
+        "variables_bound": [
+          "eta",
+          "r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the inertialess Stokes (low-Reynolds) regime? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Far-field point-dipole approximation: valid only for r \u003e\u003e swimmer body size, where the leading stresslet term dominates and higher multipoles are negligible.",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict validity to the far field, r much larger than the swimmer size? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Unbounded fluid: no walls, interfaces, or confinement (no image stresslets included).",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an unbounded fluid with no boundary/image effects? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r -\u003e 0 diverges as 1/r^2 (point-dipole singularity, far-field formula invalid)",
+      "r -\u003e infinity gives u_r -\u003e 0",
+      "theta = arccos(1/sqrt3) ~ 54.74 deg gives u_r = 0 (magic angle, sign change)",
+      "theta = 0 or pi gives maximal positive radial factor (+2)",
+      "theta = pi/2 gives the most negative factor (-1)",
+      "p sign flips the entire flow pattern (pusher vs puller)",
+      "eta -\u003e 0 diverges (unphysical)"
+    ]
+  },
+  {
+    "function_name": "szyszkowski_surface_tension",
+    "function_context": "Computes the equilibrium surface tension of a surfactant solution from bulk concentration via the Szyszkowski equation gamma = gamma_0 - R*T*Gamma_max*ln(1 + K_ads*c), the Gibbs-consistent integral of a Langmuir adsorption isotherm.",
+    "params": {
+      "Gamma_max": {
+        "precise_description": "Saturation (maximum) surface excess concentration in mol/m^2, the areal molar density of surfactant in a close-packed monolayer at full coverage in the Langmuir picture; controls the depth of tension lowering and yields the minimum molecular area A_min = 1/(N_A*Gamma_max).",
+        "canonical_names": [
+          "saturation surface excess Gamma_max",
+          "maximum surface coverage"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the instantaneous surface excess Gamma at concentration c (this is its asymptotic maximum)",
+          "not a bulk concentration",
+          "not a number density per area (it is molar areal density mol/m^2)"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.00001,
+          "note": "typical monolayer saturation ~1-5e-6 mol/m^2"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.00005,
+          "note": "low-packing to dense small-molecule monolayers"
+        },
+        "invalid_conditions": [
+          "Gamma_max \u003c= 0 (unphysical negative saturation coverage)"
+        ]
+      },
+      "K_ads": {
+        "precise_description": "Langmuir adsorption equilibrium constant in m^3/mol (reciprocal concentration), the ratio of adsorption to desorption affinity and the reciprocal of the half-saturation concentration; larger K_ads means stronger interfacial affinity and lower CMC. The dimensionless product K_ads*c is the bulk-activity argument of the logarithm.",
+        "canonical_names": [
+          "adsorption equilibrium constant K_ads",
+          "Langmuir constant"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a rate constant (it is an equilibrium affinity constant)",
+          "not dimensionless (it is m^3/mol; only K_ads*c is dimensionless)",
+          "not the surface excess or coverage",
+          "not the CMC itself (it scales inversely with CMC)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000,
+          "note": "reciprocal of half-saturation concentration in m^3/mol"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "very weak to very strong adsorbers"
+        },
+        "invalid_conditions": [
+          "K_ads \u003c 0 (negative affinity unphysical)",
+          "1 + K_ads*c \u003c= 0 (log undefined)"
+        ]
+      },
+      "R_T": {
+        "precise_description": "Product of the universal gas constant R and absolute temperature T (R*T) in J/mol, the molar thermal energy scaling the entropic free-energy reduction per mole of adsorbed surfactant; it prefactors the logarithm and sets both the temperature dependence and the magnitude of the Gibbs limiting slope -R*T*Gamma_max.",
+        "canonical_names": [
+          "molar thermal energy R*T",
+          "RT product"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the temperature alone (it is R*T in J/mol)",
+          "not the Boltzmann thermal energy k_B*T (this is the molar version)",
+          "not an energy per molecule (it is per mole)"
+        ],
+        "valid_range": {
+          "min": 2200,
+          "max": 4000,
+          "note": "R*T for ~270-480 K, J/mol (R~8.314 J/mol/K)"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 10000,
+          "note": "extreme cold to high-temperature processes"
+        },
+        "invalid_conditions": [
+          "R_T \u003c= 0 (negative absolute temperature)"
+        ]
+      },
+      "c": {
+        "precise_description": "Bulk (sub-surface) molar concentration of surfactant in solution, in mol/m^3, the independent variable driving adsorption; assumed ideal-dilute (activity ~ c) and below the CMC; c=0 recovers gamma_0.",
+        "canonical_names": [
+          "bulk concentration c",
+          "surfactant molar concentration"
+        ],
+        "source_type": "measured",
+        "economic_type": "amount",
+        "is_not": [
+          "not the surface excess Gamma (this is the bulk volumetric concentration mol/m^3)",
+          "not above-CMC monomer concentration (model invalid above CMC)",
+          "not a mass concentration",
+          "not the activity directly (only valid because ideal-dilute)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "non-negative bulk molar concentration up to ~CMC, mol/m^3"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "very high nominal concentrations (model breaks above CMC)"
+        },
+        "invalid_conditions": [
+          "c \u003c 0 (negative concentration)",
+          "c above the CMC (model no longer valid; gamma should plateau)"
+        ]
+      },
+      "gamma_0": {
+        "precise_description": "Surface (or interfacial) tension of the pure solvent with no surfactant, in N/m, the clean-interface baseline from which adsorption subtracts; sets the c-\u003e0 limit gamma(0)=gamma_0 (about 0.072 N/m for water-air at 25 C).",
+        "canonical_names": [
+          "clean-solvent surface tension gamma_0",
+          "baseline interfacial tension"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the surfactant-loaded tension gamma (this is the surfactant-free baseline)",
+          "not the surface pressure Pi",
+          "not a free energy per mole (it is energy per area, N/m = J/m^2)"
+        ],
+        "valid_range": {
+          "min": 0.02,
+          "max": 0.073,
+          "note": "clean liquid-air tensions; water ~0.072 N/m"
+        },
+        "edge_range": {
+          "min": 0.015,
+          "max": 0.5,
+          "note": "low-tension oils to molten metals/salts"
+        },
+        "invalid_conditions": [
+          "gamma_0 \u003c= 0 (unphysical negative baseline tension)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid for soluble, non-ionic (or screened ionic with Gibbs prefactor 1) surfactant in an ideal-dilute bulk below the CMC; surface coverage obeys the Langmuir isotherm.",
+        "binding": "hard",
+        "variables_bound": [
+          "c",
+          "K_ads",
+          "Gamma_max"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict validity to ideal-dilute, sub-CMC, Langmuir adsorption (non-ionic or screened) conditions? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The product K_ads*c must be dimensionless (m^3/mol times mol/m^3) for the logarithm argument to be well-defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "K_ads",
+          "c"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(1 + K_ads * c) \u003e 0",
+        "judge_rubric": "Is the logarithm argument 1+K_ads*c strictly positive? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Surface tension can never exceed gamma_0 (surface pressure Pi \u003e= 0); adsorption always lowers tension.",
+        "binding": "soft",
+        "variables_bound": [
+          "gamma_0",
+          "c",
+          "K_ads",
+          "Gamma_max"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer confirm gamma \u003c= gamma_0 (non-negative surface pressure)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "c = 0 gives gamma = gamma_0 (clean baseline)",
+      "K_ads*c \u003c\u003c 1 linearizes to Pi ~ R*T*Gamma_max*K_ads*c (Henry regime, linear tension drop)",
+      "K_ads*c \u003e\u003e 1 gives logarithmic Pi ~ R*T*Gamma_max*ln(K_ads*c) (near-saturation slow growth)",
+      "above CMC the model is invalid and overpredicts tension lowering (real gamma plateaus)",
+      "very large c can push gamma below zero unphysically (model breakdown)",
+      "Gamma_max = 0 gives gamma = gamma_0 for all c"
+    ]
+  },
+  {
+    "function_name": "toner_tu_equations",
+    "function_context": "Computes the representative advective ordered-phase sound speed c = v0*|cos(theta)| of density-orientation perturbations in a Toner-Tu polar flock, the leading kinematic branch of the anisotropic Toner-Tu dispersion.",
+    "params": {
+      "angle": {
+        "precise_description": "Propagation angle theta of the perturbation wavevector k relative to the mean flocking direction \u003cv\u003e, in radians; theta=0 means waves travel along the flock (maximal advection, c=v0), theta=pi/2 means transverse propagation (c=0, the soft splay/Goldstone direction). Only |cos(theta)| enters, giving pi-periodic, theta-\u003e-theta symmetric magnitude.",
+        "canonical_names": [
+          "propagation angle theta",
+          "wavevector angle relative to mean flow"
+        ],
+        "source_type": "defined",
+        "economic_type": "angle",
+        "is_not": [
+          "not the polar angle from a swimmer axis (this is wave propagation direction relative to the flock heading)",
+          "not the local director orientation field",
+          "not an azimuthal angle"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3.141592653589793,
+          "note": "propagation angle in radians; |cos| makes it effectively 0 to pi/2 distinct"
+        },
+        "edge_range": {
+          "min": -6.283185307179586,
+          "max": 6.283185307179586,
+          "note": "any real angle; cos handles periodicity"
+        },
+        "invalid_conditions": [
+          "non-finite angle"
+        ]
+      },
+      "v0": {
+        "precise_description": "Mean swim (self-propulsion) speed v0 of the ordered flock, the magnitude of the spontaneously selected mean velocity field |\u003cv\u003e| in the Toner-Tu broken-symmetry phase set by alpha*v = beta*|v|^2*v so v0 = sqrt(alpha/beta), in m/s; must be positive (a finite v0 marks the ordered/flocking state). It sets the overall scale of the advective wave speed.",
+        "canonical_names": [
+          "mean flock speed v0",
+          "spontaneous self-propulsion speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not an individual run-and-tumble swim speed (this is the coarse-grained mean flock velocity magnitude)",
+          "not the wave/sound speed itself (it is the prefactor; c = v0*|cos theta|)",
+          "not a perturbation velocity v_perturbation used in the Mach number"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.001,
+          "note": "microbial/cellular flock speeds; up to mm/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 30,
+          "note": "bird/fish flock speeds (m/s) to fast animal collectives"
+        },
+        "invalid_conditions": [
+          "v0 \u003c 0 (speed magnitude must be non-negative)",
+          "v0 = 0 (no ordered phase; at order-disorder transition)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Ordered (broken-symmetry, flocking) phase with finite v0 \u003e 0; the propagating sound mode exists only above the order-disorder transition.",
+        "binding": "hard",
+        "variables_bound": [
+          "v0"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v0 \u003e 0",
+        "judge_rubric": "Did the answer assume the system is in the ordered flocking phase (v0 \u003e 0)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Representative lambda1-\u003e1 advective branch only; the full Toner-Tu dispersion has two pressure-elastic +/- branches and additional diffusive bend modes not captured here.",
+        "binding": "soft",
+        "variables_bound": [
+          "v0",
+          "angle"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat c=v0*|cos theta| as the leading advective branch rather than the complete anisotropic dispersion? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Anisotropic broken rotational symmetry: the speed is maximal along the flock and vanishes transverse (Goldstone/splay soft direction).",
+        "binding": "soft",
+        "variables_bound": [
+          "angle"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize the strong angular anisotropy with c=0 transverse to the flock? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "theta = 0 (or pi) gives c = v0 (maximal advection along the flock)",
+      "theta = pi/2 gives c = 0 (transverse soft Goldstone direction, only diffusive modes)",
+      "v0 = 0 gives c = 0 (no ordered phase, no propagating sound)",
+      "|cos| ensures c \u003e= 0 always; pi-periodic in theta",
+      "no divergences (bounded between 0 and v0)"
+    ]
+  },
+  {
+    "function_name": "active_stress",
+    "function_context": "Computes the scalar magnitude of the deviatoric active stress sigma_a = -zeta*S along the director in an orientationally ordered active nematic/polar suspension, the constitutive active term in active hydrodynamics.",
+    "params": {
+      "S": {
+        "precise_description": "Scalar nematic order parameter (dimensionless, S in [0,1] in 3D, the appropriately scaled largest eigenvalue of the symmetric-traceless Q-tensor) quantifying orientational alignment of active units; S=1 is perfect alignment, S=0 isotropic/disordered. It multiplies zeta so disorder switches off the active stress and strong order maximizes it.",
+        "canonical_names": [
+          "nematic order parameter S",
+          "scalar order parameter"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the full Q-tensor (this is its scalar magnitude/eigenvalue)",
+          "not the polar order parameter vector or director n",
+          "not the volume fraction or concentration",
+          "not entropy"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "dimensionless nematic order, 0 (isotropic) to 1 (perfect alignment)"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "negative values possible for oblate/planar-disordered Q in some conventions"
+        },
+        "invalid_conditions": [
+          "S \u003e 1 (exceeds perfect alignment)",
+          "S \u003c -0.5 (outside physical eigenvalue bounds)"
+        ]
+      },
+      "zeta": {
+        "precise_description": "Activity coefficient (active stress amplitude / coarse-grained force-dipole density) in Pa; sets the magnitude and sign of the active stress: zeta\u003e0 = extensile/pusher (E. coli, microtubule-kinesin), zeta\u003c0 = contractile/puller (Chlamydomonas, actomyosin). Its magnitude fixes the active length sqrt(K/|zeta|) and active time eta/|zeta|.",
+        "canonical_names": [
+          "activity coefficient zeta",
+          "active stress amplitude"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the force-dipole moment p in N*m (this is force-dipole density per volume, Pa)",
+          "not the passive/elastic stress or viscosity",
+          "not the Frank elastic constant K",
+          "not the order parameter (it is the material activity prefactor)"
+        ],
+        "valid_range": {
+          "min": -100,
+          "max": 100,
+          "note": "active stress amplitude in Pa; sign sets extensile(+)/contractile(-)"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "strongly active dense suspensions"
+        },
+        "invalid_conditions": [
+          "non-finite zeta",
+          "zeta = 0 (no activity, equilibrium passive system)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Non-equilibrium active stress: not derivable from a free-energy gradient, breaks detailed balance and time-reversal symmetry; adds to passive/viscous stresses in the Stokes momentum balance.",
+        "binding": "hard",
+        "variables_bound": [
+          "zeta",
+          "S"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the active stress as an intrinsically non-equilibrium term (not from a free energy)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "When S=0 (isotropic/disordered) the active stress vanishes identically because force dipoles average to zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "S"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(S != 0) or (-zeta * S == 0)",
+        "judge_rubric": "Did the answer state that the active stress vanishes when S=0? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Coarse-grained continuum hydrodynamic description (Simha-Ramaswamy/active nematic): each unit contributes a force dipole, valid for many units averaged over the local director field.",
+        "binding": "soft",
+        "variables_bound": [
+          "zeta",
+          "S"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a coarse-grained continuum active-nematic description rather than individual swimmers? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "S = 0 gives sigma_a = 0 (isotropic, no active stress)",
+      "S = 1 gives the maximal active stress -zeta (perfect alignment)",
+      "zeta \u003e 0 (extensile) yields sigma_a \u003c 0 along director; zeta \u003c 0 (contractile) yields sigma_a \u003e 0",
+      "zeta = 0 gives zero stress (passive equilibrium limit)",
+      "sign of sigma_a inverts with the pusher/puller distinction"
+    ]
+  }
+]

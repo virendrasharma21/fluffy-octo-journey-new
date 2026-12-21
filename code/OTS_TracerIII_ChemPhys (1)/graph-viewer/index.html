@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tracer III — Finance knowledge graph</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div class="ambient" aria-hidden="true"></div>
+    <header class="hdr">
+      <img class="logo" src="/innodata-wordmark.svg" width="200" height="36" alt="Innodata" />
+      <div class="hdr-text">
+        <h1>Finance knowledge graph</h1>
+        <p class="sub">Go IR · Rust analytics · TypeScript viewer · Python full + variable graph</p>
+      </div>
+      <div class="view-toggle" role="tablist" aria-label="View mode">
+        <button type="button" id="viewModeLegacy" class="view-toggle-btn active" role="tab" aria-selected="true">Legacy</button>
+        <button type="button" id="viewModeDkg" class="view-toggle-btn" role="tab" aria-selected="false">DKG</button>
+      </div>
+    </header>
+    <div id="dkg-root" class="dkg-root hidden" aria-hidden="true"></div>
+
+    <aside class="panel controls">
+      <label for="graphSource">Graph source</label>
+      <select id="graphSource" class="graph-source-select" aria-label="Graph source">
+        <option value="ir">Go IR + Rust analyzed + CG (TypeScript)</option>
+        <option value="variables">Variable graph (Python export)</option>
+      </select>
+      <p class="mini-hint">Variable view needs <code>public/tracer_kb_variable_graph.json</code> (copy from <code>data/graph/</code>).</p>
+      <hr class="sep" />
+      <label>Node types</label>
+      <div id="nodeKindCheckboxes" class="filter-scroll"></div>
+      <hr class="sep" />
+      <label>Edge types</label>
+      <div id="edgeFilterPresets"></div>
+      <div id="edgeTypeCheckboxes" class="filter-scroll"></div>
+      <p class="mini-hint">Check multiple edge types to overlay them. Per-type sampling caps keep the layout responsive.</p>
+      <label>Highlight algorithm</label>
+      <select id="highlightAlgo"></select>
+      <div class="range-row">
+        <label for="highlightN">Top N lit</label>
+        <input type="range" id="highlightN" min="5" max="200" step="5" value="45" />
+        <span id="highlightNVal" class="range-val">45</span>
+      </div>
+      <hr class="sep" />
+      <label>Equation stacks</label>
+      <p class="mini-hint">Open a node, then add it to a stack. Layers merge bottom → top.</p>
+      <div id="stackList" class="stack-list"></div>
+      <div class="btn-row">
+        <button type="button" id="newStack" class="btn-sec">New stack</button>
+        <button type="button" id="clearStacks" class="btn-sec">Clear stacks</button>
+        <button type="button" id="mergeStacks" class="btn-pri">Merge &amp; combine</button>
+      </div>
+      <p id="stats" class="stats"></p>
+      <p class="hint">Scroll / two-finger drag: pan · Shift+scroll: horizontal · Ctrl+scroll / pinch: zoom · middle-drag: pan · drag node: reposition. Edges: red at source → blue at target; arrowhead marks the target.</p>
+    </aside>
+
+    <div id="mergeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mergeTitle">
+      <div class="modal-card">
+        <h2 id="mergeTitle">Combined stacked equations</h2>
+        <p class="modal-sub">Topological order per layer (FEEDS_INTO), then merged pipeline.</p>
+        <pre id="mergeBody" class="merge-body"></pre>
+        <div class="btn-row">
+          <button type="button" id="mergeCopy" class="btn-pri">Copy markdown</button>
+          <button type="button" id="mergeClose" class="btn-sec">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="detail-backdrop" class="detail-backdrop hidden" aria-hidden="true"></div>
+    <aside id="detail-panel" class="detail-panel hidden" role="dialog" aria-label="Equation detail">
+      <button type="button" class="detail-close" id="detailClose" aria-label="Close">×</button>
+      <div class="detail-header">
+        <h2 id="dTitle">—</h2>
+        <p class="detail-meta" id="dMeta"></p>
+        <div class="detail-actions">
+          <select id="stackTarget" aria-label="Target stack"></select>
+          <button type="button" id="addToStackBtn" class="btn-pri-sm">Add to stack</button>
+        </div>
+      </div>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="overview" role="tab">Overview</button>
+        <button type="button" class="tab" data-tab="steps" role="tab">Steps</button>
+        <button type="button" class="tab" data-tab="python" role="tab">Python</button>
+        <button type="button" class="tab" data-tab="julia" role="tab">Julia</button>
+        <button type="button" class="tab" data-tab="graph" role="tab">Graph</button>
+        <button type="button" class="tab" data-tab="enrich" role="tab">Enrichment</button>
+      </div>
+      <div class="tab-panels">
+        <section id="tab-overview" class="tab-panel active" role="tabpanel">
+          <dl class="kv">
+            <dt>Function</dt><dd id="dFunc">—</dd>
+            <dt>Formula</dt><dd id="dFormula" class="prose">—</dd>
+            <dt>Return (doc)</dt><dd id="dReturn" class="prose">—</dd>
+            <dt>Description</dt><dd id="dDesc" class="prose">—</dd>
+            <dt>Parameters</dt><dd id="dParams">—</dd>
+            <dt>Parameter variables (IR)</dt><dd id="dVarBind" class="prose">—</dd>
+            <dt>y_as_x</dt><dd id="dYasx">—</dd>
+            <dt>Source line</dt><dd id="dLine">—</dd>
+          </dl>
+        </section>
+        <section id="tab-steps" class="tab-panel" role="tabpanel">
+          <ol id="dSteps" class="step-list"></ol>
+        </section>
+        <section id="tab-python" class="tab-panel" role="tabpanel">
+          <div class="code-toolbar">
+            <span class="code-label">implementation_python</span>
+            <button type="button" class="btn-copy" data-copy="py">Copy</button>
+          </div>
+          <pre class="code-block"><code id="dPy"></code></pre>
+        </section>
+        <section id="tab-julia" class="tab-panel" role="tabpanel">
+          <div class="code-toolbar">
+            <span class="code-label">julia_reference (auto scalar port when safe; else Python stub)</span>
+            <button type="button" class="btn-copy" data-copy="jl">Copy</button>
+          </div>
+          <pre class="code-block"><code id="dJl"></code></pre>
+        </section>
+        <section id="tab-graph" class="tab-panel" role="tabpanel">
+          <!-- v1.5.0: orbit/D_C/SCC/constraint meta chips -->
+          <div id="dAnalyzedMeta" class="meta-chip-row"></div>
+          <h3 class="subheading tab-graph-sub">Implicit constraints</h3>
+          <div id="dConstraintsList" class="prose block graph-detail-list"></div>
+          <h3 class="subheading tab-graph-sub">Edge cases</h3>
+          <div id="dEdgeCasesList" class="prose block graph-detail-list"></div>
+          <dl class="kv">
+            <dt>PageRank</dt><dd id="dPR">—</dd>
+            <dt>Feeds into</dt><dd id="dOutN">—</dd>
+            <dt>Fed by</dt><dd id="dInN">—</dd>
+          </dl>
+        </section>
+        <section id="tab-enrich" class="tab-panel" role="tabpanel">
+          <h3 class="subheading">Formal definition</h3>
+          <div id="dFormal" class="prose block"></div>
+          <h3 class="subheading">Use case</h3>
+          <div id="dUse" class="prose block"></div>
+          <h3 class="subheading">Common errors</h3>
+          <div id="dErr" class="prose block"></div>
+          <h3 class="subheading">Exception cases</h3>
+          <div id="dEx" class="prose block"></div>
+        </section>
+      </div>
+    </aside>
+
+    <svg id="viz" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+          <feGaussianBlur stdDeviation="2.2" result="b" />
+          <feMerge>
+            <feMergeNode in="b" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <linearGradient id="nodeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" style="stop-color: #5eb0ff" />
+          <stop offset="100%" style="stop-color: #2d6cdf" />
+        </linearGradient>
+        <!-- Arrow at edge target; scales with stroke width (world units under zoom). -->
+        <marker
+          id="arrow-flow-end"
+          markerUnits="strokeWidth"
+          markerWidth="3.2"
+          markerHeight="3.2"
+          refX="2.85"
+          refY="0"
+          orient="auto"
+          viewBox="-1 -1.2 3.4 2.4"
+        >
+          <path
+            d="M -1,-1.2 L 2.35,0 L -1,1.2 Z"
+            fill="#4db2ff"
+            stroke="#0d1a28"
+            stroke-width="0.12"
+          />
+        </marker>
+        <!-- Populated per layout: one linearGradient per edge (red at source → blue at target). -->
+        <g class="edge-dir-grads" aria-hidden="true"></g>
+      </defs>
+    </svg>
+    <div id="legacy-kb-bar" class="legacy-kb-bar">
+      <span class="legacy-kb-item"><kbd>Click</kbd> select</span>
+      <span class="legacy-kb-item"><kbd>Shift+click</kbd> path between two</span>
+      <span class="legacy-kb-item"><kbd>Alt+drag</kbd> batch select</span>
+      <span class="legacy-kb-item"><kbd>Drag</kbd> reposition node</span>
+      <span class="legacy-kb-item"><kbd>Scroll</kbd> pan</span>
+      <span class="legacy-kb-item"><kbd>Ctrl+scroll</kbd> zoom</span>
+      <span class="legacy-kb-item"><kbd>Middle-drag</kbd> pan</span>
+      <span class="legacy-kb-item"><kbd>Esc</kbd> close</span>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

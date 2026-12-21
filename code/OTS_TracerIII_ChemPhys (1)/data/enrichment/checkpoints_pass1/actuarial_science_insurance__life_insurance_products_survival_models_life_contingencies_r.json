@@ -1,0 +1,983 @@
+[
+  {
+    "function_name": "endowment_insurance_apv",
+    "function_context": "Computes the actuarial present value (APV) of an n-year endowment insurance contract on a life aged x, which combines a term life insurance component (benefit payable at end of year of death if death occurs within n years) with a pure endowment component (benefit payable at time n if the insured survives), using discrete annual mortality probabilities and annual effective interest discounting.",
+    "params": {
+      "interest_rate": {
+        "precise_description": "Annual effective interest rate used to compute the discount factor v = 1/(1+i). This is the rate at which future insurance benefit payments are discounted back to the present, consistent with the actuarial notation where v = (1+i)^{-1}. It is not a continuously compounded force of interest.",
+        "canonical_names": [
+          "annual effective interest rate",
+          "valuation interest rate",
+          "i"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the force of interest (continuously compounded rate delta = ln(1+i))",
+          "not a nominal rate compounded m times per year",
+          "not a discount rate d = i/(1+i)",
+          "not a credit spread or risk premium"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Typical actuarial valuation rates range from 0% to 20%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Extreme but theoretically valid high-interest environments"
+        },
+        "invalid_conditions": [
+          "interest_rate \u003c 0 (negative rates make v \u003e 1, unusual for life insurance valuation)",
+          "interest_rate = -1 (division by zero in v computation)"
+        ]
+      },
+      "life_table": {
+        "precise_description": "An array-like object representing survival probabilities kpx for k = 1, 2, ..., n, where kpx is the probability that a life currently aged x survives at least k more years. Element at index k-1 represents k_p_x. This is NOT an array of l_x values or q_x values; the implementation interprets life_table[0] as 1_p_x (one-year survival probability) and computes death probabilities as differences between consecutive survival probabilities. If None or not subscriptable, the function assumes certain survival (no mortality).",
+        "canonical_names": [
+          "survival probabilities",
+          "kpx array",
+          "k-year survival probabilities"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not l_x (number of lives) values from a life table",
+          "not q_x (one-year mortality probabilities)",
+          "not a dictionary keyed by age",
+          "not a force of mortality array"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Each element is a probability between 0 and 1, and the sequence should be non-increasing"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "All zeros means immediate certain death; all ones means no mortality"
+        },
+        "invalid_conditions": [
+          "Negative survival probabilities",
+          "Survival probabilities exceeding 1.0",
+          "Increasing survival probabilities (would imply negative death probabilities, which the code guards against with max(q_xk, 0))"
+        ]
+      },
+      "n": {
+        "precise_description": "The term (duration) of the endowment insurance contract in whole years. This defines both the maximum period over which the death benefit is payable and the maturity date at which the pure endowment benefit is paid if the insured survives. In standard actuarial notation, this is the n in A_{x:n̄|}.",
+        "canonical_names": [
+          "endowment term",
+          "policy term",
+          "n-year term",
+          "duration"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the age of the insured",
+          "not the number of premium payments",
+          "not a continuous time measure"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 60,
+          "note": "Typical endowment terms range from 1 to 60 years"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100,
+          "note": "Very long terms approaching whole life insurance"
+        },
+        "invalid_conditions": [
+          "n \u003c= 0",
+          "n exceeds the length of the life_table array (will use 0.0 for missing probabilities)",
+          "non-integer values (loop uses range(n))"
+        ]
+      },
+      "x": {
+        "precise_description": "The current age (in whole years) of the insured life at policy inception. This parameter is declared in the function signature but is NOT directly used in the computation — the life_table array is assumed to already represent survival probabilities specific to a life aged x. It serves as metadata identifying the insured's age for actuarial context.",
+        "canonical_names": [
+          "attained age",
+          "current age",
+          "age at issue",
+          "x"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the policy duration",
+          "not the age at death",
+          "not the age at maturity (which would be x+n)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Standard human ages"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 120,
+          "note": "Supercentenarian ages"
+        },
+        "invalid_conditions": [
+          "Negative age",
+          "x + n exceeds maximum table age (though not enforced in code)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Benefits are assumed payable at the END of the year of death (discrete insurance), consistent with the use of v^(k+1) discounting for death in year k+1. This follows the standard actuarial convention for A_{x:n̄|} in Bowers et al. and other actuarial mathematics texts.",
+        "binding": "hard",
+        "variables_bound": [
+          "interest_rate",
+          "life_table",
+          "n"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The life_table array must be non-increasing (monotonically decreasing survival probabilities), otherwise the computed death probabilities q_{x+k} = k-1_p_x - k_p_x could be negative. The code applies max(q_xk, 0) to guard against this.",
+        "binding": "soft",
+        "variables_bound": [
+          "life_table"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The endowment APV equals A_{x:n̄|} = A^1_{x:n̄|} (term insurance) + A_{x:n̄|}^{  1} (pure endowment), where term_apv = Σ_{k=0}^{n-1} v^{k+1} * (k_p_x - (k+1)_p_x) and pure_endowment = v^n * n_p_x.",
+        "binding": "hard",
+        "variables_bound": [
+          "interest_rate",
+          "life_table",
+          "n"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Assumes a unit benefit amount (benefit = 1). For different benefit amounts, multiply the result by the desired face amount.",
+        "binding": "hard",
+        "variables_bound": []
+      },
+      {
+        "type": "precondition",
+        "constraint": "If life_table is None or not subscriptable, the function returns v^n, treating the contract as a certain payment at time n (zero mortality, pure discount).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "life_table"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If interest_rate = 0, v = 1 and the APV equals the sum of all death probabilities plus the survival probability to n, which should equal 1 if the table is complete.",
+      "If all survival probabilities are 0 (immediate death), term_apv = v * 1.0 (death in first year) and pure_endowment = 0.",
+      "If all survival probabilities are 1 (no mortality), term_apv = 0 and pure_endowment = v^n, reducing to a pure endowment.",
+      "If n exceeds the length of life_table, missing probabilities default to 0.0, effectively assuming death before those years.",
+      "If life_table is None, returns v^n as a certain payment."
+    ]
+  },
+  {
+    "function_name": "constant_force_survival",
+    "function_context": "Computes the survival probability t_p_x under the constant force of mortality (exponential survival) model, where the hazard rate μ is constant over time, yielding S(t) = exp(-μt) — the memoryless exponential survival distribution used as a fundamental building block in actuarial science.",
+    "params": {
+      "mu": {
+        "precise_description": "The constant force of mortality (hazard rate), denoted μ in actuarial notation. Under this model, the instantaneous rate of mortality is the same at every age and duration, so μ(x+t) = μ for all t ≥ 0. This is the parameter of the exponential distribution for the future lifetime random variable T_x. It has units of per-year (annualized hazard rate).",
+        "canonical_names": [
+          "force of mortality",
+          "hazard rate",
+          "mu",
+          "μ",
+          "constant hazard rate"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the one-year mortality probability q_x (which equals 1 - exp(-μ))",
+          "not the annual effective interest rate",
+          "not the Gompertz parameter B*c^x (which is age-varying)",
+          "not a survival probability"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Typical human mortality forces range from near 0 (young ages) to about 0.3-0.5 (very old ages)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Very high hazard rates for extreme risk populations or non-human applications"
+        },
+        "invalid_conditions": [
+          "mu \u003c 0 (negative hazard rate is physically meaningless, would give survival probabilities \u003e 1)"
+        ]
+      },
+      "t": {
+        "precise_description": "The time period (in years) over which survival is measured. Represents the duration from the current moment for which we want to compute the probability that the life survives. In actuarial notation, this is the t in t_p_x. Can be non-integer for fractional year survival probabilities.",
+        "canonical_names": [
+          "survival period",
+          "time horizon",
+          "duration",
+          "t"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the age of the individual",
+          "not a calendar date",
+          "not the policy term (though it could equal it)",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 120,
+          "note": "From instantaneous to maximum human lifespan"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "Non-human or theoretical applications"
+        },
+        "invalid_conditions": [
+          "t \u003c 0 (negative time is undefined for survival probability in this context)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The constant force of mortality model implies an exponential (memoryless) distribution for the future lifetime T_x. The survival function S(t) = exp(-μt) is the unique continuous survival function with the memoryless property.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu",
+          "t"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The constant force assumption is unrealistic for human populations over long durations (mortality typically increases with age), but is commonly used for short-term approximations, as a building block in piecewise-constant hazard models, or for pedagogical purposes.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The result is always in [0, 1] when mu ≥ 0 and t ≥ 0. The one-year mortality probability under this model is q_x = 1 - exp(-μ).",
+        "binding": "hard",
+        "variables_bound": [
+          "mu",
+          "t"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If t = 0, returns exp(0) = 1.0 (certain survival over zero time).",
+      "If mu = 0, returns exp(0) = 1.0 for all t (immortality / no mortality).",
+      "If mu → ∞, returns 0.0 for any t \u003e 0 (instant death).",
+      "If t → ∞ with mu \u003e 0, returns 0.0 (eventual certain death).",
+      "For very large mu*t products, numerical underflow may return exactly 0.0."
+    ]
+  },
+  {
+    "function_name": "pure_premium",
+    "function_context": "Computes the pure premium (loss cost) per exposure unit as the product of claim frequency and average claim severity, representing the expected loss amount needed to cover claims before any loading for expenses, profit, or contingencies — a foundational concept in actuarial ratemaking.",
+    "params": {
+      "frequency": {
+        "precise_description": "The expected number of claims per exposure unit over the coverage period. In ratemaking, this is typically estimated as the number of claims divided by the number of earned exposures. It represents the claim occurrence rate and is a key component of the frequency-severity decomposition of losses used in property-casualty insurance pricing.",
+        "canonical_names": [
+          "claim frequency",
+          "loss frequency",
+          "expected claim count per exposure"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the total number of claims (which is not normalized by exposure)",
+          "not the probability of a claim (frequency can exceed 1 if multiple claims per exposure are possible)",
+          "not severity",
+          "not the hazard rate or force of mortality"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Most P\u0026C lines have frequencies well below 1; some lines like workers' comp or auto physical damage can be higher"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "High-frequency, low-severity lines or aggregate claim counts"
+        },
+        "invalid_conditions": [
+          "frequency \u003c 0 (negative claim frequency is meaningless)"
+        ]
+      },
+      "severity": {
+        "precise_description": "The expected average cost (dollar amount) per claim, also known as average claim size. In ratemaking, this is typically estimated as total incurred losses divided by the number of claims. It represents the conditional expected loss given that a claim has occurred.",
+        "canonical_names": [
+          "claim severity",
+          "average claim cost",
+          "loss severity",
+          "average loss per claim"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total incurred losses",
+          "not the pure premium itself (which is frequency × severity)",
+          "not the maximum possible loss",
+          "not the deductible amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Ranges from small auto claims to large commercial liability claims"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Catastrophic or reinsurance severity levels"
+        },
+        "invalid_conditions": [
+          "severity \u003c 0 (negative average claim cost is meaningless in standard ratemaking)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Pure premium = E[L] = E[N] × E[X] assumes independence between claim frequency (N) and claim severity (X). This is the standard actuarial assumption in the frequency-severity decomposition.",
+        "binding": "soft",
+        "variables_bound": [
+          "frequency",
+          "severity"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The pure premium does not include any provision for expenses, profit, or contingency margins. The gross premium is obtained by adding expense and profit loadings to the pure premium.",
+        "binding": "hard",
+        "variables_bound": [
+          "frequency",
+          "severity"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to property-casualty insurance ratemaking. In life insurance, the analogous concept is the net single premium or actuarial present value of benefits.",
+        "binding": "soft",
+        "variables_bound": []
+      }
+    ],
+    "edge_case_behavior": [
+      "If frequency = 0, pure premium = 0 (no expected claims).",
+      "If severity = 0, pure premium = 0 (claims have zero cost).",
+      "Both inputs at zero yield zero pure premium.",
+      "Very high frequency × very high severity can produce extremely large pure premiums, which may indicate a need for reinsurance."
+    ]
+  },
+  {
+    "function_name": "solvency_ratio",
+    "function_context": "Computes the solvency ratio of an insurance company as the ratio of available capital (own funds) to required capital (e.g., Solvency Capital Requirement under Solvency II), measuring the adequacy of the insurer's capital buffer relative to regulatory minimums.",
+    "params": {
+      "available_capital": {
+        "precise_description": "The insurer's available capital, also known as 'own funds' under Solvency II or 'surplus' under US statutory accounting. This represents the total eligible capital resources that can absorb losses and meet policyholder obligations, typically computed as the excess of assets over liabilities on a regulatory or economic balance sheet. Under Solvency II, this is tiered (Tier 1, Tier 2, Tier 3) with eligibility limits.",
+        "canonical_names": [
+          "available capital",
+          "own funds",
+          "eligible own funds",
+          "surplus",
+          "total adjusted capital"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not total assets (which includes liabilities)",
+          "not required capital (which is the denominator)",
+          "not net income or profit",
+          "not policyholder surplus alone (which may differ from regulatory own funds)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "From zero (insolvent) to hundreds of billions for large global insurers"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5000000000000,
+          "note": "Largest global insurance groups"
+        },
+        "invalid_conditions": [
+          "Negative available capital may be valid (indicates insolvency) but the ratio interpretation changes"
+        ]
+      },
+      "required_capital": {
+        "precise_description": "The regulatory capital requirement that the insurer must hold, such as the Solvency Capital Requirement (SCR) under Solvency II, the Risk-Based Capital (RBC) requirement under US NAIC standards, or similar regulatory minimums. This is typically calibrated to ensure the insurer can withstand a 1-in-200 year loss event (99.5% VaR over one year under Solvency II).",
+        "canonical_names": [
+          "required capital",
+          "Solvency Capital Requirement",
+          "SCR",
+          "Risk-Based Capital",
+          "RBC",
+          "minimum capital requirement"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not available capital (which is the numerator)",
+          "not economic capital (which is an internal model-based measure)",
+          "not the minimum capital requirement MCR (which is a lower threshold under Solvency II)",
+          "not total liabilities"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 500000000000,
+          "note": "Must be positive for the ratio to be meaningful"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Very small for captives, very large for global groups"
+        },
+        "invalid_conditions": [
+          "required_capital = 0 (division by zero)",
+          "required_capital \u003c 0 (meaningless regulatory requirement)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "A solvency ratio above 1.0 (or 100%) indicates the insurer holds capital in excess of the regulatory minimum. Under Solvency II, supervisory intervention escalates as the ratio falls below 100% SCR coverage.",
+        "binding": "hard",
+        "variables_bound": [
+          "available_capital",
+          "required_capital"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The interpretation depends on the regulatory framework: under Solvency II the SCR is calibrated to 99.5% VaR; under US RBC the action levels are at 200%, 150%, 100%, and 70% of the Authorized Control Level.",
+        "binding": "soft",
+        "variables_bound": [
+          "required_capital"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Available capital and required capital must be measured on a consistent basis (same accounting framework, same valuation date, same currency).",
+        "binding": "hard",
+        "variables_bound": [
+          "available_capital",
+          "required_capital"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If available_capital = 0, solvency ratio = 0 (no capital buffer).",
+      "If available_capital = required_capital, solvency ratio = 1.0 (exactly at the regulatory minimum).",
+      "If required_capital approaches 0, the ratio approaches infinity (trivially solvent).",
+      "If available_capital \u003c 0, the ratio is negative, indicating technical insolvency.",
+      "Division by zero if required_capital = 0."
+    ]
+  },
+  {
+    "function_name": "combined_ratio",
+    "function_context": "Computes the combined ratio as the sum of the loss ratio and the expense ratio, which is the primary measure of underwriting profitability in property-casualty insurance — a combined ratio below 100% indicates an underwriting profit, while above 100% indicates an underwriting loss.",
+    "params": {
+      "expense_ratio": {
+        "precise_description": "The expense ratio, defined as underwriting expenses (including commissions, acquisition costs, and general/administrative expenses) divided by earned premiums. It measures the proportion of each premium dollar consumed by the insurer's operating costs. Typically expressed as a decimal (e.g., 0.30 for 30%) but can also be expressed as a percentage depending on convention.",
+        "canonical_names": [
+          "expense ratio",
+          "underwriting expense ratio"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the loss ratio (which measures claims costs)",
+          "not the operating expense ratio of a non-insurance firm",
+          "not the management expense ratio (MER) of a fund",
+          "not the loss adjustment expense ratio (which is sometimes included in the loss ratio)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.6,
+          "note": "Typical expense ratios range from 20% to 45% for most P\u0026C lines"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Startup insurers or specialty lines may have very high expense ratios"
+        },
+        "invalid_conditions": [
+          "expense_ratio \u003c 0 (negative expenses are not meaningful in this context)"
+        ]
+      },
+      "loss_ratio": {
+        "precise_description": "The loss ratio, defined as incurred losses (claims paid plus change in loss reserves) divided by earned premiums. It measures the proportion of each premium dollar consumed by claim payments. This is the output of the loss_ratio function (incurred_losses / earned_premiums). Typically expressed as a decimal (e.g., 0.65 for 65%).",
+        "canonical_names": [
+          "loss ratio",
+          "claims ratio",
+          "incurred loss ratio"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the expense ratio (which measures operating costs)",
+          "not the combined ratio (which is loss ratio + expense ratio)",
+          "not the loss adjustment expense ratio alone",
+          "not the paid loss ratio (which uses paid rather than incurred losses)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1.5,
+          "note": "Typical loss ratios range from 40% to 80%; catastrophe years can push above 100%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Extreme catastrophe scenarios or reserve strengthening years"
+        },
+        "invalid_conditions": [
+          "loss_ratio \u003c 0 (negative incurred losses would indicate reserve releases exceeding paid losses, which is unusual but technically possible)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The combined ratio is the standard measure of underwriting profitability in P\u0026C insurance. A combined ratio below 100% (or 1.0 in decimal) indicates underwriting profit; above 100% indicates underwriting loss. Investment income is excluded.",
+        "binding": "hard",
+        "variables_bound": [
+          "loss_ratio",
+          "expense_ratio"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both the loss ratio and expense ratio should use the same premium base (earned premiums) for consistency. Some variants use written premiums for the expense ratio (trade basis), but this function assumes both use earned premiums.",
+        "binding": "soft",
+        "variables_bound": [
+          "loss_ratio",
+          "expense_ratio"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The combined ratio does not include policyholder dividends. The combined ratio including dividends is sometimes called the 'combined ratio after dividends' or 'combined ratio and dividends ratio'.",
+        "binding": "soft",
+        "variables_bound": [
+          "loss_ratio",
+          "expense_ratio"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If both ratios are 0, combined ratio = 0 (no losses and no expenses — unrealistic).",
+      "If loss_ratio = 1.0 and expense_ratio = 0, combined ratio = 1.0 (breakeven on underwriting with no expenses).",
+      "Combined ratio can exceed 1.0 (100%), indicating underwriting loss — the insurer relies on investment income for overall profitability.",
+      "No division involved, so no division-by-zero risk in this function itself (though the input ratios involve division by earned premiums)."
+    ]
+  },
+  {
+    "function_name": "net_premium",
+    "function_context": "Computes the net level premium for a life insurance or annuity contract using the equivalence principle, where the present value of future premiums equals the present value of future benefits — this is the pure premium with no expense loading, computed as PV(benefits) divided by the present value of a life annuity-due factor.",
+    "params": {
+      "pv_benefits": {
+        "precise_description": "The actuarial present value (APV) of all future benefits payable under the insurance contract, discounted for both interest and mortality. For a whole life insurance, this would be A_x (the APV of a unit death benefit). For an endowment, this would be A_{x:n̄|}. This is the numerator in the equivalence principle equation P × ä = A, so P = A / ä.",
+        "canonical_names": [
+          "actuarial present value of benefits",
+          "APV of benefits",
+          "A_x",
+          "present value of future benefits"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the face amount or sum assured (which is the nominal benefit)",
+          "not the present value of premiums",
+          "not the net premium itself",
+          "not the gross premium reserve"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "For unit benefit contracts, the APV is between 0 and 1 (discounted expected value of a unit payment)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "For non-unit benefit amounts, can be any positive value"
+        },
+        "invalid_conditions": [
+          "pv_benefits \u003c 0 (negative APV of benefits is not meaningful for standard insurance)"
+        ]
+      },
+      "pv_premium_annuity": {
+        "precise_description": "The present value of a life annuity-due of 1 per period, representing the expected present value of receiving 1 unit of premium at the beginning of each period while the insured is alive. In actuarial notation, this is ä_{x} for whole life or ä_{x:n̄|} for an n-year payment period. This is the denominator in the equivalence principle: P = APV(benefits) / ä.",
+        "canonical_names": [
+          "present value of premium annuity",
+          "life annuity-due factor",
+          "ä_x",
+          "annuity-due APV",
+          "premium annuity factor"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the present value of benefits (which is the numerator)",
+          "not an annuity-immediate (which pays at end of period)",
+          "not the number of premium payments",
+          "not the annual premium amount"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "For young lives with low interest rates, the annuity-due factor can be large; for old lives or high rates, it is small"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Extreme ages or very low interest rates"
+        },
+        "invalid_conditions": [
+          "pv_premium_annuity = 0 (division by zero)",
+          "pv_premium_annuity \u003c 0 (negative annuity factor is not meaningful)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Based on the equivalence principle: P × ä_{x:n̄|} = A_{x:n̄|}, so P = A_{x:n̄|} / ä_{x:n̄|}. This ensures that the expected present value of premiums equals the expected present value of benefits at policy inception (zero expected loss to the insurer).",
+        "binding": "hard",
+        "variables_bound": [
+          "pv_benefits",
+          "pv_premium_annuity"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The net premium excludes all expense loadings, profit margins, and contingency margins. It is the actuarially fair premium under the given mortality and interest assumptions.",
+        "binding": "hard",
+        "variables_bound": [
+          "pv_benefits",
+          "pv_premium_annuity"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both pv_benefits and pv_premium_annuity must be computed using the same mortality table and interest rate assumptions for the equivalence principle to hold.",
+        "binding": "hard",
+        "variables_bound": [
+          "pv_benefits",
+          "pv_premium_annuity"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If pv_benefits = 0, net premium = 0 (no expected benefits to fund).",
+      "If pv_premium_annuity approaches 0 (e.g., very old age, imminent death), net premium approaches infinity — a single premium would be required.",
+      "Division by zero if pv_premium_annuity = 0.",
+      "If pv_benefits equals pv_premium_annuity, net premium = 1.0 per period."
+    ]
+  },
+  {
+    "function_name": "loss_ratio",
+    "function_context": "Computes the loss ratio as incurred losses divided by earned premiums, measuring the proportion of premium revenue consumed by insurance claims — a fundamental metric of underwriting performance in property-casualty insurance that feeds into the combined ratio calculation.",
+    "params": {
+      "earned_premiums": {
+        "precise_description": "Total earned premiums for the period, representing the portion of written premiums that corresponds to the coverage period that has already elapsed. Earned premiums are recognized as revenue on a pro-rata basis over the policy term under statutory and GAAP accounting. This is the denominator of the loss ratio.",
+        "canonical_names": [
+          "earned premiums",
+          "earned premium",
+          "net earned premiums"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not written premiums (which include unearned portions for future coverage)",
+          "not gross premiums before reinsurance cessions (unless specified as gross)",
+          "not the premium rate per unit of exposure",
+          "not the pure premium (expected loss per exposure)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000000000,
+          "note": "From small specialty insurers to the largest global P\u0026C companies"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 500000000000,
+          "note": "Micro-insurers or very large reinsurance pools"
+        },
+        "invalid_conditions": [
+          "earned_premiums = 0 (division by zero)",
+          "earned_premiums \u003c 0 (negative earned premiums are not standard)"
+        ]
+      },
+      "incurred_losses": {
+        "precise_description": "Total incurred losses for the period, defined as losses paid during the period plus the change in outstanding loss reserves (including IBNR — incurred but not reported reserves). This represents the total cost of claims attributable to the earned exposure period, regardless of when the claims are actually paid.",
+        "canonical_names": [
+          "incurred losses",
+          "incurred claims",
+          "losses incurred",
+          "net incurred losses"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not paid losses only (which exclude reserve changes)",
+          "not loss reserves (which are the outstanding liability, not the period flow)",
+          "not loss adjustment expenses (though some definitions include LAE)",
+          "not earned premiums"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Can be zero in a period with no claims; very large in catastrophe years"
+        },
+        "edge_range": {
+          "min": -10000000000,
+          "max": 500000000000,
+          "note": "Negative incurred losses can occur due to favorable reserve development (prior year reserves released)"
+        },
+        "invalid_conditions": [
+          "No strict invalid conditions; negative values are unusual but possible due to reserve releases"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The loss ratio should match the earned premium period — incurred losses should correspond to the same accident year or calendar year as the earned premiums for meaningful interpretation.",
+        "binding": "hard",
+        "variables_bound": [
+          "earned_premiums",
+          "incurred_losses"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Whether loss adjustment expenses (LAE) are included in incurred losses varies by convention. Some definitions include allocated LAE (ALAE) in the loss ratio; others report LAE separately.",
+        "binding": "soft",
+        "variables_bound": [
+          "incurred_losses"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The loss ratio feeds directly into the combined ratio: combined_ratio = loss_ratio + expense_ratio. This is the dependency declared in the function metadata.",
+        "binding": "hard",
+        "variables_bound": [
+          "incurred_losses",
+          "earned_premiums"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If incurred_losses = 0, loss ratio = 0 (no claims in the period).",
+      "If incurred_losses = earned_premiums, loss ratio = 1.0 (100% — all premium consumed by claims).",
+      "If incurred_losses \u003e earned_premiums, loss ratio \u003e 1.0 (underwriting loss on claims alone).",
+      "Division by zero if earned_premiums = 0.",
+      "Negative loss ratio is possible if incurred_losses \u003c 0 due to favorable reserve development."
+    ]
+  },
+  {
+    "function_name": "survival_function",
+    "function_context": "Computes the survival probability S_x(t) = P[T_x \u003e t] that a life aged x survives at least t more years, using either a life table lookup (l_{x+t}/l_x) or a parametric Gompertz mortality law (μ(x) = B·c^x) when no life table is provided — this is the foundational function for all life contingent calculations.",
+    "params": {
+      "**params": {
+        "precise_description": "Additional keyword arguments providing parameters for the Gompertz mortality law when no life table is supplied. Expected keys are 'B' (the Gompertz scale parameter, default 0.0003) and 'c' (the Gompertz shape/aging parameter, default 1.07). Under the Gompertz law, the force of mortality is μ(x) = B·c^x, and the survival function is S_x(t) = exp(-B·c^x·(c^t - 1)/ln(c)).",
+        "canonical_names": [
+          "Gompertz parameters",
+          "B and c parameters",
+          "mortality law parameters"
+        ],
+        "source_type": "assumed",
+        "economic_type": "other",
+        "is_not": [
+          "not the life table",
+          "not the interest rate",
+          "not the survival probability output"
+        ],
+        "valid_range": {
+          "note": "B typically in [0.00001, 0.01]; c typically in [1.01, 1.15] for human populations"
+        },
+        "edge_range": {
+          "note": "B = 0 implies zero mortality; c = 1 implies constant force of mortality B"
+        },
+        "invalid_conditions": [
+          "B \u003c 0 (negative force of mortality)",
+          "c ≤ 0 (logarithm undefined or negative)",
+          "c = 1 triggers a special case where integral = B*t (constant force)"
+        ]
+      },
+      "life_table": {
+        "precise_description": "An optional dictionary (dict) mapping integer ages to l_x values (the number of lives surviving to exact age x from an initial cohort, typically l_0 = 100,000). When provided, the survival probability is computed as l_{x+t} / l_x. Keys are ages (integers), values are l_x counts. If None, the function falls back to the Gompertz parametric mortality law.",
+        "canonical_names": [
+          "life table",
+          "mortality table",
+          "l_x table",
+          "survivorship table"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "other",
+        "is_not": [
+          "not an array of survival probabilities kpx (as used in endowment_insurance_apv)",
+          "not a dictionary of mortality rates q_x",
+          "not a force of mortality table",
+          "not a list indexed by duration"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "l_x values are non-negative counts, typically starting at 100,000 or 10,000,000"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "l_x = 0 at the limiting age (omega)"
+        },
+        "invalid_conditions": [
+          "Negative l_x values",
+          "l_x values that increase with age (would imply negative deaths)"
+        ]
+      },
+      "mortality_law": {
+        "precise_description": "A string specifying which parametric mortality law to use when no life table is provided. The default and only implemented option is 'gompertz', which models the force of mortality as μ(x) = B·c^x, where B and c are parameters passed via **params. This parameter is declared but the implementation only uses the Gompertz law regardless of the value.",
+        "canonical_names": [
+          "mortality law",
+          "mortality model",
+          "parametric mortality model"
+        ],
+        "source_type": "assumed",
+        "economic_type": "indicator",
+        "is_not": [
+          "not a numerical parameter",
+          "not the force of mortality value itself",
+          "not the life table"
+        ],
+        "valid_range": {
+          "note": "String value; only 'gompertz' is implemented"
+        },
+        "edge_range": {
+          "note": "Other laws like 'makeham', 'weibull' could be added but are not implemented"
+        },
+        "invalid_conditions": [
+          "Non-string values (though the implementation ignores this parameter in practice)"
+        ]
+      },
+      "t": {
+        "precise_description": "The time period (in years) for which the survival probability is computed. Represents the number of additional years of survival being assessed for a life currently aged x. In actuarial notation, this is the t in t_p_x = S_x(t). When using a life table, t should be a non-negative integer (since the table is indexed by integer ages); for the Gompertz model, t can be continuous.",
+        "canonical_names": [
+          "survival period",
+          "time horizon",
+          "duration",
+          "t"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the current age x",
+          "not calendar time",
+          "not the policy term (though it could equal it)",
+          "not the force of mortality"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 120,
+          "note": "From 0 (instantaneous) to maximum remaining lifetime"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 150,
+          "note": "Theoretical maximum human lifespan"
+        },
+        "invalid_conditions": [
+          "t \u003c 0 (negative survival period is undefined)",
+          "x + t exceeds the maximum age in the life table (returns 0 via .get default)"
+        ]
+      },
+      "x": {
+        "precise_description": "The current age (in whole years) of the individual whose survival probability is being computed. In actuarial notation, this is the x in S_x(t) = t_p_x. When using a life table, this is used to look up l_x; when using the Gompertz model, it determines the baseline force of mortality μ(x) = B·c^x.",
+        "canonical_names": [
+          "current age",
+          "attained age",
+          "age at evaluation",
+          "x"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the survival period t",
+          "not the age at death (which is x + T_x)",
+          "not the age at policy issue (unless evaluating at issue)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 120,
+          "note": "Standard human ages from birth to maximum lifespan"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 130,
+          "note": "Supercentenarian ages"
+        },
+        "invalid_conditions": [
+          "x \u003c 0 (negative age)",
+          "x not present as a key in life_table (returns l_x = 0, yielding survival probability 0)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "When using a life table, S_x(t) = l_{x+t} / l_x. If l_x = 0 (the cohort has already died out at age x), the function returns 0.0 to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "life_table",
+          "x",
+          "t"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Under the Gompertz law with c ≠ 1, the survival function is S_x(t) = exp(-B·c^x·(c^t - 1)/ln(c)). When c = 1, this degenerates to the constant force model S_x(t) = exp(-B·t), equivalent to constant_force_survival with μ = B.",
+        "binding": "hard",
+        "variables_bound": [
+          "x",
+          "t",
+          "**params"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The Gompertz law is appropriate for adult ages (roughly 30+) where mortality increases exponentially with age. It underestimates infant and childhood mortality and may overestimate mortality at very advanced ages. The Makeham extension adds a constant term for accident mortality.",
+        "binding": "soft",
+        "variables_bound": [
+          "**params",
+          "x"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The survival function must satisfy S_x(0) = 1, S_x(t) is non-increasing in t, and lim_{t→∞} S_x(t) = 0 for any proper lifetime distribution.",
+        "binding": "hard",
+        "variables_bound": [
+          "x",
+          "t"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If t = 0, returns l_x / l_x = 1.0 (life table) or exp(0) = 1.0 (Gompertz) — certain survival over zero time.",
+      "If l_x = 0 in the life table, returns 0.0 immediately (cohort extinct at age x).",
+      "If x + t is not in the life table, life_table.get(x+t, 0) returns 0, giving survival probability 0 (assumed death before age x+t).",
+      "If c = 1 in Gompertz, uses constant force integral = B*t to avoid division by ln(1) = 0.",
+      "If B = 0 in Gompertz, integral = 0 and survival probability = 1.0 for all t (no mortality).",
+      "For very large t or x with Gompertz, the integral can be very large, causing exp(-integral) to underflow to 0.0."
+    ]
+  }
+]

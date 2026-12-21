@@ -1,0 +1,1023 @@
+[
+  {
+    "function_name": "pastor_stambaugh_liquidity",
+    "function_context": "Estimates the Pastor-Stambaugh (2003) liquidity measure (gamma coefficient) by regressing next-period asset returns on lagged market excess returns and lagged signed dollar volume, where the gamma on signed volume captures the return reversal associated with order flow and thus proxies for the asset's liquidity risk exposure.",
+    "params": {
+      "lags": {
+        "precise_description": "Number of lags used in the regression specification. In the current implementation this parameter is accepted but not actively used; the regression always uses a single-period lag structure (returns[1:] regressed on returns[:-1]-derived signed volume). In the original Pastor-Stambaugh (2003) framework, one lag is standard.",
+        "canonical_names": [
+          "number of lags",
+          "lag order"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the holding period or horizon length",
+          "not the number of observations in the sample",
+          "not an autoregressive order for a time-series model like ARMA"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10,
+          "note": "Typically 1 in the canonical Pastor-Stambaugh specification"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1,
+          "note": "Implementation hardcodes single-lag behavior regardless of this parameter"
+        },
+        "invalid_conditions": [
+          "lags \u003c= 0",
+          "lags is not an integer",
+          "lags exceeds the length of the return series minus 1"
+        ]
+      },
+      "market_excess_returns": {
+        "precise_description": "Time series array of market excess returns (market return minus risk-free rate) aligned with the same dates as the asset returns array. Used as a control variable in the regression to isolate the liquidity-related return reversal from systematic market movements. In the implementation, market_excess_returns[1:] is used as a regressor for y = returns[1:].",
+        "canonical_names": [
+          "market excess return",
+          "market risk premium",
+          "r_m - r_f"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the raw market return (which includes the risk-free rate)",
+          "not the asset's own excess return",
+          "not the SMB or HML factor returns",
+          "not the market's total return index level"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Daily excess returns typically within a few percent"
+        },
+        "edge_range": {
+          "min": -0.25,
+          "max": 0.25,
+          "note": "Extreme daily market moves during crises"
+        },
+        "invalid_conditions": [
+          "Array length differs from returns array length",
+          "Contains NaN or infinite values",
+          "Empty array"
+        ]
+      },
+      "returns": {
+        "precise_description": "Time series array of individual asset returns (simple or log returns) for the security whose liquidity is being estimated. The implementation uses returns[:-1] to compute signed volume (via the sign of lagged returns) and returns[1:] as the dependent variable in the OLS regression, capturing the return reversal effect that is the hallmark of the Pastor-Stambaugh liquidity measure.",
+        "canonical_names": [
+          "asset return",
+          "stock return",
+          "security return"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not excess returns (no risk-free rate subtracted in the implementation)",
+          "not cumulative returns",
+          "not log price levels",
+          "not market returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Simple returns; -100% is total loss"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme daily stock returns"
+        },
+        "invalid_conditions": [
+          "Array length less than 3 (need at least 2 observations after lagging)",
+          "Contains NaN values",
+          "Array length does not match volumes and market_excess_returns"
+        ]
+      },
+      "volumes": {
+        "precise_description": "Time series array of dollar trading volumes for the asset, aligned with the returns array. The implementation multiplies volumes[:-1] by the sign of returns[:-1] to create signed dollar volume, which serves as the key explanatory variable in the Pastor-Stambaugh regression. A negative gamma coefficient indicates that volume-induced return reversals are present, signaling illiquidity.",
+        "canonical_names": [
+          "dollar volume",
+          "trading volume",
+          "dollar trading volume"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not share volume (unless price is $1)",
+          "not turnover ratio",
+          "not order flow in the Kyle (1985) sense",
+          "not net volume or order imbalance"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Dollar volume is non-negative; large-cap stocks can have billions in daily volume"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Very large-cap or index-level aggregated volumes"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Array length differs from returns array length",
+          "Contains NaN values",
+          "All zeros (would produce degenerate regression)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "All four arrays (returns, volumes, market_excess_returns) must have the same length, and that length must be at least 3 to allow for lagging and OLS estimation with a constant and two regressors.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "volumes",
+          "market_excess_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Pastor-Stambaugh (2003) measure interprets a more negative gamma as lower liquidity. The sign of returns is used to sign the volume, creating a proxy for order flow direction, consistent with the idea that volume accompanied by negative returns reflects selling pressure.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "volumes"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Originally designed for individual equities traded on organized exchanges with observable daily dollar volume. Application to bonds, derivatives, or illiquid OTC instruments may not be meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "volumes"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The implementation uses returns[:-1] as a proxy for excess returns when computing signed volume, but does not subtract the risk-free rate. This is a simplification of the original Pastor-Stambaugh specification.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns have the same sign, signed_volume will have the same sign for all observations, potentially leading to multicollinearity issues in the regression.",
+      "If volumes are all zero, signed_volume is all zero and the gamma coefficient is undefined (singular matrix).",
+      "If returns array has length 2, only one observation remains after lagging, making OLS estimation impossible.",
+      "If market_excess_returns are perfectly collinear with signed_volume, the regression will fail or produce unreliable estimates."
+    ]
+  },
+  {
+    "function_name": "days_to_liquidate",
+    "function_context": "Computes the estimated number of calendar/trading days required to fully liquidate a position, assuming the trader participates at a fixed fraction of average daily volume each day, consistent with the practical rule that single trades exceeding a certain percentage of daily volume cause excessive market impact (as discussed in the Encyclopedia of Financial Models regarding RAS Asset Management's 10% threshold).",
+    "params": {
+      "adv": {
+        "precise_description": "Average daily volume (ADV) traded in the security, measured in the same units as position_size (shares or notional currency). This represents the typical daily trading activity and serves as the denominator in the liquidation time calculation. ADV is a key market microstructure observable used to gauge a security's liquidity.",
+        "canonical_names": [
+          "average daily volume",
+          "ADV",
+          "average daily trading volume"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the total outstanding shares (float)",
+          "not the daily turnover ratio (which is volume/shares outstanding)",
+          "not the dollar volume (unless position_size is also in dollars)",
+          "not the bid-ask spread"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000000,
+          "note": "Ranges from thinly traded micro-caps to highly liquid large-caps or indices"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000000,
+          "note": "Aggregated portfolio-level or index-level volumes"
+        },
+        "invalid_conditions": [
+          "adv \u003c= 0 (division by zero or negative volume is meaningless)",
+          "adv is NaN or infinite"
+        ]
+      },
+      "participation_limit": {
+        "precise_description": "Maximum fraction of average daily volume that the trader is willing to execute per day, expressed as a decimal (e.g., 0.10 means the trader will not exceed 10% of ADV on any given day). This constraint reflects market impact considerations: as noted in the Encyclopedia of Financial Models, trades exceeding 5-10% of daily volume cause excessive market impact and may need to be spread over multiple days.",
+        "canonical_names": [
+          "participation rate",
+          "participation limit",
+          "volume participation constraint",
+          "POV limit"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the market impact cost itself",
+          "not the bid-ask spread",
+          "not the fraction of the position liquidated per day (which is derived, not input)",
+          "not a probability"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "Typical institutional participation rates range from 5% to 25% of ADV"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Extremely cautious (0.1%) to full daily volume (100%)"
+        },
+        "invalid_conditions": [
+          "participation_limit \u003c= 0 (division by zero)",
+          "participation_limit \u003e 1 (cannot trade more than 100% of ADV per day under this model)"
+        ]
+      },
+      "position_size": {
+        "precise_description": "Total size of the position to be liquidated, measured in shares or notional currency (must be in the same units as adv). This is the numerator in the days-to-liquidate calculation and represents the full inventory that needs to be unwound.",
+        "canonical_names": [
+          "position size",
+          "inventory size",
+          "order size",
+          "shares to liquidate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the daily trade size (which is adv * participation_limit)",
+          "not the market value of the position (unless adv is also in dollar terms)",
+          "not the number of lots"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "From zero (no position) to very large institutional holdings"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000000,
+          "note": "Sovereign wealth fund or central bank scale positions"
+        },
+        "invalid_conditions": [
+          "position_size \u003c 0 (negative position size is not meaningful for liquidation days)",
+          "position_size is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "DTL = position_size / (adv * participation_limit). The result is a continuous real number; in practice it would be rounded up to the next integer trading day.",
+        "binding": "hard",
+        "variables_bound": [
+          "position_size",
+          "adv",
+          "participation_limit"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Units of position_size and adv must be consistent (both in shares, or both in notional currency). Mixing units produces meaningless results.",
+        "binding": "hard",
+        "variables_bound": [
+          "position_size",
+          "adv"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This model assumes constant ADV and constant participation rate over the liquidation period. In stressed markets, ADV may decline significantly, making the actual liquidation time longer than estimated.",
+        "binding": "soft",
+        "variables_bound": [
+          "adv",
+          "participation_limit"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to exchange-traded securities with observable daily volume. For OTC instruments, ADV may not be well-defined.",
+        "binding": "soft",
+        "variables_bound": [
+          "adv"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If position_size is 0, returns 0 (no days needed to liquidate nothing).",
+      "If participation_limit approaches 0, DTL approaches infinity (cannot liquidate if not participating).",
+      "If adv is very small relative to position_size, DTL becomes very large, reflecting the illiquidity of the position.",
+      "Division by zero occurs if adv = 0 or participation_limit = 0."
+    ]
+  },
+  {
+    "function_name": "haircut_adjusted_liquidation_value",
+    "function_context": "Computes the haircut-adjusted liquidation value of a collateral asset by applying a percentage haircut to its current market value, reflecting the discount imposed by a lender or clearinghouse to account for potential price declines, liquidity risk, and credit risk during the liquidation period.",
+    "params": {
+      "haircut": {
+        "precise_description": "The haircut percentage expressed as a decimal (e.g., 0.10 for a 10% haircut), representing the proportional reduction applied to the market value of the asset to arrive at its collateral or liquidation value. Haircuts are set by lenders, central counterparties, or regulators to protect against adverse price movements and illiquidity during forced liquidation. Higher haircuts are applied to less liquid or more volatile assets.",
+        "canonical_names": [
+          "haircut",
+          "collateral haircut",
+          "margin haircut",
+          "valuation haircut"
+        ],
+        "source_type": "institutional",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the bid-ask spread (which is a market microstructure cost)",
+          "not the margin requirement (which is the amount of collateral required, not the discount)",
+          "not the recovery rate in default (which applies to credit losses)",
+          "not a volatility measure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0% haircut means full value accepted; 100% haircut means asset has no collateral value"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.99,
+          "note": "Extremely illiquid or distressed assets may have haircuts approaching 100%"
+        },
+        "invalid_conditions": [
+          "haircut \u003c 0 (would imply the asset is worth more than market value as collateral)",
+          "haircut \u003e 1 (would produce negative liquidation value)",
+          "haircut is NaN"
+        ]
+      },
+      "market_value": {
+        "precise_description": "The current market value (mark-to-market value) of the asset before any haircut is applied, typically the mid-market price times the quantity held. This is the starting point from which the haircut is deducted to determine the liquidation or collateral value.",
+        "canonical_names": [
+          "market value",
+          "mark-to-market value",
+          "current value",
+          "fair market value"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the book value or historical cost",
+          "not the liquidation value (which is the output)",
+          "not the notional value of a derivative",
+          "not the face value or par value of a bond"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Non-negative; ranges from small positions to sovereign-scale holdings"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000000,
+          "note": "Central bank or sovereign wealth fund collateral pools"
+        },
+        "invalid_conditions": [
+          "market_value \u003c 0 (negative market value is not standard for collateral assets)",
+          "market_value is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Liquidation Value = market_value * (1 - haircut). The result is always in [0, market_value] when haircut is in [0, 1].",
+        "binding": "hard",
+        "variables_bound": [
+          "market_value",
+          "haircut"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Haircuts are typically set by the collateral-receiving party (lender, CCP, or central bank) and vary by asset class: government bonds have low haircuts (2-5%), equities have moderate haircuts (15-25%), and structured products or illiquid assets have high haircuts (25-50%+).",
+        "binding": "soft",
+        "variables_bound": [
+          "haircut"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "During market stress, haircuts may be increased by counterparties or CCPs, reducing the effective collateral value and potentially triggering margin calls—a procyclical feedback loop.",
+        "binding": "soft",
+        "variables_bound": [
+          "haircut"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If haircut = 0, the liquidation value equals the full market value (no discount applied).",
+      "If haircut = 1, the liquidation value is 0 (asset has no collateral value).",
+      "If market_value = 0, the liquidation value is 0 regardless of haircut.",
+      "Negative haircut would produce a liquidation value exceeding market value, which is economically nonsensical."
+    ]
+  },
+  {
+    "function_name": "order_imbalance",
+    "function_context": "Computes the order imbalance metric as the normalized difference between buy-initiated and sell-initiated trading volume, yielding a value between -1 and +1 that measures the directional pressure in order flow, a key market microstructure indicator related to price discovery and short-term price movements.",
+    "params": {
+      "buy_volume": {
+        "precise_description": "Total buy-initiated trading volume over the measurement period, typically classified using trade classification algorithms such as the Lee-Ready (1991) algorithm that assigns trades as buyer- or seller-initiated based on their relationship to the prevailing bid-ask midpoint. Measured in shares or contracts (must be in the same units as sell_volume).",
+        "canonical_names": [
+          "buy volume",
+          "buy-initiated volume",
+          "buyer-initiated trading volume"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the total trading volume (which includes both buys and sells)",
+          "not the number of buy orders (which counts orders, not volume)",
+          "not the bid-side depth in the order book (which is resting liquidity, not executed trades)",
+          "not dollar buy volume (unless sell_volume is also in dollars)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero means no buy-initiated trades"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Extremely active trading days or aggregated across many securities"
+        },
+        "invalid_conditions": [
+          "buy_volume \u003c 0",
+          "buy_volume + sell_volume = 0 (division by zero)",
+          "buy_volume is NaN"
+        ]
+      },
+      "sell_volume": {
+        "precise_description": "Total sell-initiated trading volume over the measurement period, classified using trade classification algorithms. Measured in the same units as buy_volume (shares or contracts). Sell-initiated trades are those executed at or below the bid price, indicating that the seller demanded immediacy.",
+        "canonical_names": [
+          "sell volume",
+          "sell-initiated volume",
+          "seller-initiated trading volume"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the total trading volume",
+          "not the number of sell orders",
+          "not the ask-side depth in the order book",
+          "not short selling volume specifically"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero means no sell-initiated trades"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Extremely active trading days"
+        },
+        "invalid_conditions": [
+          "sell_volume \u003c 0",
+          "buy_volume + sell_volume = 0 (division by zero)",
+          "sell_volume is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "OI = (buy_volume - sell_volume) / (buy_volume + sell_volume). The denominator is total volume, so OI is bounded in [-1, +1]. OI = +1 means all trades are buyer-initiated; OI = -1 means all are seller-initiated.",
+        "binding": "hard",
+        "variables_bound": [
+          "buy_volume",
+          "sell_volume"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "buy_volume + sell_volume must be strictly positive to avoid division by zero. A market with zero total volume has undefined order imbalance.",
+        "binding": "hard",
+        "variables_bound": [
+          "buy_volume",
+          "sell_volume"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Trade classification (assigning trades as buy- or sell-initiated) is itself an estimation step, typically using the Lee-Ready algorithm or similar. The accuracy of order imbalance depends on the quality of this classification.",
+        "binding": "soft",
+        "variables_bound": [
+          "buy_volume",
+          "sell_volume"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If buy_volume = sell_volume, OI = 0 (balanced order flow).",
+      "If sell_volume = 0, OI = +1 (all buying pressure).",
+      "If buy_volume = 0, OI = -1 (all selling pressure).",
+      "If both buy_volume and sell_volume are 0, division by zero occurs."
+    ]
+  },
+  {
+    "function_name": "square_root_impact_law",
+    "function_context": "Computes the expected price impact of a trade using the empirical square-root market impact model, which states that price impact is proportional to daily volatility times the square root of the ratio of order size to average daily volume, a concave relationship widely documented across equity, futures, and FX markets (consistent with the endogenous price impact discussion in the Encyclopedia of Financial Models).",
+    "params": {
+      "Q": {
+        "precise_description": "The order size to be executed, measured in number of shares or notional amount. This is the trade whose market impact is being estimated. In the square-root law, impact scales as sqrt(Q/V), reflecting the concave relationship between trade size and price impact documented empirically.",
+        "canonical_names": [
+          "order size",
+          "trade size",
+          "execution size",
+          "Q"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the average daily volume (which is V)",
+          "not the position size to be liquidated over multiple days",
+          "not the number of orders (it is the volume of a single meta-order)",
+          "not a dollar amount unless V is also in dollars"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "From zero to very large institutional orders"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Extremely large block trades or portfolio transitions"
+        },
+        "invalid_conditions": [
+          "Q \u003c 0 (negative order size is meaningless)",
+          "Q is NaN"
+        ]
+      },
+      "V": {
+        "precise_description": "The average daily volume of the security, measured in the same units as Q (shares or notional). This normalizes the order size to produce the participation rate Q/V, which is the key driver of market impact in the square-root model. Must be strictly positive.",
+        "canonical_names": [
+          "average daily volume",
+          "ADV",
+          "V"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the total volume on a specific day (it is an average)",
+          "not the dollar volume (unless Q is also in dollars)",
+          "not the market capitalization",
+          "not the float or shares outstanding"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000000,
+          "note": "From thinly traded stocks to highly liquid large-caps"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000000,
+          "note": "Index-level or aggregated volumes"
+        },
+        "invalid_conditions": [
+          "V \u003c= 0 (division by zero under the square root)",
+          "V is NaN"
+        ]
+      },
+      "Y": {
+        "precise_description": "The impact coefficient (dimensionless calibration constant) that scales the square-root impact. Empirical studies across multiple markets and asset classes typically find Y ≈ 1 (ranging from about 0.5 to 2.0). This parameter absorbs market-specific and asset-specific characteristics not captured by volatility and participation rate alone.",
+        "canonical_names": [
+          "impact coefficient",
+          "Y coefficient",
+          "market impact constant",
+          "Kyle's lambda scaling factor"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the volatility (which is sigma)",
+          "not Kyle's lambda directly (which has different units)",
+          "not the bid-ask spread",
+          "not the permanent impact fraction"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 5,
+          "note": "Empirically calibrated; typically around 1.0"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 10,
+          "note": "Extreme calibrations for very illiquid or unusual markets"
+        },
+        "invalid_conditions": [
+          "Y \u003c 0 (negative impact coefficient is economically nonsensical for a buy order)",
+          "Y is NaN"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The daily volatility of the asset's returns, expressed as a decimal (e.g., 0.02 for 2% daily volatility). This scales the impact: more volatile assets have larger price impacts for the same participation rate. Typically estimated as the standard deviation of daily returns or from an intraday volatility estimator.",
+        "canonical_names": [
+          "daily volatility",
+          "sigma",
+          "daily return standard deviation"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not annualized volatility (which would be ~sqrt(252) times larger)",
+          "not implied volatility from options",
+          "not the bid-ask spread volatility",
+          "not intraday realized volatility (unless specifically calibrated that way)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.1,
+          "note": "Typical daily equity volatility ranges from 0.5% to 5%"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 0.3,
+          "note": "Very low-vol bonds or extreme crisis volatility"
+        },
+        "invalid_conditions": [
+          "sigma \u003c 0 (volatility is non-negative)",
+          "sigma = 0 (would produce zero impact regardless of order size)",
+          "sigma is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Impact = Y * sigma * sqrt(Q/V). The output is in the same units as returns (decimal fraction of price). The concave square-root relationship means doubling the order size increases impact by only ~41%.",
+        "binding": "hard",
+        "variables_bound": [
+          "Y",
+          "sigma",
+          "Q",
+          "V"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Q and V must be in the same units (both shares or both notional). The ratio Q/V is the participation rate, which is dimensionless.",
+        "binding": "hard",
+        "variables_bound": [
+          "Q",
+          "V"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The square-root law is an empirical regularity observed in normal market conditions. During market stress or for extremely large orders (Q/V \u003e\u003e 1), the relationship may break down or the coefficient Y may shift significantly.",
+        "binding": "soft",
+        "variables_bound": [
+          "Q",
+          "V",
+          "Y"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Originally documented for equities but has been observed in futures, FX, and other liquid markets. May not hold for illiquid OTC instruments.",
+        "binding": "soft",
+        "variables_bound": [
+          "Q",
+          "V",
+          "sigma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If Q = 0, impact is 0 (no trade, no impact).",
+      "If Q = V (participation rate = 100%), impact = Y * sigma, which is the full daily volatility scaled by Y.",
+      "If V approaches 0, impact approaches infinity (trading in a completely illiquid market).",
+      "If sigma = 0, impact is 0 regardless of order size (no volatility means no price movement).",
+      "For Q/V \u003e 1 (order exceeds daily volume), the model extrapolates but may be unreliable."
+    ]
+  },
+  {
+    "function_name": "funding_liquidity_spread",
+    "function_context": "Computes the funding liquidity spread as the difference between an unsecured interbank borrowing rate and a risk-free or near-risk-free benchmark rate (such as OIS or Treasury), measuring the premium that financial institutions pay for unsecured funding and serving as a barometer of stress in interbank lending markets (e.g., the LIBOR-OIS spread or TED spread).",
+    "params": {
+      "benchmark_rate": {
+        "precise_description": "The risk-free or near-risk-free benchmark interest rate used as the reference point, typically the Overnight Index Swap (OIS) rate or a Treasury bill yield of comparable maturity. This rate reflects the time value of money with minimal credit risk. The spread above this rate captures the credit and liquidity premium embedded in unsecured interbank lending.",
+        "canonical_names": [
+          "OIS rate",
+          "risk-free rate",
+          "Treasury rate",
+          "benchmark rate",
+          "secured rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the unsecured borrowing rate (which is the other input)",
+          "not the repo rate (though repo rates are close to OIS)",
+          "not the policy rate directly (though OIS tracks it closely)",
+          "not a credit spread itself"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Can be negative in negative-rate environments; typically 0-5% in normal conditions"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.25,
+          "note": "Extreme monetary policy environments"
+        },
+        "invalid_conditions": [
+          "benchmark_rate is NaN",
+          "Maturity mismatch with unsecured_rate (must be comparable tenor)"
+        ]
+      },
+      "unsecured_rate": {
+        "precise_description": "The unsecured interbank borrowing rate, such as LIBOR, EURIBOR, or a comparable unsecured term lending rate. This rate includes both the time value of money and a premium for the credit risk and liquidity risk of lending to a bank without collateral. The difference between this rate and the benchmark rate isolates the funding liquidity premium.",
+        "canonical_names": [
+          "LIBOR",
+          "unsecured interbank rate",
+          "EURIBOR",
+          "unsecured borrowing rate",
+          "term lending rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the OIS rate or Treasury rate (which is the benchmark)",
+          "not a secured lending rate (like repo)",
+          "not a corporate bond yield",
+          "not the central bank policy rate"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.25,
+          "note": "Typically slightly above the benchmark rate; can be negative in extreme environments"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.5,
+          "note": "During severe financial crises, unsecured rates can spike dramatically"
+        },
+        "invalid_conditions": [
+          "unsecured_rate is NaN",
+          "Tenor mismatch with benchmark_rate"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both rates must be quoted on the same basis (annualized, same day-count convention, same tenor) for the spread to be meaningful. The LIBOR-OIS spread, for example, compares 3-month LIBOR to the 3-month OIS rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "unsecured_rate",
+          "benchmark_rate"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "In normal market conditions, the funding liquidity spread is small (5-25 bps for LIBOR-OIS). During financial crises (e.g., 2008), the spread can widen to 300+ bps, signaling severe stress in interbank markets.",
+        "binding": "soft",
+        "variables_bound": [
+          "unsecured_rate",
+          "benchmark_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Funding Liquidity Spread = unsecured_rate - benchmark_rate. A positive spread indicates a premium for unsecured lending; a negative spread (rare) would indicate an anomaly.",
+        "binding": "hard",
+        "variables_bound": [
+          "unsecured_rate",
+          "benchmark_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If unsecured_rate equals benchmark_rate, the spread is zero, indicating no funding liquidity premium (theoretical perfect market).",
+      "If unsecured_rate \u003c benchmark_rate, the spread is negative, which is economically unusual and may indicate data errors or market dislocations.",
+      "Both rates at zero yields a zero spread.",
+      "During quantitative easing, both rates may be near zero, making the spread very small but still meaningful."
+    ]
+  },
+  {
+    "function_name": "hasbrouck_lambda",
+    "function_context": "Estimates Hasbrouck's lambda, the price impact coefficient from the market microstructure literature, by regressing asset returns on the square root of signed volume (sign-preserving), capturing the permanent price impact per unit of order flow in a manner consistent with Kyle's (1985) lambda but using a square-root transformation of volume to account for the concave impact relationship.",
+    "params": {
+      "returns": {
+        "precise_description": "Array of asset returns (simple or log returns) for the security, serving as the dependent variable in the OLS regression r_t = alpha + lambda * sign(V_t) * sqrt(|V_t|) + epsilon_t. Each element corresponds to the return over one period (typically intraday or daily), aligned with the signed_volume array.",
+        "canonical_names": [
+          "asset return",
+          "price return",
+          "stock return",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not excess returns (no risk-free rate subtracted)",
+          "not cumulative returns",
+          "not the price level",
+          "not the market return"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Simple returns; -100% is total loss"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily or intraday return range"
+        },
+        "invalid_conditions": [
+          "Array length differs from signed_volume",
+          "Contains NaN or infinite values",
+          "Fewer than 3 observations (need at least 2 for OLS with constant)"
+        ]
+      },
+      "signed_volume": {
+        "precise_description": "Array of signed trading volume where the sign indicates trade direction: positive values represent buy-initiated volume and negative values represent sell-initiated volume. The magnitude represents the volume of the trade. In the implementation, this is transformed to sign(V) * sqrt(|V|) before regression, consistent with the square-root impact specification. Trade direction is typically classified using algorithms like Lee-Ready.",
+        "canonical_names": [
+          "signed volume",
+          "signed order flow",
+          "directional volume",
+          "net order flow"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not unsigned (absolute) volume",
+          "not order imbalance (which is normalized)",
+          "not dollar volume (unless returns are also scaled accordingly)",
+          "not the number of trades (it is the volume per trade or aggregated volume)"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Signed; magnitude depends on the security's typical volume"
+        },
+        "edge_range": {
+          "min": -10000000000000,
+          "max": 10000000000000,
+          "note": "Very large block trades or aggregated flow"
+        },
+        "invalid_conditions": [
+          "Array length differs from returns",
+          "All zeros (degenerate regression)",
+          "Contains NaN values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The regression model is r_t = alpha + lambda * sign(signed_volume_t) * sqrt(|signed_volume_t|) + epsilon_t. The square-root transformation of volume is applied inside the function, so signed_volume should be raw signed volume, not pre-transformed.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "signed_volume"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A positive lambda indicates that buy-initiated volume pushes prices up and sell-initiated volume pushes prices down, consistent with the information content of order flow in Kyle (1985) and Hasbrouck (1991).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "signed_volume"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both arrays must have the same length and at least 3 observations for OLS with a constant to be estimable. The signed_volume array must have non-zero variance after the sqrt transformation.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "signed_volume"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Originally developed for equity market microstructure using trade-and-quote data. The lambda coefficient is specific to the security and time period analyzed.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "signed_volume"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all signed_volume values are zero, sqrt_signed_vol is all zero, and the regression coefficient is undefined (singular matrix).",
+      "If signed_volume is all positive or all negative, the model still works but captures only one-sided impact.",
+      "If returns have zero variance, R-squared will be zero and lambda may be statistically insignificant.",
+      "Very large absolute values of signed_volume may dominate the regression; the sqrt transformation mitigates this.",
+      "The function returns a dictionary with lambda_coeff, r_squared, and p_value, allowing assessment of statistical significance."
+    ]
+  },
+  {
+    "function_name": "cancel_to_trade_ratio",
+    "function_context": "Computes the cancel-to-trade ratio, a market microstructure metric that measures the intensity of order cancellation activity relative to executed trades, used by regulators and exchanges to monitor potential manipulative behavior (such as spoofing or layering) and to assess the quality of displayed liquidity in electronic order books.",
+    "params": {
+      "num_cancellations": {
+        "precise_description": "The total number of order cancellations (including modifications that are treated as cancel-and-replace) during the measurement period. This counts the number of times a resting limit order was withdrawn from the order book before execution. High cancellation rates relative to trades may indicate fleeting liquidity or manipulative strategies.",
+        "canonical_names": [
+          "number of cancellations",
+          "order cancellations",
+          "canceled orders"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of executed trades (which is num_trades)",
+          "not the number of order submissions (which includes both executed and canceled)",
+          "not the volume of canceled orders (it is a count of events, not shares)",
+          "not the number of order modifications that result in execution"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Non-negative integer; can be very large in high-frequency trading environments"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Extremely active HFT venues"
+        },
+        "invalid_conditions": [
+          "num_cancellations \u003c 0",
+          "num_cancellations is NaN",
+          "num_cancellations is not an integer (conceptually)"
+        ]
+      },
+      "num_trades": {
+        "precise_description": "The total number of executed trades (matched orders) during the measurement period. This is the denominator of the cancel-to-trade ratio and represents actual liquidity consumption. Must be strictly positive to avoid division by zero.",
+        "canonical_names": [
+          "number of trades",
+          "executed trades",
+          "trade count",
+          "number of transactions"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the trading volume in shares (which weights by size)",
+          "not the number of order submissions",
+          "not the number of cancellations",
+          "not the number of unique counterparties"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000000,
+          "note": "At least one trade must occur for the ratio to be defined"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000000,
+          "note": "Very active trading days on major exchanges"
+        },
+        "invalid_conditions": [
+          "num_trades \u003c= 0 (division by zero)",
+          "num_trades is NaN",
+          "num_trades is not an integer (conceptually)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Cancel-to-trade ratio = num_cancellations / num_trades. The ratio is non-negative and unbounded above (can exceed 1, and in modern electronic markets often ranges from 5:1 to 30:1 or higher).",
+        "binding": "hard",
+        "variables_bound": [
+          "num_cancellations",
+          "num_trades"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Some exchanges and regulators define the ratio differently (e.g., using order messages instead of cancellations, or using volume-weighted measures). This implementation uses the simple count-based definition.",
+        "binding": "soft",
+        "variables_bound": [
+          "num_cancellations",
+          "num_trades"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "In high-frequency trading environments, cancel-to-trade ratios of 10:1 to 100:1 are common and not necessarily indicative of manipulation. Regulatory thresholds vary by jurisdiction (e.g., some exchanges impose fees when ratios exceed certain levels).",
+        "binding": "soft",
+        "variables_bound": [
+          "num_cancellations",
+          "num_trades"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If num_cancellations = 0, the ratio is 0 (all submitted orders were executed, no cancellations).",
+      "If num_trades = 0, division by zero occurs (undefined ratio).",
+      "If num_cancellations \u003e\u003e num_trades, the ratio is very large, potentially flagging manipulative behavior or fleeting liquidity.",
+      "A ratio of exactly 1 means one cancellation per trade, which is relatively low for modern electronic markets."
+    ]
+  }
+]

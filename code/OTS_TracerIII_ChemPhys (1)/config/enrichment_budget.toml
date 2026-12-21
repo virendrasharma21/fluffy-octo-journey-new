@@ -1,0 +1,216 @@
+# DKG enrichment loop — budget caps, rate limits, and model version pins.
+#
+# Read by scripts/dkg_enrich.py and python/tracer_kb/enrichment/budget.py.
+# Referenced by docs/spec/dkg-pipeline.md §5.
+#
+# Caps are soft rails at these values. The Go fan-out service (port 8788)
+# enforces its own session budget independently via --budget-usd.
+# Raise these freely; the Go service is the last-resort hard stop.
+
+[budget]
+# Per-pass cap (USD). Raised to non-blocking — Go service tracks real cost
+# with atomic int64 ledger. These caps exist for catastrophic runaway
+# protection only; normal enrichment of 1325 vars + 803 eqs costs ~$2-5
+# total at Gemini 2.5 Flash pricing.
+per_pass_usd = 500.0
+
+# Per-session cap (USD).
+per_session_usd = 2000.0
+
+# Absolute cap (USD) — ceiling for all time, across sessions.
+# Reset this manually if you hit it after a very large run.
+absolute_usd = 10000.0
+
+[rate]
+# Maximum LLM requests per minute, global across all passes.
+# Go service enforces its own RPM gate; this is for the Python-side semaphore
+# (now mostly unused in batch mode).
+requests_per_minute = 300
+
+# Maximum concurrent in-flight LLM requests (Python semaphore).
+# In batch mode, the Go service workers flag controls actual parallelism.
+# Keep this high so the Python side doesn't throttle batch submissions.
+concurrent_requests = 100
+
+# Minimum delay between successive batch POSTs (seconds). In true batch mode
+# each pass is a single POST, so this is irrelevant — kept for compatibility.
+min_request_interval_seconds = 0.0
+
+[models]
+# All passes use Gemini 2.5 Flash — fastest & cheapest at $0.15/$0.60 per 1M.
+# The "google/" prefix routes to the direct Gemini API in callLLM();
+# OpenRouter fallback also accepts "google/gemini-2.5-flash".
+
+extraction_model = "google/gemini-2.5-flash"
+extraction_temperature = 0.0
+extraction_max_tokens = 2048
+
+# Generation passes (narratives, scenarios) get a small temp bump for variety.
+generation_model = "google/gemini-2.5-flash"
+generation_temperature = 0.2
+generation_max_tokens = 4096
+
+# Long-context passes: Gemini 2.5 Flash supports 1M token context natively.
+long_context_model = "google/gemini-2.5-flash"
+long_context_temperature = 0.0
+long_context_max_tokens = 8192
+
+[rag]
+# Default RAG retrieval parameters.
+top_k = 10
+# BM25 + semantic hybrid weight. 0.0 = pure BM25, 1.0 = pure semantic.
+semantic_weight = 0.5
+# Minimum score for a chunk to count as "grounded" (status: rag_grounded).
+# Chunks below this threshold are ignored and the pass falls back to LLM-only.
+min_grounding_score = 0.35
+# Maximum chunks to include in a single LLM prompt's context window.
+max_chunks_per_prompt = 8
+
+[pass_overrides]
+
+# Pass 1 — variable classification re-validation
+[pass_overrides.pass_1_variable_reclassify]
+model = "google/gemini-2.5-flash"
+temperature = 0.0
+max_tokens = 1024
+rag_top_k = 5
+
+# Pass 2 — variable narrative enrichment
+[pass_overrides.pass_2_variable_narrative]
+model = "google/gemini-2.5-flash"
+temperature = 0.0
+max_tokens = 3072
+rag_top_k = 10
+
+# Pass 3 — confusable_with edge construction
+[pass_overrides.pass_3_confusable_edges]
+model = "accounts/fireworks/models/deepseek-r1"
+temperature = 0.0
+max_tokens = 1024
+rag_top_k = 8
+
+# Pass 4 — equation narrative enrichment
+[pass_overrides.pass_4_equation_narrative]
+model = "google/gemini-2.5-flash"
+temperature = 0.0
+max_tokens = 3072
+rag_top_k = 10
+
+# Pass 5 — equation structured constraints
+[pass_overrides.pass_5_equation_constraints]
+model = "accounts/fireworks/models/deepseek-r1"
+temperature = 0.0
+max_tokens = 2048
+rag_top_k = 8
+
+# Pass 6 — dimensional chain
+[pass_overrides.pass_6_dimensional_chain]
+model = "accounts/fireworks/models/deepseek-r1"
+temperature = 0.0
+max_tokens = 2048
+rag_top_k = 10
+
+# Pass 7 — canonical scenarios
+# Small temperature bump for natural worked examples.
+[pass_overrides.pass_7_canonical_scenarios]
+model = "anthropic/claude-sonnet-4-6"
+temperature = 0.2
+max_tokens = 4096
+rag_top_k = 15
+
+# Pass 8 — clusters and bridges
+[pass_overrides.pass_8_clusters_bridges]
+model = "anthropic/claude-sonnet-4-6"
+temperature = 0.0
+max_tokens = 8192
+rag_top_k = 12
+
+[checkpoint]
+# Directory for per-node checkpoint files. Relative to repo root.
+checkpoint_dir = "data/graph/enrichment_checkpoint"
+
+# Clearing this directory forces a re-run of the affected pass.
+# Checkpoints are empty marker files named pass_<N>_<node_id>.done.
+
+# Minimum interval between checkpoint flushes to disk (seconds).
+flush_interval_seconds = 5
+
+[audit_log]
+# Directory for per-pass NDJSON audit logs.
+log_dir = "data/graph/enrichment_log"
+
+# Include the full prompt in each log entry? If false, only the prompt_hash
+# and a preview are logged. Setting this true makes logs larger (~10-50 KB
+# per entry) but provides full reproducibility.
+include_full_prompt = true
+
+# Include the full LLM response? Same tradeoff.
+include_full_response = true
+
+# Include RAG chunk full text? If false, only chunk_id and score.
+include_rag_full_text = true
+
+[staging]
+# Path to the main DKG file (never written directly by the loop).
+main_file = "data/graph/dkg_enriched.json"
+
+# Path to the staging file (written by the loop, promoted manually).
+staging_file = "data/graph/dkg_enriched.staging.json"
+
+# Keep a .bak of the main file on promotion?
+keep_backup_on_promote = true
+
+[validation]
+# Fail validation if any of these are missing from an enriched node?
+require_citation_for_verified = true
+require_provenance_for_all_writes = true
+
+# Fail fast if the LLM returns invalid JSON or malformed condition_evaluable?
+fail_fast_on_invalid_llm_output = false
+
+# Retry count for LLM calls that return invalid output before giving up.
+llm_retry_count = 2
+
+# Retry count for LLM calls that hit network/transient errors.
+llm_network_retry_count = 3
+
+[cost_tracking]
+# Approximate cost per 1M tokens in USD. Used by the budget enforcer to
+# estimate cost per call. Gemini 2.5 Flash pricing as of 2026-04.
+#
+# Format: [model_id_prefix, input_per_1m_usd, output_per_1m_usd]
+
+[[cost_tracking.rates]]
+model_prefix = "google/gemini-2.5-flash"
+input_per_1m_usd = 0.15
+output_per_1m_usd = 0.60
+
+[[cost_tracking.rates]]
+model_prefix = "google/gemini-2.0-flash"
+input_per_1m_usd = 0.10
+output_per_1m_usd = 0.40
+
+[[cost_tracking.rates]]
+model_prefix = "accounts/fireworks"
+input_per_1m_usd = 0.90
+output_per_1m_usd = 2.40
+
+[[cost_tracking.rates]]
+model_prefix = "google/"
+input_per_1m_usd = 0.15
+output_per_1m_usd = 0.60
+
+[[cost_tracking.rates]]
+model_prefix = "anthropic/claude-opus"
+input_per_1m_usd = 15.0
+output_per_1m_usd = 75.0
+
+[[cost_tracking.rates]]
+model_prefix = "anthropic/claude-sonnet"
+input_per_1m_usd = 3.0
+output_per_1m_usd = 15.0
+
+[[cost_tracking.rates]]
+model_prefix = "anthropic/claude-haiku"
+input_per_1m_usd = 0.25
+output_per_1m_usd = 1.25

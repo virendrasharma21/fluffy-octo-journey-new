@@ -1,0 +1,785 @@
+[
+  {
+    "function_name": "bgk_relaxation",
+    "function_context": "Computes the BGK single-relaxation-time collision source term (df/dt)_coll = -(f - f_eq)/tau, the linearized closure of the Boltzmann collision operator that drives the distribution toward local equilibrium at rate 1/tau.",
+    "params": {
+      "f": {
+        "precise_description": "Current (actual, non-equilibrium) one-particle phase-space distribution function f(x,v,t) giving the number density of particles per unit phase-space volume; carries phase-space-density units (e.g. s^3 m^-6 for a velocity distribution, or a dimensionless/per-energy occupation number in quantum forms). Its deviation from f_eq is precisely what the operator relaxes.",
+        "canonical_names": [
+          "distribution function f",
+          "one-particle phase-space density f(x,v,t)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the equilibrium distribution f_eq (this is the actual, possibly non-equilibrium, distribution)",
+          "not a number density n (this is the full velocity/phase-space-resolved distribution, not its v-integrated moment)",
+          "not the collision integral itself (this is its input, not output)",
+          "not a discrete lattice-Boltzmann population unless interpreted as such"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "non-negative phase-space density; classical f \u003e= 0, quantum occupation in [0,1] for fermions"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+60,
+          "note": "very sharply peaked or near-vacuum distributions"
+        },
+        "invalid_conditions": [
+          "negative f for a classical distribution (unphysical negative probability density)",
+          "fermionic occupation exceeding 1"
+        ]
+      },
+      "f_eq": {
+        "precise_description": "Local equilibrium distribution f_eq(x,v,t) toward which collisions drive f -- the Maxwell-Boltzmann (or Fermi-Dirac/Bose-Einstein/Gaussian ES-BGK) distribution constructed from the INSTANTANEOUS local moments (density n, bulk velocity u, temperature T) of f. Same units as f; by construction it shares f's collision-invariant moments {1, v, v^2}, which is what makes the operator conserve mass, momentum and energy.",
+        "canonical_names": [
+          "local equilibrium distribution f_eq",
+          "local Maxwellian"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the global/uniform equilibrium (this is the LOCAL Maxwellian built from instantaneous local moments)",
+          "not the actual distribution f (this is the target equilibrium)",
+          "not an arbitrary reference distribution (it must share f's first five velocity moments)",
+          "not the collision invariants themselves"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "non-negative equilibrium phase-space density, same units as f"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+60,
+          "note": "very cold or very hot local equilibria"
+        },
+        "invalid_conditions": [
+          "negative f_eq",
+          "f_eq not sharing the conserved moments of f (breaks conservation)"
+        ]
+      },
+      "tau_bgk": {
+        "precise_description": "Single collisional relaxation time tau in seconds (must be \u003e 0) setting the rate 1/tau at which f decays toward f_eq; physically tau ~ 1/(n sigma v_th), the inverse collision frequency, tied to the mean free path l ~ tau v_th and Knudsen number Kn = l/L, and in the hydrodynamic limit to transport coefficients (viscosity nu ~ tau). Small tau means strongly collisional/near-equilibrium; large tau means rarefied/weakly collisional.",
+        "canonical_names": [
+          "relaxation time tau",
+          "BGK collision time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the lattice-Boltzmann relaxation parameter omega = dt/tau (this is the dimensional time tau)",
+          "not the collision frequency 1/tau (this is its reciprocal)",
+          "not the mean free time interpreted as a length",
+          "not a macroscopic flow timescale (this is the microscopic collision relaxation time)"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000,
+          "note": "positive collision time; ~1e-10 s for dilute gases at STP"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000,
+          "note": "very dense (tiny tau) to near-collisionless (large tau) regimes"
+        },
+        "invalid_conditions": [
+          "tau \u003c= 0 (non-causal / division by zero)",
+          "zero relaxation time"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "f_eq must share the first five velocity moments {1, v, v^2} of f so that the collision term integrates to zero against the collision invariants, conserving mass, momentum and energy.",
+        "binding": "hard",
+        "variables_bound": [
+          "f",
+          "f_eq"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was f_eq constructed as the local equilibrium sharing f's density, bulk velocity and temperature (collision invariants)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Single-relaxation-time closure fixes the Prandtl number at Pr = 1; valid where a single mean collision time captures relaxation (no ES-BGK/Shakhov needed).",
+        "binding": "soft",
+        "variables_bound": [
+          "tau_bgk"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect that the standard BGK model has a fixed Prandtl number of 1 (single relaxation time)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Relaxation time must be strictly positive for a causal, exponentially decaying relaxation (f - f_eq) ~ exp(-t/tau).",
+        "binding": "hard",
+        "variables_bound": [
+          "tau_bgk"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "tau_bgk \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "tau_bgk -\u003e 0: collision term diverges, enforcing instantaneous local equilibrium (Euler/continuum limit)",
+      "tau_bgk -\u003e infinity: collision term -\u003e 0, collisionless (free-streaming) limit",
+      "f = f_eq: source term is exactly zero (system at local equilibrium)",
+      "f \u003e f_eq: negative source (depletes that phase-space cell); f \u003c f_eq: positive source (fills it)"
+    ]
+  },
+  {
+    "function_name": "lennard_jones_second_virial",
+    "function_context": "Computes the classical second virial coefficient B2(T) in m^3/mol for a Lennard-Jones 12-6 gas via the Mayer cluster integral B2 = -2*pi*N_A*sigma^3 * integral (exp(-u/kT)-1) x^2 dx, split at the potential minimum.",
+    "params": {
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature in kelvin; enters only through the reduced temperature T* = k_B*T/epsilon that sets the Boltzmann weighting exp(-u/(k_B*T)) of the pair interaction. Low T (small T*) emphasizes the attractive well, driving B2 negative; high T emphasizes the repulsive core, driving B2 positive; T*_B ~ 3.418 is the Boyle point where B2 = 0.",
+        "canonical_names": [
+          "temperature T",
+          "reduced temperature T* = k_B T/epsilon"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the reduced temperature T* itself (this is the dimensional kelvin temperature; T* is derived inside)",
+          "not the Boyle temperature (this is the input T, B2=0 occurs at the Boyle point)",
+          "not the critical temperature",
+          "not the well depth in temperature units epsilon/k_B"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "positive absolute temperature in K for a gas-phase virial computation"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "very low T (quantum corrections needed) to very high T (repulsion-dominated)"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (negative absolute temperature)",
+          "T so low that quantum/Wigner-Kirkwood corrections invalidate the classical formula"
+        ]
+      },
+      "epsilon": {
+        "precise_description": "Lennard-Jones well depth epsilon in joules: the depth of the potential minimum and the energy scale of the attractive dispersion well, also the reducing energy in T* = k_B*T/epsilon. Larger epsilon (stronger attraction) deepens the well, raising the physical Boyle temperature and making B2 more negative at fixed T. Strictly positive.",
+        "canonical_names": [
+          "Lennard-Jones well depth epsilon",
+          "potential minimum depth"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the well depth in temperature units epsilon/k_B (this is in joules)",
+          "not the binding energy of a cluster (this is the pair-potential minimum)",
+          "not the kinetic energy",
+          "not the total interaction energy at a given separation u(r)"
+        ],
+        "valid_range": {
+          "min": 1e-23,
+          "max": 1e-18,
+          "note": "typical LJ well depths ~1e-21 J (a few hundred K times k_B)"
+        },
+        "edge_range": {
+          "min": 1e-25,
+          "max": 1e-16,
+          "note": "weakly bound (He) to strongly bound interactions"
+        },
+        "invalid_conditions": [
+          "epsilon \u003c= 0 (no attractive well, breaks reduced-temperature definition)"
+        ]
+      },
+      "r_max_reduced": {
+        "precise_description": "Upper limit of the reduced-distance integration x = r/sigma (dimensionless), truncating the exact r-\u003einfinity limit of the cluster integral (default 30.0). Because the Mayer f-function decays as ~(4/T*) x^-6 in the attractive tail, a finite cutoff captures essentially the whole integral; increasing it adds attractive-tail area and tests tail convergence, pushing B2 slightly more negative below the Boyle temperature. Should be safely larger than 1 (several molecular diameters).",
+        "canonical_names": [
+          "reduced cutoff radius x_max = r_max/sigma",
+          "integration upper limit (reduced)"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical radius in metres (this is r/sigma, dimensionless)",
+          "not the LJ sigma itself (this is a multiple of sigma)",
+          "not the potential-minimum location 2^(1/6) (this is the far-field cutoff)",
+          "not the lower integration bound (which is fixed near 0)"
+        ],
+        "valid_range": {
+          "min": 5,
+          "max": 100,
+          "note": "several molecular diameters; ensures tail is captured"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 1000,
+          "note": "marginal truncation to overkill cutoff"
+        },
+        "invalid_conditions": [
+          "r_max_reduced \u003c= 1 (cuts off the attractive region entirely)",
+          "negative or zero cutoff"
+        ]
+      },
+      "sigma": {
+        "precise_description": "Lennard-Jones length parameter sigma in metres: the finite separation at which the pair potential crosses zero u(sigma)=0 (an effective collision diameter), with the energy minimum at 2^(1/6)*sigma. It is the reducing length (x = r/sigma) and sets the molecular-volume prefactor; B2 scales as sigma^3, so doubling sigma raises |B2| eightfold. Strictly positive.",
+        "canonical_names": [
+          "Lennard-Jones length sigma",
+          "collision diameter sigma"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the potential-minimum separation r_min = 2^(1/6)*sigma (this is the zero-crossing distance)",
+          "not the actual particle radius (sigma is the zero of u(r), about a diameter)",
+          "not the mean free path",
+          "not the thermal de Broglie wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 1e-8,
+          "note": "typical molecular diameters ~3-4 angstrom (3-4e-10 m)"
+        },
+        "edge_range": {
+          "min": 1e-11,
+          "max": 1e-7,
+          "note": "small atoms to large molecules"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (no length scale, division by zero in x = r/sigma)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Classical (non-quantum) two-body cluster integral valid only when the thermal de Broglie wavelength is small compared with sigma; quantum (Wigner-Kirkwood) corrections matter at low T or for light species (He, H2).",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "epsilon",
+          "sigma"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat B2 as the classical (non-quantum) Mayer cluster integral, valid for thermal de Broglie wavelength \u003c\u003c sigma? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "B2 is only the leading density correction (Z = 1 + B2/V_m + ...); higher virial coefficients (B3) become important at higher density.",
+        "binding": "soft",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was B2 used as the leading low-density virial correction only (not extrapolated to high density)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature, well depth and length parameter must all be strictly positive for a well-defined reduced temperature and integral.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "epsilon",
+          "sigma"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0 and epsilon \u003e 0 and sigma \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "T* -\u003e 0 (very low T): exp(-phi) blows up in the attractive region, B2 -\u003e large negative (strong attraction)",
+      "T* -\u003e infinity (very high T): Boltzmann factor -\u003e 1 except in hard core, B2 -\u003e positive hard-core excluded-volume limit ~ (2/3)*pi*N_A*sigma^3*b",
+      "T* ~ 3.418: B2 crosses zero at the Boyle temperature",
+      "r_max_reduced too small: truncation error underestimates attractive tail, biasing B2 less negative",
+      "x -\u003e 0 hard core: integrand ~ -x^2 (Mayer f -\u003e -1), integrable; overflow in exp suppressed via errstate"
+    ]
+  },
+  {
+    "function_name": "information_entropy_shannon",
+    "function_context": "Computes the Shannon information entropy H = -sum p_i log2(p_i) in bits of a discrete probability distribution, dropping zero-probability entries via the 0*log2(0)=0 convention.",
+    "params": {
+      "p_array": {
+        "precise_description": "Discrete probability distribution {p_i} as an array of nonnegative outcome probabilities that should sum to 1 (a normalized, dimensionless mass function over the alphabet of states/symbols/microstates). Each p_i contributes -p_i*log2(p_i) (its surprisal -log2(p_i) weighted by p_i) to the sum; entries equal to 0 are silently dropped and entries equal to 1 contribute zero. Values must lie in [0,1] and the array is assumed already normalized (no internal renormalization).",
+        "canonical_names": [
+          "probability distribution {p_i}",
+          "probability mass function p"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a frequency/count array (these must be normalized probabilities summing to 1)",
+          "not log-probabilities or surprisals (the function takes raw probabilities)",
+          "not a continuous probability density (this is a discrete mass function)",
+          "not energies or occupation numbers (these are probabilities)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "each p_i in [0,1]; array sums to 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "degenerate distributions (one entry = 1) or near-uniform distributions"
+        },
+        "invalid_conditions": [
+          "any p_i \u003c 0 (negative probability)",
+          "any p_i \u003e 1",
+          "entries summing to a value far from 1 (unnormalized, gives meaningless H)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The probability array must be normalized (sum p_i = 1); the function does not renormalize, so an unnormalized input yields an incorrect entropy.",
+        "binding": "hard",
+        "variables_bound": [
+          "p_array"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(sum(p_array) - 1.0) \u003c 1e-6"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "All probabilities must be nonnegative and lie in [0,1]; zero entries are handled by the 0*log2(0)=0 limit convention.",
+        "binding": "hard",
+        "variables_bound": [
+          "p_array"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "all(0.0 \u003c= pi \u003c= 1.0 for pi in p_array)"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Logarithm base 2 fixes the unit as bits; conversion to nats (ln) or thermodynamic entropy (multiply by k_B*ln2) requires a base change.",
+        "binding": "soft",
+        "variables_bound": [
+          "p_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer interpret the entropy as being in bits (base-2 logarithm)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "deterministic distribution (one p_i = 1): H = 0 (no uncertainty)",
+      "uniform distribution over N states: H = log2(N) (maximal entropy)",
+      "zero-probability entries: silently dropped, contribute 0 (0*log2(0)=0 convention)",
+      "unnormalized input: returns a numerically valid but physically meaningless number (no error raised)",
+      "single-element array with p=1: returns 0"
+    ]
+  },
+  {
+    "function_name": "cahn_hilliard_spinodal_wavelength",
+    "function_context": "Computes the dominant (fastest-growing) wavelength lambda_max = 2*pi*sqrt(2*kappa/|f''|) selected in early-stage spinodal decomposition by linear stability analysis of the Cahn-Hilliard equation.",
+    "params": {
+      "f_double_prime": {
+        "precise_description": "Second derivative of the homogeneous (bulk) free-energy density with respect to composition, f'' = d^2 f/dc^2, evaluated at the quench composition, in J/m^3. It is the thermodynamic driving curvature, NEGATIVE inside the spinodal region (concave free energy, where effective diffusivity D_eff = M*f'' \u003c 0 drives uphill diffusion); f'' = 0 marks the spinodal boundary. The code uses |f''|, so larger magnitude means a stronger instability and a SHORTER dominant wavelength (lambda ~ 1/sqrt(|f''|)).",
+        "canonical_names": [
+          "free-energy curvature f'' = d^2f/dc^2",
+          "bulk free-energy density second derivative"
+        ],
+        "source_type": "derived",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the free-energy density f itself (this is its second composition derivative)",
+          "not the first derivative / chemical potential (this is the curvature)",
+          "not the gradient coefficient kappa (this is the bulk curvature, not the interfacial penalty)",
+          "not the binodal/coexistence condition (this is the spinodal curvature, with f''\u003c0 inside the spinodal)"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": -1,
+          "note": "negative (concave) inside the spinodal region; magnitude ~1e6-1e9 J/m^3"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": -0.001,
+          "note": "very steep to nearly flat free-energy curvature near the spinodal boundary"
+        },
+        "invalid_conditions": [
+          "f'' = 0 (spinodal boundary, division by zero, no selected wavelength)",
+          "f'' \u003e 0 (metastable/stable region, no spinodal instability, formula gives a spurious result)"
+        ]
+      },
+      "kappa_grad": {
+        "precise_description": "Gradient (interfacial) energy coefficient kappa of the Cahn-Hilliard/Ginzburg-Landau free-energy functional, in J/m, appearing in the (1/2)*kappa*|grad c|^2 penalty for composition gradients. It encodes the energetic cost of a sharp interface and stabilizes short-wavelength modulations; strictly positive. Larger kappa stiffens interfaces, widens the equilibrium interface (xi ~ sqrt(kappa/|f''|)) and lengthens the selected wavelength (lambda ~ sqrt(kappa)).",
+        "canonical_names": [
+          "gradient energy coefficient kappa",
+          "interfacial energy coefficient"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the interfacial tension sigma ~ sqrt(kappa*|f''|) (this is the gradient coefficient, not the tension)",
+          "not the mobility M (kappa is thermodynamic/elastic, M sets the timescale and cancels here)",
+          "not the free-energy curvature f'' (this is the gradient penalty)",
+          "not a force despite the listed N-equivalent unit; physically it is energy per unit length, J/m"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.000001,
+          "note": "positive gradient-energy coefficient, J/m; typical ~1e-11-1e-9 J/m"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 0.001,
+          "note": "very thin to very diffuse interfaces"
+        },
+        "invalid_conditions": [
+          "kappa \u003c= 0 (no interfacial penalty, no short-wavelength stabilization, sqrt of negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid only inside the spinodal region where f'' \u003c 0 (unstable homogeneous phase); outside (f'' \u003e 0) there is no spontaneous spinodal decomposition and the wavelength is undefined.",
+        "binding": "hard",
+        "variables_bound": [
+          "f_double_prime"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_double_prime \u003c 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Result is the early, linear-stage dominant wavelength; it is superseded by Lifshitz-Slyozov t^(1/3) coarsening at late stage and ignores the mobility M (which sets only the timescale).",
+        "binding": "soft",
+        "variables_bound": [
+          "f_double_prime",
+          "kappa_grad"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat lambda_max as the early-stage (linear-regime) selected wavelength, independent of mobility? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Gradient coefficient must be strictly positive to stabilize short wavelengths and keep the square root real.",
+        "binding": "hard",
+        "variables_bound": [
+          "kappa_grad"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "kappa_grad \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "f'' -\u003e 0 (spinodal boundary): lambda_max -\u003e infinity (instability band shrinks to zero wavenumber, marginal stability)",
+      "|f''| -\u003e infinity: lambda_max -\u003e 0 (vanishingly fine modulations, though linear theory then breaks down)",
+      "kappa -\u003e 0: lambda_max -\u003e 0 (no interfacial penalty, no length scale selection)",
+      "kappa -\u003e infinity: lambda_max -\u003e infinity (over-stiff interfaces suppress decomposition)",
+      "f'' \u003e 0 supplied: code uses |f''| and still returns a number, but it is physically meaningless (no instability)"
+    ]
+  },
+  {
+    "function_name": "universality_class",
+    "function_context": "Maps the order-parameter component count n and spatial dimension d to the standard O(n) equilibrium universality-class label string (e.g. 'Ising in 3D', 'XY in 3D', 'Self-avoiding walk in 2D').",
+    "params": {
+      "d_dim": {
+        "precise_description": "Spatial dimensionality d of the system, a pure dimensionless positive integer. It co-determines the universality class with n: below the upper critical dimension d_uc=4 the exponents are non-mean-field (n- and d-dependent), at and above d=4 they collapse to mean-field/Landau values, and at or below the lower critical dimension a continuous O(n\u003e=2) symmetry cannot order (Mermin-Wagner). It appears in the returned label as the trailing dimension tag.",
+        "canonical_names": [
+          "spatial dimension d",
+          "dimensionality d"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the order-parameter component count n (this is the spatial dimension)",
+          "not the upper critical dimension d_uc=4 (this is the actual system dimension)",
+          "not a fractal/Hausdorff dimension (this is an integer Euclidean dimension)",
+          "not a continuous tuning parameter epsilon=4-d (this is d itself)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 4,
+          "note": "physical integer spatial dimensions where critical behavior is nontrivial; d=1,2,3,4"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10,
+          "note": "higher d (above d_uc=4, mean-field) used in formal RG studies"
+        },
+        "invalid_conditions": [
+          "non-integer or non-positive d",
+          "d below the lower critical dimension for the given n (no ordering, Mermin-Wagner)"
+        ]
+      },
+      "n_components": {
+        "precise_description": "Number n of components (internal dimension) of the order parameter, equivalently the index of the O(n) symmetry group: n=1 (scalar, Z2/Ising), n=2 (planar/XY, O(2)/U(1)), n=3 (vector/Heisenberg, O(3)). The special formal limit n-\u003e0 (passed as 0) selects the self-avoiding-walk/polymer class via the de Gennes mapping. A pure dimensionless non-negative integer; together with d it is the sole determinant of the universality class.",
+        "canonical_names": [
+          "order-parameter component count n",
+          "O(n) index n"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the spatial dimension d (this is the internal/order-parameter dimension)",
+          "not a particle number or population (this is the symmetry index n)",
+          "not a continuous variable (it is an integer label, with n=0 a special de Gennes limit)",
+          "not the number of lattice sites"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3,
+          "note": "named classes for n in {0,1,2,3}; n=0 is the self-avoiding-walk limit"
+        },
+        "edge_range": {
+          "min": 4,
+          "max": 100,
+          "note": "generic 'O(n)' label returned for n outside the named set"
+        },
+        "invalid_conditions": [
+          "negative n",
+          "non-integer n"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Classification assumes short-range interactions; long-range or competing interactions can change the universality class and exponents.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_components",
+          "d_dim"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume short-range interactions when assigning the O(n) universality class? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Below the upper critical dimension d_uc=4 exponents are non-trivial; at/above d=4 mean-field values apply, and for d\u003c=2 with n\u003e=2 no conventional ordering occurs (Mermin-Wagner; d=2 XY shows Kosterlitz-Thouless instead).",
+        "binding": "soft",
+        "variables_bound": [
+          "n_components",
+          "d_dim"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect that d\u003e=4 gives mean-field exponents and that continuous O(n\u003e=2) symmetries do not order for d\u003c=2? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "n=0: returns 'Self-avoiding walk in dD' (de Gennes polymer limit)",
+      "n=1,2,3: returns 'Ising', 'XY', 'Heisenberg' respectively with the dimension tag",
+      "n outside {0,1,2,3}: returns generic 'O(n) in dD' label",
+      "d\u003e=4: label still returned, but exponents are mean-field (the function only labels, does not warn)",
+      "d=2, n=2: label 'XY in 2D' returned, but the actual transition is Kosterlitz-Thouless, not conventional ordering"
+    ]
+  },
+  {
+    "function_name": "green_kubo_viscosity",
+    "function_context": "Computes the dynamic shear viscosity eta = (V/(k_B*T)) * integral_0^inf \u003csigma_xy(0)sigma_xy(t)\u003e dt from the Green-Kubo stress-autocorrelation relation, accepting the autocorrelation as a callable, a raw stress time series, or a precomputed ACF on a time grid.",
+    "params": {
+      "T": {
+        "precise_description": "Absolute temperature in kelvin; enters via k_B*T in the Green-Kubo prefactor and fixes the equilibrium ensemble at which the shear-stress fluctuations \u003csigma_xy(0)sigma_xy(t)\u003e are sampled. Strictly positive; the SACF and hence eta are temperature dependent, often with strongly Arrhenius/super-Arrhenius growth of eta as T decreases.",
+        "canonical_names": [
+          "temperature T",
+          "thermodynamic temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a relaxation time (this is the ensemble temperature)",
+          "not the glass-transition temperature (this is the simulation temperature)",
+          "not a reduced temperature (this is dimensional kelvin)",
+          "not kinetic energy"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 5000,
+          "note": "positive absolute temperature for a liquid/fluid simulation"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "cryogenic to high-T melts/plasmas"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (negative absolute temperature, division blows up)"
+        ]
+      },
+      "V": {
+        "precise_description": "System volume in m^3; sets the Green-Kubo prefactor V/(k_B*T) that converts the integrated stress autocorrelation (Pa^2*s) into viscosity. It must be the same volume over which the per-volume microscopic stress sigma_xy is defined, or eta scales incorrectly.",
+        "canonical_names": [
+          "system volume V",
+          "simulation-cell volume"
+        ],
+        "source_type": "defined",
+        "economic_type": "volume",
+        "is_not": [
+          "not a molar volume (this is the actual simulation-box volume)",
+          "not a per-particle volume (this is total system volume)",
+          "not the volume in arbitrary units (must match the stress normalization)",
+          "not a velocity despite the symbol V"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1,
+          "note": "positive volume; MD cells ~1e-27-1e-24 m^3"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1000,
+          "note": "single-cell to macroscopic volumes"
+        },
+        "invalid_conditions": [
+          "V \u003c= 0 (unphysical volume)",
+          "V inconsistent with the volume used to compute sigma_xy"
+        ]
+      },
+      "args": {
+        "precise_description": "Extra positional arguments forwarded to the callable autocorrelation as C(t, *args), letting parametrized models (e.g. modulus G0, relaxation time tau, multi-exponential or stretched-exponential parameters) be passed to quad. Ignored for the array (data) modes. Defaults to an empty tuple and is keyword-only.",
+        "canonical_names": [
+          "callable extra arguments",
+          "model parameters tuple"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the stress data itself (these are model parameters for the callable form)",
+          "not the time array (forwarded to the C(t,...) callable)",
+          "not used in the discrete/array branches",
+          "not a physical quantity with fixed units (a generic parameter tuple)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "a tuple of model parameters; cardinality matches the callable signature"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "empty tuple (default) for parameterless callables"
+        },
+        "invalid_conditions": [
+          "mismatch between args length and the callable's expected extra parameters"
+        ]
+      },
+      "stress_acf": {
+        "precise_description": "The shear-stress data in one of three modes: (a) a callable C(t)-\u003ePa^2 giving the analytic stress autocorrelation, integrated with quad; (b) a 1-D array interpreted as a raw shear-stress time series sigma_xy(t) in Pa when t_array is None, from which the mean is subtracted and the unbiased lag-normalized autocorrelation \u003cs(0)s(t)\u003e is computed; or (c) a 1-D array of a precomputed ACF in Pa^2 on the grid t_array. It represents an off-diagonal (e.g. xy) component of the microscopic Irving-Kirkwood stress tensor; production accuracy requires averaging symmetrized traceless components over long trajectories because the SACF is noisy at large lag.",
+        "canonical_names": [
+          "stress autocorrelation function C(t) = \u003csigma_xy(0)sigma_xy(t)\u003e",
+          "shear-stress time series sigma_xy(t)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the viscosity itself (this is the input flux/autocorrelation, not the output)",
+          "not a diagonal/trace stress (that gives bulk viscosity, this is the off-diagonal shear component)",
+          "not the velocity autocorrelation (that gives self-diffusion, this is the stress autocorrelation for viscosity)",
+          "not a heat-flux autocorrelation (that gives thermal conductivity)"
+        ],
+        "valid_range": {
+          "min": -100000000000000000000,
+          "max": 100000000000000000000,
+          "note": "stress in Pa (time series) or stress-squared in Pa^2 (ACF); ACF starts positive at t=0 and decays"
+        },
+        "edge_range": {
+          "min": -1e+25,
+          "max": 1e+25,
+          "note": "high-pressure or strongly fluctuating systems"
+        },
+        "invalid_conditions": [
+          "ACF that does not decay (long-time tail divergence, non-convergent integral)",
+          "stress series too short to resolve the decorrelation time",
+          "ACF with negative value at zero lag (unphysical, \u003csigma^2\u003e must be \u003e= 0)"
+        ]
+      },
+      "t_array": {
+        "precise_description": "Time information in seconds whose meaning depends on stress_acf: when stress_acf is a callable it is the integration upper limit t_max (a scalar float) or None for +infinity; when stress_acf is a raw stress series it must be None (the discrete branch then integrates with unit spacing dt=1, so the lag axis is in samples and the result carries sample-time units unless rescaled); when stress_acf is a precomputed ACF it is the 1-D array of sample times used as the Simpson integration x-grid.",
+        "canonical_names": [
+          "time grid / integration limit t",
+          "lag-time array"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the relaxation time tau of the SACF (this is the sampling/integration time axis)",
+          "not the autocorrelation data (this is the independent time variable)",
+          "not a frequency (it is time in seconds)",
+          "not a fixed scalar in all modes (it is a grid array in the precomputed-ACF mode)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "monotonically increasing times in seconds, or a positive scalar t_max, or None"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "very long integration windows for slowly decaying SACFs"
+        },
+        "invalid_conditions": [
+          "non-monotonic time grid (Simpson misintegration)",
+          "negative times",
+          "providing a time array for the raw-stress-series branch (must be None there)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Linear-response / Newtonian regime: the relation holds for small shear (weak field), valid only for a linear (zero-shear) viscosity, not shear-thinning/thickening at finite rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "stress_acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat eta as the linear-response zero-shear (Newtonian) viscosity? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Equilibrium, time-stationary fluctuations are assumed so that the autocorrelation depends only on the lag t; the system must be in (or close to) thermal equilibrium.",
+        "binding": "hard",
+        "variables_bound": [
+          "stress_acf",
+          "T",
+          "V"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the stress fluctuations are sampled at equilibrium and are time-stationary? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The stress autocorrelation must be integrable (decays sufficiently fast, no divergent long-time tail) for the time integral to converge to a finite plateau.",
+        "binding": "hard",
+        "variables_bound": [
+          "stress_acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the stress autocorrelation function decays to zero (integrable, no divergent long-time tail)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature and volume must be strictly positive for the prefactor V/(k_B*T) to be well defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "V"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0 and V \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "In the raw-stress-series branch dt=1 is assumed, so the lag axis is in samples; the returned eta carries sample-time units and must be rescaled by the true time step to be in Pa*s.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "stress_acf",
+          "t_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "If a raw stress time series was supplied with t_array=None, did the answer account for the implicit unit time step dt=1 (sample units) needing rescaling? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "single-exponential SACF C(t)=G0*exp(-t/tau): integral = G0*tau, giving eta = V*G0*tau/(k_B*T) (Maxwell closed form)",
+      "non-decaying or long-time-tail SACF: quad integral diverges or fails to converge",
+      "T -\u003e 0: prefactor diverges, eta -\u003e infinity (unphysical limit)",
+      "raw-stress branch with dt=1: result is in sample-time units, off by the true timestep factor",
+      "very short stress series: ACF at large lag is dominated by noise, integral poorly converged",
+      "negative or zero V/T: division gives infinite or sign-inverted (unphysical) viscosity"
+    ]
+  }
+]

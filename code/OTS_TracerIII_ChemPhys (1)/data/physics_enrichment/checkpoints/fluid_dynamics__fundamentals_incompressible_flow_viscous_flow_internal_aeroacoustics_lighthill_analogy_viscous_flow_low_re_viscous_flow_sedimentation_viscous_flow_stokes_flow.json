@@ -1,0 +1,982 @@
+[
+  {
+    "function_name": "navier_stokes_incompressible",
+    "function_context": "Numerically evaluates the pointwise incompressible Navier-Stokes momentum balance at a single spatial point via second-order central finite differences of supplied velocity and pressure fields, returning the decomposed acceleration terms (material, local, convective, pressure, viscous) plus the divergence-of-velocity consistency check.",
+    "params": {
+      "body_force": {
+        "precise_description": "External body force PER UNIT MASS f = (fx,fy,fz), i.e. an acceleration in m/s^2 (gravity g, buoyancy, Coriolis/centrifugal), added directly to the material acceleration after the pressure and viscous terms have been divided by density. It is NOT the body force per unit volume (rho*f, in N/m^3).",
+        "canonical_names": [
+          "body force per unit mass f",
+          "specific body force"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the body force per unit volume rho*f (this is per unit mass)",
+          "not the net force density on the RHS",
+          "not gravitational acceleration only (can be any uniform/non-uniform body acceleration)",
+          "not the total acceleration Dv/Dt"
+        ],
+        "valid_range": {
+          "min": -100,
+          "max": 100,
+          "note": "typical magnitudes up to ~10 m/s^2 (gravity); each component in m/s^2"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "strong artificial body forcing (e.g. electromagnetic, high-g centrifuge)"
+        },
+        "invalid_conditions": [
+          "non-3-component vector",
+          "non-finite (NaN/Inf) entries"
+        ]
+      },
+      "h": {
+        "precise_description": "Central-difference step length in metres used for second-order finite-difference estimates of grad(p), the velocity gradients in (v.grad)v, and the vector Laplacian. Must be small relative to the field length scale yet large enough that round-off in the finite differences does not dominate.",
+        "canonical_names": [
+          "finite-difference step h",
+          "grid spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale of the flow (it is a numerical discretization step)",
+          "not the Reynolds-number length L",
+          "not the pipe radius or domain size"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.01,
+          "note": "metres; default 1e-4 balances truncation and round-off"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.1,
+          "note": "very small h risks round-off; large h risks truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "mu": {
+        "precise_description": "Dynamic (shear) viscosity in Pa·s (kg/(m·s)); it multiplies the vector Laplacian of velocity to produce the viscous momentum-diffusion force mu*laplacian(v). The kinematic viscosity nu = mu/rho governs the Reynolds number.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu = mu/rho (in m^2/s)",
+          "not the bulk/second viscosity (vanishes for incompressible flow)",
+          "not the eddy/turbulent viscosity"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "Pa·s; air ~1.8e-5, water ~1e-3, honey ~10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "mu-\u003e0 recovers the Euler equations; very large mu is creeping flow"
+        },
+        "invalid_conditions": [
+          "mu \u003c 0 (negative viscosity is unphysical for ordinary fluids)"
+        ]
+      },
+      "p_field": {
+        "precise_description": "Callable p(x,y,z)-\u003escalar mechanical pressure in Pa; in incompressible flow this pressure is the Lagrange multiplier enforcing div v = 0 (there is no equation of state). Its central-difference gradient supplies the pressure-gradient force -grad(p)/rho.",
+        "canonical_names": [
+          "mechanical pressure field p(x)",
+          "kinematic pressure (after /rho)"
+        ],
+        "source_type": "defined",
+        "economic_type": "pressure",
+        "is_not": [
+          "not a thermodynamic pressure tied to an equation of state (incompressible Lagrange-multiplier pressure)",
+          "not the stagnation/dynamic pressure",
+          "not the pressure gradient itself (the gradient is computed numerically)"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Pa; only gradients matter, so absolute level is arbitrary"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extreme pressures in high-energy flows"
+        },
+        "invalid_conditions": [
+          "non-callable",
+          "returns non-scalar or non-finite"
+        ]
+      },
+      "point": {
+        "precise_description": "Iterable (x,y,z) giving the spatial evaluation point in metres about which all finite-difference derivatives of v and p are taken. It is the location at which the momentum balance is sampled.",
+        "canonical_names": [
+          "evaluation point (x,y,z)",
+          "position vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity or momentum (it is a position)",
+          "not a grid index (it is a physical coordinate in metres)",
+          "not the origin necessarily"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "metres; any point in the flow domain"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "very large coordinates if fields defined there"
+        },
+        "invalid_conditions": [
+          "not 3 components",
+          "non-finite entries",
+          "point where v_field or p_field is undefined"
+        ]
+      },
+      "rho": {
+        "precise_description": "Constant mass density of the fluid in kg/m^3; being constant is what makes the flow incompressible, it sets the inertia per unit volume, and it divides the pressure and viscous force-density terms to convert them to accelerations.",
+        "canonical_names": [
+          "fluid density rho",
+          "mass density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the particle/solid density",
+          "not a variable density (must be constant for incompressibility)",
+          "not the kinematic-viscosity numerator alone"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 20000,
+          "note": "kg/m^3; air ~1.2, water ~1000, mercury ~13600"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 100000,
+          "note": "rarefied gases to dense liquids/metals"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (division by zero or negative density unphysical)"
+        ]
+      },
+      "v_field": {
+        "precise_description": "Callable v(x,y,z)-\u003e(vx,vy,vz) returning the Eulerian velocity field in m/s; it should be solenoidal (div v = 0) for a valid incompressible flow and is differentiated numerically to build the convective term, the vector Laplacian and the divergence-check scalar.",
+        "canonical_names": [
+          "velocity field v(x)",
+          "Eulerian flow velocity"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the material acceleration (that is the output)",
+          "not a Lagrangian particle path",
+          "not the momentum density rho*v"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "m/s; subsonic incompressible flows"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "high-speed but still low-Mach assumptions strain validity"
+        },
+        "invalid_conditions": [
+          "non-callable",
+          "returns non-3-vector or non-finite",
+          "field with non-negligible divergence violates incompressibility"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "The velocity field must be solenoidal (divergence-free): div v = 0 everywhere for a physically admissible incompressible flow.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied velocity field divergence-free (incompressible, div v ~ 0)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Constant density (incompressible) regime: rho is constant so the bulk-viscosity term vanishes and div(tau) collapses to mu*laplacian(v).",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the density as constant (incompressible Newtonian fluid)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Newtonian fluid with linear stress-strain-rate relation; viscous stress divergence equals mu*laplacian(v).",
+        "binding": "hard",
+        "variables_bound": [
+          "mu",
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a Newtonian (linear viscous) fluid? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Finite-difference step h must be small relative to the field's spatial variation scale for accurate derivatives.",
+        "binding": "soft",
+        "variables_bound": [
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the finite-difference step h small relative to the velocity/pressure field length scale? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho -\u003e 0 causes division by zero in pressure/viscous terms (NaN/Inf).",
+      "mu -\u003e 0 yields the inviscid Euler limit (viscous term vanishes).",
+      "h too small amplifies round-off noise in central differences; h too large gives large truncation error.",
+      "A non-solenoidal v_field gives a nonzero divergence output, flagging an inconsistent incompressible field.",
+      "Vanishing convective term recovers the Stokes/creeping-flow balance."
+    ]
+  },
+  {
+    "function_name": "poiseuille_wall_shear",
+    "function_context": "Computes the wall shear stress tau_w = (R/2)*|dp/dx| for steady fully-developed laminar Hagen-Poiseuille flow in a circular pipe, obtaining the axial pressure gradient by adaptive numerical differentiation of a supplied pressure field P(x) at axial position x.",
+    "params": {
+      "P_func": {
+        "precise_description": "Callable P(x) returning static axial pressure in Pa as a function of axial position x in metres along the pipe centreline. Only its local gradient -dp/dx at x drives the flow and enters the result; for a linear drop P(x)=P0 - G*x the gradient is the constant -G.",
+        "canonical_names": [
+          "axial pressure field P(x)",
+          "static pressure profile"
+        ],
+        "source_type": "defined",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the pressure gradient itself (the gradient is computed by differentiation)",
+          "not the pressure drop Delta_p (that is an integral, not a local value)",
+          "not the dynamic/stagnation pressure"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Pa; absolute level irrelevant, only the slope matters"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extreme pressures"
+        },
+        "invalid_conditions": [
+          "non-callable",
+          "returns non-finite",
+          "discontinuous/non-differentiable at x"
+        ]
+      },
+      "R": {
+        "precise_description": "Pipe (inner) radius in metres; the characteristic transverse length that linearly amplifies the wall shear (tau_w proportional to R at fixed pressure gradient) and locates r=R where the linear stress profile tau(r)=(r/2)|dp/dx| reaches its wall maximum.",
+        "canonical_names": [
+          "pipe radius R",
+          "tube inner radius"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the pipe diameter d = 2R",
+          "not the hydraulic radius",
+          "not the radial coordinate r (this is the fixed wall radius)"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1,
+          "note": "metres; microfluidic capillaries to large pipes"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 10,
+          "note": "nanochannels to large conduits"
+        },
+        "invalid_conditions": [
+          "R \u003c= 0 (non-physical pipe radius)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial step size in metres for the adaptive, error-controlled numerical derivative of P(x); seeds scipy.differentiate.derivative and serves as the fixed central-difference spacing in the safe fallback. Should be small relative to the pressure-variation length scale yet large enough to avoid round-off.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial derivative step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the pipe radius R",
+          "not a physical flow length scale (it is a numerical step)",
+          "not the entrance length L_e"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.01,
+          "note": "metres; default 1e-4"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.1,
+          "note": "very small risks round-off; large risks truncation"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "x": {
+        "precise_description": "Axial evaluation position in metres at which the pressure gradient and hence the wall shear stress are sampled. Relevant when P_func is nonlinear in x; for a linear pressure drop the result is x-independent.",
+        "canonical_names": [
+          "axial position x",
+          "streamwise coordinate"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the radial coordinate r (this is the axial/streamwise position)",
+          "not the pipe length",
+          "not the entrance length"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "metres; any axial location where P_func is defined"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "very long pipes"
+        },
+        "invalid_conditions": [
+          "x where P_func is undefined or non-differentiable"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Laminar regime: pipe Reynolds number Re = rho*U_mean*(2R)/mu must be below ~2300 for the Hagen-Poiseuille parabolic profile and tau_w = (R/2)|dp/dx| to hold.",
+        "binding": "hard",
+        "variables_bound": [
+          "R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume laminar pipe flow (Re \u003c ~2300)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Flow is steady, fully developed (axially invariant velocity profile, downstream of the hydrodynamic entrance length), incompressible, Newtonian, with no-slip walls.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_func",
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume steady fully-developed incompressible Newtonian pipe flow with no-slip? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Circular cross-section pipe geometry assumed; tau_w = (R/2)|dp/dx| derives from the axisymmetric momentum balance.",
+        "binding": "hard",
+        "variables_bound": [
+          "R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the geometry a straight circular pipe? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Zero pressure gradient (constant P) gives tau_w = 0.",
+      "R -\u003e 0 gives vanishing wall shear (and meaningless geometry).",
+      "Result is always non-negative due to the absolute value of the gradient.",
+      "Nonlinear P(x) makes tau_w vary with x; for linear P the answer is x-independent.",
+      "Adaptive differentiation may fail at a non-smooth P(x), triggering the central-difference fallback."
+    ]
+  },
+  {
+    "function_name": "lighthill_acoustic_analogy",
+    "function_context": "Computes the total far-field acoustic power radiated by a compact region of subsonic free turbulence via Lighthill's eighth-power law P = K*rho0*U^8*D^2/c0^5, characteristic of quadrupole jet noise.",
+    "params": {
+      "D": {
+        "precise_description": "Characteristic turbulence length scale in metres (e.g. jet exit diameter or integral eddy size); enters as D^2, proportional to the source cross-sectional area / number of compact eddies, so larger jets radiate more total power at fixed velocity.",
+        "canonical_names": [
+          "turbulence length scale D",
+          "jet diameter"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the wavelength of the radiated sound",
+          "not the observer distance r",
+          "not the integral time scale",
+          "not a radius (it is a diameter/length scale)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "metres; small nozzles to large jet exhausts"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 100,
+          "note": "micro-jets to rocket plumes"
+        },
+        "invalid_conditions": [
+          "D \u003c= 0 (non-physical length scale)"
+        ]
+      },
+      "K": {
+        "precise_description": "Empirical dimensionless acoustic-efficiency proportionality constant of order 1e-5 (default ~3e-5); lumps the unknown O(1) geometry, source-correlation, directivity and turbulence-statistics factors that the pure scaling argument cannot fix, calibrated against measured jet-noise data.",
+        "canonical_names": [
+          "Lighthill efficiency constant K",
+          "acoustic-efficiency coefficient"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the acoustic efficiency eta = P/(rho0*U^3*D^2) (which scales as M^5)",
+          "not the Mach number",
+          "not a frequency or Strouhal number"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.0001,
+          "note": "dimensionless, O(1e-5)"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 0.001,
+          "note": "calibration spread across jet configurations"
+        },
+        "invalid_conditions": [
+          "K \u003c 0 (negative power is unphysical)"
+        ]
+      },
+      "U": {
+        "precise_description": "Characteristic turbulent or jet velocity in m/s; the dominant control variable entering to the eighth power, so doubling U raises radiated power 256x. It sets both the eddy energy flux (~U^3) and, through the Mach number M = U/c0, the quadrupole radiation efficiency (~M^5).",
+        "canonical_names": [
+          "jet/turbulence velocity U",
+          "characteristic flow speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the speed of sound c0",
+          "not the acoustic particle velocity",
+          "not the convection velocity of the eddies (typically ~0.6U)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 340,
+          "note": "m/s; subsonic free turbulence (M \u003c 1)"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 680,
+          "note": "very low speed to transonic; law degrades approaching/above M~1"
+        },
+        "invalid_conditions": [
+          "U \u003c 0",
+          "U \u003e\u003e c0 (supersonic regime violates the subsonic-quadrupole assumption)"
+        ]
+      },
+      "c0": {
+        "precise_description": "Ambient speed of sound in the medium in m/s; appears as c0^5 in the denominator, encoding the strong inverse Mach-number dependence of quadrupole efficiency — a higher sound speed relative to U makes the source acoustically less efficient and quieter.",
+        "canonical_names": [
+          "ambient sound speed c0",
+          "speed of sound"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the jet velocity U",
+          "not the group velocity of any wave packet",
+          "not the convection speed"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 1600,
+          "note": "m/s; air ~343, water ~1480"
+        },
+        "edge_range": {
+          "min": 50,
+          "max": 6000,
+          "note": "rarefied gases to solids/dense media"
+        },
+        "invalid_conditions": [
+          "c0 \u003c= 0 (division by zero or non-physical sound speed)"
+        ]
+      },
+      "rho0": {
+        "precise_description": "Ambient (undisturbed mean) fluid density rho0 in kg/m^3; sets the linear mass loading of the acoustic medium and appears to the first power, so denser media (water vs air) radiate proportionally more power for the same kinematic turbulence.",
+        "canonical_names": [
+          "ambient density rho0",
+          "mean fluid density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the fluctuating density rho'",
+          "not the jet-core density (this is the ambient/medium density)",
+          "not a mass per unit length"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 2000,
+          "note": "kg/m^3; air ~1.2, water ~1000"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 20000,
+          "note": "vacuum-like to dense liquids/metals"
+        },
+        "invalid_conditions": [
+          "rho0 \u003c= 0 (non-physical density, zero power)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Subsonic Mach number M = U/c0 \u003c\u003c 1: the compact-eddy quadrupole scaling and the M^5 efficiency require low Mach number.",
+        "binding": "hard",
+        "variables_bound": [
+          "U",
+          "c0"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "U \u003c c0",
+        "judge_rubric": "Did the answer assume subsonic (M = U/c0 \u003c 1) free turbulence? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Unbounded (free) turbulence with no solid boundaries: only quadrupole sources, no Curle dipole (surface) or monopole contributions.",
+        "binding": "hard",
+        "variables_bound": [
+          "D",
+          "U"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume free turbulence with no solid boundaries (pure quadrupole sources)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Compact source region (length scale small compared to acoustic wavelength), fully developed high-Reynolds turbulence, negligible heat release, no mean-flow convection/refraction corrections.",
+        "binding": "soft",
+        "variables_bound": [
+          "D",
+          "U",
+          "c0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a compact, high-Re, isothermal turbulent source without convection/refraction corrections? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "U -\u003e 0 gives vanishing radiated power (U^8 dependence).",
+      "c0 -\u003e 0 diverges (c0^5 in denominator) — non-physical limit.",
+      "As M = U/c0 -\u003e 1 the compact-quadrupole assumption breaks down and the law over/under-predicts.",
+      "rho0 -\u003e 0 gives zero power (no acoustic medium).",
+      "Negative K or rho0 would give unphysical negative power."
+    ]
+  },
+  {
+    "function_name": "oseen_correction_drag",
+    "function_context": "Returns the Oseen-corrected sphere drag coefficient C_D = (24/Re)*(1 + 3*Re/16), the leading-order inertial correction to Stokes drag for steady uniform flow past a sphere at low Reynolds number.",
+    "params": {
+      "Re": {
+        "precise_description": "Particle (sphere) Reynolds number Re = rho*U*d/mu = rho*U*(2a)/mu, dimensionless, built on the sphere diameter d = 2a, fluid density rho, free-stream/relative speed U, and dynamic viscosity mu; it measures the ratio of convective inertial to viscous forces in the flow around the sphere. Must be positive and small (Re \u003c ~1 for quantitative validity, usable to Re ~ a few).",
+        "canonical_names": [
+          "particle Reynolds number Re",
+          "sphere Reynolds number"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the pipe/channel Reynolds number",
+          "not the Reynolds number based on radius (this uses diameter d=2a)",
+          "not the drag coefficient itself (that is the output)",
+          "not the Stokes number"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "dimensionless; quantitatively valid Re \u003c ~1"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 5,
+          "note": "qualitatively useful to Re ~ 2-5, beyond which the model fails"
+        },
+        "invalid_conditions": [
+          "Re \u003c= 0 (division by zero or non-physical negative Reynolds number)",
+          "Re \u003e\u003e few (outside the low-Re asymptotic regime)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Low Reynolds number regime: Re must be small (\u003c ~1 for quantitative accuracy) for the first-order Oseen inertial correction to be valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "Re"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Re \u003e 0 and Re \u003c 5",
+        "judge_rubric": "Did the answer assume the low-Reynolds-number (Re \u003c ~1, at most a few) regime? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Rigid sphere in steady uniform unbounded incompressible Newtonian flow with no-slip surface and no wall/particle interactions; convective inertia linearized about the uniform free stream (Oseen approximation).",
+        "binding": "hard",
+        "variables_bound": [
+          "Re"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a rigid, isolated sphere in steady uniform incompressible Newtonian flow with the Oseen linearization? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Re -\u003e 0 makes C_D diverge as 24/Re, recovering pure Stokes drag.",
+      "Re = 0 causes division by zero (Inf).",
+      "C_D is monotonically decreasing in Re within the valid range and always exceeds the Stokes value 24/Re.",
+      "Large Re (beyond ~5) gives unphysically small C_D relative to the true standard drag curve.",
+      "Negative Re produces a negative/unphysical drag coefficient."
+    ]
+  },
+  {
+    "function_name": "terminal_velocity_sphere",
+    "function_context": "Computes the Stokes-law terminal (settling/rising) velocity v_t = 2*R^2*(rho_p - rho_f)*g/(9*mu) of a rigid sphere in an unbounded quiescent Newtonian fluid in the creeping-flow regime where Stokes drag balances buoyant weight.",
+    "params": {
+      "R_sphere": {
+        "precise_description": "Sphere radius R in metres (the linear size, not diameter); v_t scales as R^2, so terminal speed grows quadratically with size, making this the dominant control parameter and the reason large particles may leave the Stokes regime.",
+        "canonical_names": [
+          "sphere radius R",
+          "particle radius"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the sphere diameter d = 2R",
+          "not the mean free path",
+          "not a pipe radius",
+          "not the hydraulic radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.001,
+          "note": "metres; small enough to keep Re \u003c\u003c 1"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.01,
+          "note": "nanoparticles to mm spheres (large R likely exits Stokes regime)"
+        },
+        "invalid_conditions": [
+          "R_sphere \u003c= 0 (non-physical particle size)"
+        ]
+      },
+      "g_accel": {
+        "precise_description": "Magnitude of the body-force acceleration in m/s^2, defaulting to standard gravity 9.80665; the gravitational field driving sedimentation, replaceable by an effective centripetal acceleration omega^2*r for centrifugation or any uniform body-force acceleration.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "body-force acceleration"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the particle's instantaneous acceleration (it is zero at terminal velocity)",
+          "not a velocity",
+          "not the buoyant force per mass alone"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "m/s^2; gravity ~9.81, centrifuges far higher"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "ultracentrifuge effective accelerations"
+        },
+        "invalid_conditions": [
+          "g_accel \u003c 0 (sign convention; magnitude should be non-negative)"
+        ]
+      },
+      "mu_visc": {
+        "precise_description": "Dynamic (shear) viscosity mu of the fluid in Pa·s (kg/(m·s)); it sets the linear Stokes drag 6*pi*mu*R*v_t, so v_t is inversely proportional to mu (more viscous fluid -\u003e slower settling). Use the temperature-appropriate value.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu = mu/rho_f",
+          "not the particle's internal viscosity",
+          "not the bulk viscosity"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "Pa·s; air ~1.8e-5, water ~1e-3, oils higher"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 1000000,
+          "note": "gases to very viscous melts"
+        },
+        "invalid_conditions": [
+          "mu_visc \u003c= 0 (division by zero or non-physical viscosity)"
+        ]
+      },
+      "rho_fluid": {
+        "precise_description": "Mass density rho_f of the surrounding Newtonian fluid in kg/m^3; supplies the Archimedean buoyancy via (rho_p - rho_f) and also appears (with mu) in the particle Reynolds number Re = 2*rho_f*R*v_t/mu that gauges Stokes-regime validity.",
+        "canonical_names": [
+          "fluid density rho_f",
+          "medium mass density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the particle density rho_p",
+          "not the bulk suspension density",
+          "not a number density"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 20000,
+          "note": "kg/m^3; air ~1.2, water ~1000, brines higher"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 20000,
+          "note": "rarefied gases to dense liquids"
+        },
+        "invalid_conditions": [
+          "rho_fluid \u003c 0 (non-physical density)"
+        ]
+      },
+      "rho_particle": {
+        "precise_description": "Mass density rho_p of the sphere material in kg/m^3; enters only through the buoyancy-corrected difference (rho_p - rho_f), which fixes both the magnitude and sign/direction of motion (rho_p \u003e rho_f sinks, rho_p \u003c rho_f rises).",
+        "canonical_names": [
+          "particle density rho_p",
+          "sphere material density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the fluid density rho_f",
+          "not the suspension/effective density",
+          "not a mass"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 25000,
+          "note": "kg/m^3; from light aerosols to dense metals"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 25000,
+          "note": "buoyant bubbles (rho_p \u003c rho_f) to dense grains"
+        },
+        "invalid_conditions": [
+          "rho_particle \u003c 0 (non-physical density)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Creeping-flow (Stokes) regime: particle Reynolds number Re = 2*rho_f*R*v_t/mu must be \u003c\u003c 1 (typically \u003c ~0.1-1) for the linear drag balance to hold.",
+        "binding": "hard",
+        "variables_bound": [
+          "R_sphere",
+          "rho_fluid",
+          "mu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer verify or assume the particle Reynolds number Re \u003c\u003c 1 (Stokes regime)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Rigid, smooth, isolated sphere in an unbounded quiescent incompressible Newtonian fluid, far from walls/neighbours, with no-slip surface and no Brownian/slip/Oseen corrections.",
+        "binding": "hard",
+        "variables_bound": [
+          "R_sphere",
+          "rho_particle",
+          "rho_fluid",
+          "mu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a rigid isolated sphere in an unbounded quiescent Newtonian fluid with no-slip and no Brownian/slip corrections? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Steady state: net body force exactly balanced by Stokes drag (zero acceleration).",
+        "binding": "hard",
+        "variables_bound": [
+          "g_accel",
+          "mu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the velocity as the steady terminal value (force balance, zero acceleration)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho_particle = rho_fluid gives v_t = 0 (neutral buoyancy, no net motion).",
+      "rho_particle \u003c rho_fluid gives negative v_t (particle rises, e.g. bubble).",
+      "mu_visc -\u003e 0 makes v_t diverge (and violates the Stokes regime).",
+      "R_sphere -\u003e 0 gives v_t -\u003e 0 (R^2 scaling).",
+      "Large R yields large v_t that pushes Re above the Stokes-validity limit, invalidating the result."
+    ]
+  },
+  {
+    "function_name": "stokes_drag",
+    "function_context": "Computes the magnitude of the linear Stokes viscous drag force F = 6*pi*mu*R*v on a rigid sphere translating at steady speed v through an unbounded incompressible Newtonian fluid in the creeping-flow (Re \u003c\u003c 1) regime.",
+    "params": {
+      "R_sphere": {
+        "precise_description": "Radius R of the rigid sphere in metres; drag scales linearly with R (while gravitational/buoyant driving force scales as R^3, giving the R^2 dependence of terminal velocity). R must be large compared to the molecular mean free path for the continuum no-slip law to hold without Cunningham slip correction.",
+        "canonical_names": [
+          "sphere radius R",
+          "particle radius"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the sphere diameter d = 2R",
+          "not the mean free path",
+          "not a pipe or channel radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.001,
+          "note": "metres; small enough to keep Re \u003c\u003c 1, large enough for continuum"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.01,
+          "note": "nanoparticles (slip correction may be needed) to mm spheres"
+        },
+        "invalid_conditions": [
+          "R_sphere \u003c= 0 (non-physical particle size)"
+        ]
+      },
+      "mu_visc": {
+        "precise_description": "Dynamic (shear) viscosity mu of the surrounding fluid in Pa·s (kg/(m·s)); it sets the linear friction coefficient gamma = 6*pi*mu*R. The relevant property is the carrier-fluid viscosity, not the sphere material, and the result is independent of fluid density because inertia is neglected at low Re.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu = mu/rho",
+          "not the sphere material viscosity",
+          "not the bulk viscosity"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "Pa·s; air ~1.8e-5, water ~1e-3"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 1000000,
+          "note": "gases to very viscous melts"
+        },
+        "invalid_conditions": [
+          "mu_visc \u003c= 0 (non-physical or zero viscosity gives zero/negative drag)"
+        ]
+      },
+      "v": {
+        "precise_description": "Relative translational speed v of the sphere through the fluid in m/s (magnitude of the velocity difference between sphere and far-field fluid); drag is exactly proportional to v (linear regime) and opposes the motion. v must keep Re = rho*v*(2R)/mu well below ~1; at terminal velocity v equals the sedimentation speed.",
+        "canonical_names": [
+          "relative translation speed v",
+          "slip velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the fluid's absolute velocity (it is the relative speed)",
+          "not the speed of sound",
+          "not the terminal velocity unless at force balance"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "m/s; small enough to keep Re \u003c\u003c 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "higher speeds push Re above the Stokes limit"
+        },
+        "invalid_conditions": [
+          "v \u003c 0 (this returns a magnitude; speed should be non-negative)",
+          "v large enough that Re \u003e\u003e 1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Creeping-flow (Stokes) regime: particle Reynolds number Re = rho*v*(2R)/mu \u003c\u003c 1 so fluid inertia is negligible and the steady Stokes equations apply.",
+        "binding": "hard",
+        "variables_bound": [
+          "R_sphere",
+          "mu_visc",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume Re \u003c\u003c 1 (creeping/Stokes flow with negligible inertia)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Rigid sphere with no-slip surface, steady (quasi-static) motion, vanishing Mach number, in an unbounded incompressible Newtonian fluid with no wall/particle interactions and no Brownian/slip corrections.",
+        "binding": "hard",
+        "variables_bound": [
+          "R_sphere",
+          "mu_visc",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a rigid no-slip sphere in steady unbounded incompressible Newtonian flow without slip/Brownian corrections? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Continuum limit: sphere radius large compared to molecular mean free path (small Knudsen number), else Cunningham slip correction is needed.",
+        "binding": "soft",
+        "variables_bound": [
+          "R_sphere"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the sphere large enough relative to the molecular mean free path that the continuum no-slip law applies (no Cunningham correction)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "v = 0 gives zero drag (no motion, no resistance).",
+      "R_sphere -\u003e 0 gives vanishing drag (linear in R) and may enter the slip-correction regime.",
+      "mu_visc -\u003e 0 gives vanishing drag (inviscid limit, but Stokes law no longer applies).",
+      "Large v makes Re \u003e\u003e 1, where the true drag becomes quadratic and Stokes law over-predicts the linear value.",
+      "Negative v inputs are unphysical here since the output is treated as a magnitude opposing motion."
+    ]
+  }
+]

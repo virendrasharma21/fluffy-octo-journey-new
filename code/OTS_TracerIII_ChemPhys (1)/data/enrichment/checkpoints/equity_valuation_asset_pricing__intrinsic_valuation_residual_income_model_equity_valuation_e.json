@@ -1,0 +1,675 @@
+[
+  {
+    "function_name": "residual_income_valuation",
+    "function_context": "Computes the intrinsic value of equity per share using the Residual Income Model (RIM), which equals the current book value per share plus the sum of discounted future residual incomes, where residual income is the earnings in excess of the equity charge (cost of equity × beginning book value) for each period.",
+    "params": {
+      "book_value_0": {
+        "precise_description": "The current (time-0) book value of equity per share, representing the shareholders' equity on the balance sheet divided by shares outstanding. This is the accounting-based starting point for the residual income valuation, to which the present value of future excess earnings is added. Per the RIM framework, this is the most recent reported book value per share (B_0).",
+        "canonical_names": [
+          "book value per share",
+          "B_0",
+          "beginning book value of equity per share"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "price",
+        "is_not": [
+          "not market capitalization per share (market price)",
+          "not tangible book value (which excludes intangibles)",
+          "not book value of the total firm (which includes debt claims)",
+          "not liquidation value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "Typically positive for going-concern firms; can be negative for firms with accumulated deficits but model interpretation changes"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 100000,
+          "note": "Negative book value occurs for highly leveraged or loss-making firms; very large values for capital-intensive firms"
+        },
+        "invalid_conditions": [
+          "NaN or missing value"
+        ]
+      },
+      "discount_rate": {
+        "precise_description": "The cost of equity capital used to discount future residual incomes back to the present. This is the required rate of return on equity that investors demand, reflecting the riskiness of the firm's equity cash flows. In the RIM, it serves as the hurdle rate: residual income is positive only when ROE exceeds this rate. Discrete compounding is used, as seen in the implementation: (1 + discount_rate)^t.",
+        "canonical_names": [
+          "cost of equity",
+          "required rate of return on equity",
+          "r_e",
+          "equity discount rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the weighted average cost of capital (WACC, which blends debt and equity costs)",
+          "not the risk-free rate alone",
+          "not the dividend yield",
+          "not a continuously compounded rate (implementation uses discrete compounding)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.3,
+          "note": "Typical equity cost of capital ranges from 1% to 30% depending on risk"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "Extremely low rates for near-risk-free equities; very high rates for distressed or emerging market equities"
+        },
+        "invalid_conditions": [
+          "discount_rate \u003c= 0 (would produce division by zero or negative discounting)",
+          "discount_rate = -1 (division by zero in denominator)"
+        ]
+      },
+      "residual_incomes": {
+        "precise_description": "An array of projected residual income values for each future period (t = 1, 2, ..., N), where residual income for period t is defined as net income minus the equity charge (cost of equity × beginning book value for that period), i.e., RI_t = NI_t - r × B_{t-1}. These values represent the economic profit earned above the required return on equity. The array is ordered chronologically, with the first element corresponding to period 1.",
+        "canonical_names": [
+          "residual income",
+          "economic profit",
+          "abnormal earnings",
+          "excess earnings",
+          "RI_t"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not net income (which does not subtract the equity charge)",
+          "not free cash flow to equity",
+          "not dividends per share",
+          "not operating income or NOPAT",
+          "not EVA (which is firm-level, using WACC and total capital)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "Can be negative (when ROE \u003c cost of equity) or positive; per-share monetary units"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "Large negative values for firms destroying value; large positive for firms with high excess returns"
+        },
+        "invalid_conditions": [
+          "Empty array (no periods to discount)",
+          "Non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The discount_rate must be strictly greater than 0 for the discounting formula (1 + discount_rate)^t to be meaningful and produce finite positive discount factors.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Residual income for period t is defined as RI_t = EPS_t - r × B_{t-1}, where B_{t-1} is the beginning-of-period book value. The user must pre-compute these values correctly before passing them to this function.",
+        "binding": "hard",
+        "variables_bound": [
+          "residual_incomes",
+          "discount_rate",
+          "book_value_0"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The residual income model applies to equity valuation and assumes clean surplus accounting (i.e., changes in book value equal earnings minus dividends). Violations of clean surplus (e.g., other comprehensive income items) reduce model accuracy.",
+        "binding": "soft",
+        "variables_bound": [
+          "book_value_0",
+          "residual_incomes"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The model as implemented assumes a finite forecast horizon with no terminal value. In practice, a continuing/terminal value for residual income beyond the explicit forecast period is often added. The absence of a terminal value means the model may understate intrinsic value if residual incomes persist beyond the array length.",
+        "binding": "soft",
+        "variables_bound": [
+          "residual_incomes"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Discrete compounding is used: discount factor for period t is (1 + r)^t, consistent with annual period convention.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If residual_incomes is an empty array, pv_ri = 0 and the function returns book_value_0 alone.",
+      "If all residual_incomes are zero, the intrinsic value equals book_value_0, implying ROE equals cost of equity.",
+      "If discount_rate approaches 0, the discount factors approach 1 and the PV of residual incomes approaches their simple sum.",
+      "If discount_rate is very large, all future residual incomes are discounted to near-zero, and intrinsic value approaches book_value_0.",
+      "Negative book_value_0 combined with negative residual incomes can produce a deeply negative intrinsic value, which may not be economically meaningful for limited-liability equity."
+    ]
+  },
+  {
+    "function_name": "abnormal_earnings_growth",
+    "function_context": "Computes the intrinsic stock price using the Ohlson-Juettner abnormal earnings growth model, where the price equals the capitalized value of next-period expected earnings (EPS₁/r) plus the present value of all future abnormal earnings growth beyond the normal earnings trajectory.",
+    "params": {
+      "abnormal_growth_pv": {
+        "precise_description": "The present value (as of time 0) of all future abnormal earnings growth, where abnormal earnings growth is the increment in earnings beyond what would be expected if earnings grew at the required rate of return. In the Ohlson-Juettner framework, this captures the value created by earnings growth that exceeds the cost of equity. This is a pre-computed aggregate present value, not a per-period figure.",
+        "canonical_names": [
+          "present value of abnormal earnings growth",
+          "PV of AEG",
+          "capitalized abnormal earnings growth"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the residual income (which is earnings minus equity charge on book value)",
+          "not the total present value of future earnings",
+          "not the earnings growth rate itself",
+          "not the P/E expansion component"
+        ],
+        "valid_range": {
+          "min": -500,
+          "max": 5000,
+          "note": "Can be negative if future earnings growth is below normal; positive for firms with above-normal growth prospects"
+        },
+        "edge_range": {
+          "min": -2000,
+          "max": 50000,
+          "note": "Extreme negative for firms in secular decline; very large positive for high-growth firms"
+        },
+        "invalid_conditions": [
+          "NaN or non-numeric"
+        ]
+      },
+      "eps_next": {
+        "precise_description": "The expected earnings per share for the next period (EPS₁), representing the consensus or analyst forecast of the firm's net income per share one period ahead. This is the numerator in the capitalized earnings component (EPS₁/r) of the Ohlson-Juettner model. It should reflect fully diluted EPS on a forward-looking basis.",
+        "canonical_names": [
+          "forward EPS",
+          "EPS_1",
+          "next-period expected earnings per share",
+          "expected EPS"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not trailing (historical) EPS",
+          "not dividends per share",
+          "not free cash flow per share",
+          "not operating earnings (EBIT) per share",
+          "not book value per share"
+        ],
+        "valid_range": {
+          "min": -50,
+          "max": 500,
+          "note": "Can be negative for loss-making firms, though model interpretation becomes problematic"
+        },
+        "edge_range": {
+          "min": -200,
+          "max": 2000,
+          "note": "Very large EPS for high-priced stocks; negative for firms with large losses"
+        },
+        "invalid_conditions": [
+          "NaN"
+        ]
+      },
+      "required_return": {
+        "precise_description": "The required rate of return on equity (cost of equity), used both to capitalize next-period earnings into a no-growth perpetuity value (EPS₁/r) and as the benchmark against which abnormal earnings growth is measured. This is the investors' opportunity cost for bearing the equity risk of this particular firm.",
+        "canonical_names": [
+          "cost of equity",
+          "required rate of return",
+          "r_e",
+          "equity discount rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the earnings growth rate",
+          "not the dividend yield",
+          "not WACC",
+          "not the risk-free rate alone",
+          "not the expected return implied by the Gordon model (D1/P + g)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.3,
+          "note": "Typical cost of equity for publicly traded firms"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "Near-zero for extremely safe equities; very high for distressed or speculative firms"
+        },
+        "invalid_conditions": [
+          "required_return \u003c= 0 (division by zero or negative capitalization)",
+          "required_return = 0 (division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "required_return must be strictly positive to avoid division by zero in eps_next / required_return.",
+        "binding": "hard",
+        "variables_bound": [
+          "required_return"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The model assumes that the capitalized earnings component (EPS₁/r) represents the no-growth perpetuity value of the firm, analogous to a zero-growth P/E of 1/r. The abnormal_growth_pv captures all value from growth above this baseline.",
+        "binding": "hard",
+        "variables_bound": [
+          "eps_next",
+          "required_return",
+          "abnormal_growth_pv"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "If eps_next is negative, the capitalized earnings term is negative, and the model may produce a negative intrinsic price unless abnormal_growth_pv is sufficiently large and positive. This is economically questionable for equity with limited liability.",
+        "binding": "soft",
+        "variables_bound": [
+          "eps_next",
+          "abnormal_growth_pv"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The Ohlson-Juettner model applies to equity valuation and assumes earnings are a meaningful measure of value creation. It is most appropriate for firms with positive, stable earnings.",
+        "binding": "soft",
+        "variables_bound": [
+          "eps_next"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If abnormal_growth_pv = 0, the intrinsic price equals eps_next / required_return, i.e., a no-growth perpetuity valuation.",
+      "If eps_next = 0, the capitalized earnings component is zero and the price equals abnormal_growth_pv alone.",
+      "If required_return approaches 0, the capitalized earnings term approaches infinity.",
+      "If eps_next is negative and abnormal_growth_pv is zero, the model returns a negative price, which is not economically valid for equity."
+    ]
+  },
+  {
+    "function_name": "gordon_growth_ddm",
+    "function_context": "Computes the intrinsic value of a stock using the Gordon Growth (constant-growth) Dividend Discount Model, P₀ = D₁/(r − g), which assumes dividends grow at a constant rate g in perpetuity and are discounted at the required rate of return r, as originally formulated by Gordon and Shapiro (1956) and described in the Encyclopedia of Financial Models.",
+    "params": {
+      "D1": {
+        "precise_description": "The expected dividend per share to be received at the end of the next period (period 1). Per the constant-growth DDM, D₁ = D₀ × (1 + g), where D₀ is the most recently paid dividend. This is the first cash flow in the infinite growing perpetuity stream. As stated in the Encyclopedia of Financial Models, ED(1) is the expected dividend for the next period.",
+        "canonical_names": [
+          "D_1",
+          "expected next-period dividend",
+          "forward dividend per share",
+          "ED(1)"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "price",
+        "is_not": [
+          "not the trailing (most recently paid) dividend D₀",
+          "not the annual dividend yield (D/P)",
+          "not earnings per share",
+          "not free cash flow per share",
+          "not the total dividends paid by the firm (this is per share)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 200,
+          "note": "Must be non-negative; zero implies no dividend and model returns zero price"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "Very high dividends for high-priced stocks or special dividends"
+        },
+        "invalid_conditions": [
+          "D1 \u003c 0 (dividends cannot be negative)",
+          "NaN"
+        ]
+      },
+      "g": {
+        "precise_description": "The constant perpetual growth rate of dividends, expressed as a decimal. In the Gordon model, dividends are assumed to grow at this rate forever: D_t = D₁ × (1+g)^(t−1). As noted in the Encyclopedia of Financial Models, this is the expected growth rate of dividends that, combined with the dividend yield, determines the expected return. Must be less than r for the model to converge.",
+        "canonical_names": [
+          "constant dividend growth rate",
+          "g",
+          "sustainable growth rate",
+          "perpetual growth rate"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the earnings growth rate (unless payout ratio is constant)",
+          "not the required rate of return r",
+          "not the historical dividend growth rate (this is a forward-looking perpetual assumption)",
+          "not a short-term growth rate in a multi-stage model"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.15,
+          "note": "Typically between 0% and the long-run nominal GDP growth rate; negative growth is possible for declining firms"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.2,
+          "note": "Negative for firms in secular decline; approaching r makes the price explode to infinity"
+        },
+        "invalid_conditions": [
+          "g \u003e= r (model produces negative or infinite price, violating convergence condition)",
+          "g = r (division by zero)"
+        ]
+      },
+      "r": {
+        "precise_description": "The required rate of return on equity (cost of equity), used as the discount rate in the Gordon Growth DDM. Per the Encyclopedia of Financial Models, rearranging the constant growth model gives r = D₁/P + g, showing that the required return equals the dividend yield plus the growth rate. This rate reflects the risk of the equity and the time value of money. Must exceed g for the model to produce a finite positive price.",
+        "canonical_names": [
+          "required rate of return",
+          "cost of equity",
+          "R",
+          "equity discount rate",
+          "capitalization rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the dividend growth rate g",
+          "not the dividend yield alone (D₁/P)",
+          "not WACC (which includes debt cost)",
+          "not the risk-free rate alone",
+          "not a continuously compounded rate"
+        ],
+        "valid_range": {
+          "min": 0.02,
+          "max": 0.3,
+          "note": "Typical cost of equity for publicly traded firms"
+        },
+        "edge_range": {
+          "min": 0.005,
+          "max": 0.5,
+          "note": "Very low for near-risk-free equities; very high for distressed firms"
+        },
+        "invalid_conditions": [
+          "r \u003c= g (model does not converge; produces negative or infinite price)",
+          "r \u003c= 0 (economically meaningless)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "r must be strictly greater than g for the infinite geometric series to converge and produce a finite positive price. This is the fundamental convergence condition of the Gordon Growth Model.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "g"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "D1 is the dividend expected one full period from now, not the current or trailing dividend. If the user has D₀ (most recent dividend), then D₁ = D₀ × (1 + g).",
+        "binding": "hard",
+        "variables_bound": [
+          "D1",
+          "g"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The model assumes constant perpetual dividend growth, which is most appropriate for mature, stable firms. It is inappropriate for high-growth firms, firms with variable payout policies, or firms that do not pay dividends.",
+        "binding": "soft",
+        "variables_bound": [
+          "g",
+          "D1"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The growth rate g should not exceed the long-run nominal GDP growth rate for a perpetuity assumption to be economically reasonable, as no firm can grow faster than the economy indefinitely.",
+        "binding": "soft",
+        "variables_bound": [
+          "g"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The implied expected return from the model is r = D₁/P₀ + g, decomposing into dividend yield plus capital gains yield.",
+        "binding": "hard",
+        "variables_bound": [
+          "D1",
+          "r",
+          "g"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If g approaches r from below, the denominator (r − g) approaches 0 and the price approaches positive infinity.",
+      "If g = r, division by zero occurs.",
+      "If g \u003e r, the result is negative, which is economically meaningless.",
+      "If D1 = 0, the price is 0 regardless of r and g (no dividends ever).",
+      "If g = 0, the model reduces to a zero-growth perpetuity: P₀ = D₁/r.",
+      "If g \u003c 0, the model produces a finite price lower than the zero-growth case, representing a declining dividend stream."
+    ]
+  },
+  {
+    "function_name": "book_to_market_ratio",
+    "function_context": "Computes the book-to-market ratio (B/M) as the ratio of the book value of equity to the market capitalization, a key factor in the Fama-French three-factor and five-factor asset pricing models used to construct the HML (High Minus Low) factor portfolio.",
+    "params": {
+      "book_equity": {
+        "precise_description": "The book value of equity, defined as total shareholders' equity from the balance sheet (typically common equity, which equals total assets minus total liabilities minus preferred stock). In the Fama-French framework, book equity is measured using the most recent fiscal year-end financial statements. This is the total firm-level book equity, not per-share book value.",
+        "canonical_names": [
+          "book value of equity",
+          "book equity",
+          "shareholders' equity",
+          "BE"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not book value per share (which divides by shares outstanding)",
+          "not total assets",
+          "not tangible book value (which excludes goodwill and intangibles)",
+          "not market capitalization",
+          "not enterprise value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Typically positive; measured in the same currency units as market_cap"
+        },
+        "edge_range": {
+          "min": -100000000000,
+          "max": 10000000000000,
+          "note": "Negative book equity occurs for firms with accumulated deficits exceeding paid-in capital; Fama-French typically exclude negative BE firms"
+        },
+        "invalid_conditions": [
+          "NaN",
+          "book_equity and market_cap in different currency units"
+        ]
+      },
+      "market_cap": {
+        "precise_description": "The market capitalization of the firm's equity, computed as the current market price per share multiplied by the total number of common shares outstanding. In the Fama-French methodology, market cap is typically measured at the end of June each year for portfolio formation. This serves as the denominator in the B/M ratio and represents the market's assessment of the firm's equity value.",
+        "canonical_names": [
+          "market capitalization",
+          "market cap",
+          "market value of equity",
+          "ME"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not enterprise value (which adds debt and subtracts cash)",
+          "not book value of equity",
+          "not share price alone (must be multiplied by shares outstanding)",
+          "not market value of total assets"
+        ],
+        "valid_range": {
+          "min": 10000,
+          "max": 3000000000000,
+          "note": "Must be positive for publicly traded firms; ranges from micro-cap to mega-cap"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 5000000000000,
+          "note": "Very small for penny stocks or near-delisting firms; very large for the largest global companies"
+        },
+        "invalid_conditions": [
+          "market_cap \u003c= 0 (division by zero or negative; market cap must be positive for traded equity)",
+          "market_cap = 0 (division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "market_cap must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "market_cap"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In the Fama-French framework, firms with negative book equity are typically excluded from B/M sorted portfolios. A negative B/M ratio is difficult to interpret in the value/growth dimension.",
+        "binding": "soft",
+        "variables_bound": [
+          "book_equity"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Book equity and market capitalization must be measured in the same currency and for the same entity (same firm, same share class). Timing conventions matter: Fama-French uses fiscal year-end book equity matched with June market cap.",
+        "binding": "hard",
+        "variables_bound": [
+          "book_equity",
+          "market_cap"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "High B/M firms are classified as 'value' stocks and low B/M firms as 'growth' stocks in the Fama-French taxonomy. The ratio is the inverse of the price-to-book (P/B) ratio.",
+        "binding": "soft",
+        "variables_bound": [
+          "book_equity",
+          "market_cap"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If book_equity = 0, the ratio is 0, indicating the firm has no book equity (all value is intangible or market-driven).",
+      "If book_equity \u003c 0, the ratio is negative, which is atypical and often excluded from Fama-French portfolio sorts.",
+      "If market_cap approaches 0, the ratio approaches positive or negative infinity depending on the sign of book_equity.",
+      "If book_equity equals market_cap, the ratio is 1.0, meaning the stock trades at book value."
+    ]
+  },
+  {
+    "function_name": "fcf_yield",
+    "function_context": "Computes the free cash flow yield as the ratio of free cash flow to market capitalization (or enterprise value), a valuation metric analogous to earnings yield (E/P) but based on free cash flow, used to assess whether a stock is cheap or expensive relative to its cash-generating ability.",
+    "params": {
+      "free_cash_flow": {
+        "precise_description": "The firm's free cash flow (FCF), defined per the Encyclopedia of Financial Models as operating cash flow minus gross investment in operating capital (capital expenditures and changes in net working capital). FCF represents the cash actually available for distribution to all investors (equity and debt holders if using FCFF, or equity holders only if using FCFE). This is typically measured over the trailing twelve months or a projected annual period, in monetary units.",
+        "canonical_names": [
+          "free cash flow",
+          "FCF",
+          "free cash flow to firm",
+          "FCFF",
+          "free cash flow to equity",
+          "FCFE"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not operating cash flow (OCF, which does not subtract capital expenditures)",
+          "not net income (which includes non-cash charges and does not subtract capex)",
+          "not EBITDA (which does not subtract taxes or capex)",
+          "not dividends paid",
+          "not revenue"
+        ],
+        "valid_range": {
+          "min": -100000000000,
+          "max": 100000000000,
+          "note": "Can be negative when capital expenditures exceed operating cash flow, as illustrated in the Encyclopedia of Financial Models example"
+        },
+        "edge_range": {
+          "min": -500000000000,
+          "max": 500000000000,
+          "note": "Large negative FCF for firms in heavy investment phases; large positive for mature cash-generative firms"
+        },
+        "invalid_conditions": [
+          "NaN"
+        ]
+      },
+      "market_cap": {
+        "precise_description": "The market capitalization of the firm (share price × shares outstanding), or alternatively the enterprise value (market cap + net debt), used as the denominator to normalize free cash flow into a yield metric. The choice between market cap and enterprise value depends on whether FCF is measured to equity (FCFE) or to the firm (FCFF). Must be in the same currency units as free_cash_flow.",
+        "canonical_names": [
+          "market capitalization",
+          "market cap",
+          "enterprise value",
+          "EV",
+          "market value of equity"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not book value of equity",
+          "not total assets",
+          "not revenue",
+          "not free cash flow itself"
+        ],
+        "valid_range": {
+          "min": 10000,
+          "max": 3000000000000,
+          "note": "Must be positive for the yield to be meaningful"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 5000000000000,
+          "note": "Very small for micro-cap or near-delisting firms"
+        },
+        "invalid_conditions": [
+          "market_cap \u003c= 0 (division by zero or meaningless yield)",
+          "market_cap = 0 (division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "market_cap must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "market_cap"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "If free_cash_flow is FCFF (free cash flow to the firm), the denominator should be enterprise value (EV = market cap + net debt) for consistency. If free_cash_flow is FCFE (free cash flow to equity), the denominator should be market capitalization. Mixing FCFF with market cap or FCFE with EV produces an inconsistent ratio.",
+        "binding": "soft",
+        "variables_bound": [
+          "free_cash_flow",
+          "market_cap"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both free_cash_flow and market_cap must be in the same currency and refer to the same entity and time period for the ratio to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "free_cash_flow",
+          "market_cap"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "A negative FCF yield indicates the firm is consuming rather than generating cash. Per the Encyclopedia of Financial Models, negative FCF is not necessarily bad if driven by high growth investment, but is concerning if driven by negative NOPAT.",
+        "binding": "soft",
+        "variables_bound": [
+          "free_cash_flow"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If free_cash_flow = 0, the yield is 0, indicating the firm generates no free cash flow.",
+      "If free_cash_flow \u003c 0, the yield is negative, indicating cash consumption exceeding generation.",
+      "If market_cap approaches 0, the yield approaches positive or negative infinity.",
+      "If both free_cash_flow and market_cap are very large, the yield is a small decimal representing the percentage return in cash flow terms."
+    ]
+  }
+]

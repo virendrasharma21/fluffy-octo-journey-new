@@ -1,0 +1,645 @@
+[
+  {
+    "function_name": "roll_spread_estimator",
+    "function_context": "Estimates the effective bid-ask spread from transaction price data using Roll's (1984) model, which infers the spread from the negative serial covariance of consecutive price changes under the assumption that trades alternate between bid and ask prices driven by order flow.",
+    "params": {
+      "prices": {
+        "precise_description": "A time-ordered array or Series of observed transaction prices (trade prices) for a single security. These are actual execution prices, not quotes. The Roll model assumes each observed price equals the true efficient price plus or minus half the spread, depending on whether the trade was buyer- or seller-initiated.",
+        "canonical_names": [
+          "transaction prices",
+          "trade prices",
+          "observed prices"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not quote midpoints (which remove the bid-ask bounce the model exploits)",
+          "not bid or ask quotes individually",
+          "not log prices (the implementation uses raw price levels and computes first differences)",
+          "not returns (the function internally computes price changes via np.diff)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive transaction prices for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Fewer than 3 prices (need at least 2 price changes to compute covariance)",
+          "Non-positive prices",
+          "Non-numeric values",
+          "Single repeated price (zero variance, covariance undefined or zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Roll estimator requires the autocovariance of price changes Cov(ΔP_t, ΔP_{t-1}) to be negative. If the covariance is non-negative (e.g., due to positive serial correlation from informed trading or momentum), the estimator returns 0 rather than an imaginary number.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Roll's model assumes: (1) the efficient price follows a random walk, (2) order flow is serially uncorrelated, (3) the spread is constant, and (4) trades alternate between bid and ask. Violations (e.g., informed trading, clustering) bias the estimate.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The array must contain at least 3 prices to produce 2 price changes, which is the minimum for computing a sample covariance. In practice, a much larger sample is needed for statistical reliability.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The implementation uses np.cov which computes the sample covariance (dividing by N-1), consistent with the standard unbiased estimator.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all prices are identical, dp is all zeros, covariance is 0, and the function returns 0.0.",
+      "If the covariance is exactly 0, the function returns 0.0 (falls into the else branch).",
+      "With exactly 3 prices (2 price changes), the covariance is computed from only 1 overlapping pair, yielding a highly unreliable estimate.",
+      "If prices contain NaN, np.diff and np.cov will propagate NaN, potentially returning NaN."
+    ]
+  },
+  {
+    "function_name": "market_depth",
+    "function_context": "Computes market depth as the total executable quantity (number of shares or contracts) available in the limit order book within a symmetric percentage price band around a reference price, measuring the market's capacity to absorb orders without significant price impact.",
+    "params": {
+      "band_pct": {
+        "precise_description": "The half-width of the symmetric price band expressed as a decimal fraction of the reference price. A value of 0.01 means the band extends 1% above and 1% below the reference price. This defines the price tolerance within which resting orders are counted toward depth.",
+        "canonical_names": [
+          "price band percentage",
+          "depth band",
+          "price tolerance"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not a basis point measure (it is a decimal fraction, so 0.01 = 1%, not 1 basis point)",
+          "not the full band width (it is the half-width; total band is 2 × band_pct × reference_price)",
+          "not the bid-ask spread percentage"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.5,
+          "note": "From 1 basis point to 50% band around reference"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Zero band captures only orders exactly at reference price; 100% band captures nearly all orders"
+        },
+        "invalid_conditions": [
+          "Negative values (would invert the band bounds, making lower \u003e upper)"
+        ]
+      },
+      "prices": {
+        "precise_description": "An array of limit order prices from the order book, corresponding element-wise to the quantities array. Each element represents the price level at which a resting limit order (bid or ask) is placed. These are quote prices, not transaction prices.",
+        "canonical_names": [
+          "order prices",
+          "limit order prices",
+          "price levels"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not transaction/trade prices (these are resting order book prices)",
+          "not a time series of prices (these are cross-sectional order book snapshots)",
+          "not mid prices or reference prices"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive prices for any traded instrument"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced securities"
+        },
+        "invalid_conditions": [
+          "Length mismatch with quantities array",
+          "Non-positive prices",
+          "Non-numeric values"
+        ]
+      },
+      "quantities": {
+        "precise_description": "An array of order sizes (number of shares, lots, or contracts) at each corresponding price level in the order book. Each element represents the total quantity available at the corresponding price in the prices array. These may include both bid-side and ask-side quantities.",
+        "canonical_names": [
+          "order quantities",
+          "order sizes",
+          "depth quantities",
+          "book quantities"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not traded volume (these are resting, unexecuted order quantities)",
+          "not dollar amounts (these are share/contract counts)",
+          "not cumulative depth (each element is the quantity at a single price level)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative order sizes"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Very large institutional orders or aggregated depth"
+        },
+        "invalid_conditions": [
+          "Negative quantities",
+          "Length mismatch with prices array",
+          "Non-numeric values"
+        ]
+      },
+      "reference_price": {
+        "precise_description": "The center price around which the symmetric band is constructed, typically the mid-price (average of best bid and best ask) or the last trade price. This serves as the anchor for determining which order book levels fall within the depth measurement window.",
+        "canonical_names": [
+          "reference price",
+          "mid price",
+          "center price"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the best bid or best ask alone (typically the midpoint of both)",
+          "not a volume-weighted average price (VWAP)",
+          "not the opening or closing price specifically (though these could be used)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Must be a positive price consistent with the order book prices"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Extreme but valid price levels"
+        },
+        "invalid_conditions": [
+          "Zero or negative reference price (would produce degenerate or inverted bands)",
+          "Reference price far outside the range of order book prices (would yield zero depth)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "joint_parameter",
+        "constraint": "The prices and quantities arrays must be of equal length, with each element in quantities corresponding to the order size at the matching element in prices.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices",
+          "quantities"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The band is symmetric: lower = reference_price × (1 - band_pct), upper = reference_price × (1 + band_pct). Orders at prices exactly equal to the bounds are included (closed interval via \u003e= and \u003c=).",
+        "binding": "hard",
+        "variables_bound": [
+          "band_pct",
+          "reference_price",
+          "prices"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This function aggregates both bid and ask side quantities within the band. It does not distinguish between buy and sell orders; the user must filter if one-sided depth is desired.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices",
+          "quantities"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If band_pct is 0, only orders at exactly the reference_price are included (due to floating-point equality, this may capture nothing).",
+      "If no order prices fall within the band, the function returns 0.",
+      "If all order prices fall within the band, the function returns the total sum of all quantities.",
+      "If quantities contains zeros, those entries contribute nothing to the sum but are still valid."
+    ]
+  },
+  {
+    "function_name": "relative_spread",
+    "function_context": "Computes the relative (or proportional) bid-ask spread, defined as the absolute bid-ask spread divided by the mid-price, providing a normalized measure of transaction costs that is comparable across securities with different price levels.",
+    "params": {
+      "ask": {
+        "precise_description": "The best ask (offer) price, i.e., the lowest price at which a market maker or limit order seller is willing to sell the security. This is the inside ask from the top of the order book, representing the price a buyer would pay for an immediate market purchase.",
+        "canonical_names": [
+          "best ask price",
+          "best offer price",
+          "inside ask",
+          "ask price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the bid price (which is the highest price a buyer will pay)",
+          "not a trade/execution price (this is a quoted price)",
+          "not a volume-weighted ask across multiple levels",
+          "not the ask size/quantity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced securities"
+        },
+        "invalid_conditions": [
+          "Non-positive ask price",
+          "Ask price less than bid price (crossed market)"
+        ]
+      },
+      "bid": {
+        "precise_description": "The best bid price, i.e., the highest price at which a market maker or limit order buyer is willing to buy the security. This is the inside bid from the top of the order book, representing the price a seller would receive for an immediate market sale.",
+        "canonical_names": [
+          "best bid price",
+          "inside bid",
+          "bid price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the ask price (which is the lowest price a seller will accept)",
+          "not a trade/execution price (this is a quoted price)",
+          "not a volume-weighted bid across multiple levels",
+          "not the bid size/quantity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced securities"
+        },
+        "invalid_conditions": [
+          "Non-positive bid price",
+          "Bid price greater than ask price (crossed market)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The mid-price is computed as (ask + bid) / 2. If both bid and ask are zero, division by zero occurs. The mid-price must be positive for a meaningful result.",
+        "binding": "hard",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Under normal market conditions, ask ≥ bid (no crossed quotes). The relative spread is non-negative when this holds. A negative relative spread would indicate a crossed or locked market.",
+        "binding": "soft",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The relative spread is expressed as a decimal proportion, not a percentage. Multiply by 100 to convert to percentage terms. This is equivalent to the quoted spread percentage used in market microstructure literature.",
+        "binding": "hard",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If ask equals bid (locked market), the relative spread is 0.",
+      "If both ask and bid are 0, division by zero occurs (mid = 0).",
+      "If bid is negative (invalid), the mid-price could be near zero, producing an extremely large or undefined relative spread.",
+      "As the spread approaches zero relative to the mid-price, the relative spread approaches zero, indicating a highly liquid market."
+    ]
+  },
+  {
+    "function_name": "bid_ask_spread",
+    "function_context": "Computes the absolute (quoted) bid-ask spread as the simple difference between the best ask price and the best bid price, representing the round-trip transaction cost for a marginal trade at the top of the order book.",
+    "params": {
+      "ask_price": {
+        "precise_description": "The best ask (offer) price, i.e., the lowest price at which a seller is willing to sell the security at the current moment. This is the inside ask from the national best bid and offer (NBBO) or the top of the ask side of the limit order book.",
+        "canonical_names": [
+          "best ask price",
+          "best offer price",
+          "inside ask",
+          "ask price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the bid price (which is the highest price a buyer will pay)",
+          "not an effective or realized ask (which would be an actual execution price)",
+          "not a volume-weighted average ask across multiple price levels",
+          "not the ask size or ask quantity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced securities"
+        },
+        "invalid_conditions": [
+          "Non-positive ask price",
+          "Ask price less than bid price (crossed market)"
+        ]
+      },
+      "bid_price": {
+        "precise_description": "The best bid price, i.e., the highest price at which a buyer is willing to buy the security at the current moment. This is the inside bid from the national best bid and offer (NBBO) or the top of the bid side of the limit order book.",
+        "canonical_names": [
+          "best bid price",
+          "inside bid",
+          "bid price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the ask price (which is the lowest price a seller will accept)",
+          "not an effective or realized bid (which would be an actual execution price)",
+          "not a volume-weighted average bid across multiple price levels",
+          "not the bid size or bid quantity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced securities"
+        },
+        "invalid_conditions": [
+          "Non-positive bid price",
+          "Bid price greater than ask price (crossed market)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Under normal market conditions, ask_price ≥ bid_price, yielding a non-negative spread. A negative spread indicates a crossed market, which is typically a data error or transient condition that arbitrageurs would immediately exploit.",
+        "binding": "soft",
+        "variables_bound": [
+          "ask_price",
+          "bid_price"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is the absolute (dollar) spread, not the relative/proportional spread. To normalize for cross-security comparison, divide by the mid-price to obtain the relative spread.",
+        "binding": "hard",
+        "variables_bound": [
+          "ask_price",
+          "bid_price"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to any instrument with a two-sided quote: equities, bonds, FX, options, futures, etc. The spread is in the same currency/units as the prices.",
+        "binding": "soft",
+        "variables_bound": [
+          "ask_price",
+          "bid_price"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If ask_price equals bid_price (locked market), the spread is exactly 0.",
+      "If ask_price \u003c bid_price (crossed market), the spread is negative, which is economically anomalous.",
+      "The function performs no validation; it simply returns the arithmetic difference regardless of sign."
+    ]
+  },
+  {
+    "function_name": "turnover_ratio",
+    "function_context": "Computes the turnover ratio as the ratio of trading volume to total shares outstanding over a measurement period, measuring the fraction of a company's float that has been traded and serving as a proxy for stock liquidity and investor interest.",
+    "params": {
+      "shares_outstanding": {
+        "precise_description": "The total number of shares of the security currently issued and outstanding (held by all shareholders including institutional holders and insiders). This is the denominator in the turnover calculation and represents the total tradeable supply of the security. Typically sourced from corporate filings or data providers.",
+        "canonical_names": [
+          "shares outstanding",
+          "total shares outstanding",
+          "shares issued"
+        ],
+        "source_type": "institutional",
+        "economic_type": "count",
+        "is_not": [
+          "not the free float (which excludes restricted/insider shares)",
+          "not the trading volume (which is the numerator)",
+          "not the market capitalization (which is shares outstanding × price)",
+          "not the authorized shares (which may exceed issued shares)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000000000,
+          "note": "At least 1 share; large-cap companies may have billions of shares"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000000,
+          "note": "Micro-cap to mega-cap companies"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values",
+          "Non-integer conceptually, though float representation is acceptable"
+        ]
+      },
+      "volume": {
+        "precise_description": "The total number of shares traded during the measurement period (e.g., one day, one month). This is the aggregate trading volume across all exchanges and venues for the security over the specified period. It is the numerator in the turnover ratio calculation.",
+        "canonical_names": [
+          "trading volume",
+          "share volume",
+          "volume traded"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not dollar volume (which is volume × price)",
+          "not shares outstanding (which is the denominator)",
+          "not the number of trades (which counts transactions, not shares)",
+          "not turnover in the revenue sense"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Zero volume is valid (no trading); extremely high volume during volatile periods"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Illiquid stocks may have zero volume; meme stocks may have volume exceeding shares outstanding"
+        },
+        "invalid_conditions": [
+          "Negative volume"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "shares_outstanding must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "shares_outstanding"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The turnover ratio can exceed 1.0 (100%) if volume exceeds shares outstanding within the measurement period, which occurs with high-frequency trading, day trading, or short selling where the same shares are traded multiple times.",
+        "binding": "soft",
+        "variables_bound": [
+          "volume",
+          "shares_outstanding"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The measurement period for volume and the shares outstanding figure should be contemporaneous. Using average shares outstanding over the period is common when shares outstanding changes due to issuances or buybacks.",
+        "binding": "soft",
+        "variables_bound": [
+          "volume",
+          "shares_outstanding"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If volume is 0, the turnover ratio is 0, indicating no trading activity.",
+      "If shares_outstanding is 0, division by zero occurs.",
+      "If volume greatly exceeds shares_outstanding, the ratio exceeds 1.0, which is valid and indicates high trading activity relative to float.",
+      "Both inputs should be non-negative; negative values are economically meaningless."
+    ]
+  },
+  {
+    "function_name": "mid_price",
+    "function_context": "Computes the mid-price (or mid-quote) as the simple arithmetic average of the best bid and best ask prices, representing the fair value estimate of the security at the center of the quoted spread and commonly used as a reference price in market microstructure analysis.",
+    "params": {
+      "ask": {
+        "precise_description": "The best ask (offer) price, i.e., the lowest price at which a seller is willing to sell the security. This is the inside ask from the top of the order book or the national best offer. Used as one of the two inputs to compute the midpoint of the quoted market.",
+        "canonical_names": [
+          "best ask price",
+          "best offer price",
+          "inside ask",
+          "ask price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the bid price (which is the highest price a buyer will pay)",
+          "not a trade/execution price",
+          "not a volume-weighted ask across multiple levels",
+          "not the ask size/quantity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced securities"
+        },
+        "invalid_conditions": [
+          "Non-positive ask price",
+          "Ask price less than bid price (crossed market, though function still computes)"
+        ]
+      },
+      "bid": {
+        "precise_description": "The best bid price, i.e., the highest price at which a buyer is willing to buy the security. This is the inside bid from the top of the order book or the national best bid. Used as one of the two inputs to compute the midpoint of the quoted market.",
+        "canonical_names": [
+          "best bid price",
+          "inside bid",
+          "bid price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the ask price (which is the lowest price a seller will accept)",
+          "not a trade/execution price",
+          "not a volume-weighted bid across multiple levels",
+          "not the bid size/quantity"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced securities"
+        },
+        "invalid_conditions": [
+          "Non-positive bid price",
+          "Bid price greater than ask price (crossed market, though function still computes)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Under normal market conditions, ask ≥ bid, so the mid-price lies between the bid and ask. The mid-price is the unweighted average; it does not account for the relative sizes (depth) at the bid and ask.",
+        "binding": "soft",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Mid = (bid + ask) / 2.0. This is a simple arithmetic mean using continuous division (not integer division), ensuring precision for any price tick size.",
+        "binding": "hard",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The mid-price is widely used as the reference price for computing relative spreads, effective spreads, price impact, and other microstructure metrics. It is an estimate of the unobservable efficient price under symmetric information assumptions.",
+        "binding": "soft",
+        "variables_bound": [
+          "ask",
+          "bid"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If ask equals bid (locked market), the mid-price equals both the bid and the ask.",
+      "If ask \u003c bid (crossed market), the mid-price is still computed as the average but lies outside the normal interpretation.",
+      "If both bid and ask are 0, the mid-price is 0, which would cause division-by-zero errors in downstream functions like relative_spread.",
+      "The function performs no validation and will compute a result for any numeric inputs."
+    ]
+  }
+]

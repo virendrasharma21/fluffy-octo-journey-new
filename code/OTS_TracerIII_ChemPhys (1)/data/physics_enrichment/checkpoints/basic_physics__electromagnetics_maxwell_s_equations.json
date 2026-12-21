@@ -1,0 +1,791 @@
+[
+  {
+    "function_name": "gauss_law_residual",
+    "function_context": "Computes the pointwise residual of Gauss's law in differential form, residual = div(E) - rho/epsilon_0, by central-finite-differencing a supplied electric-field callable at one point.",
+    "params": {
+      "E_func": {
+        "precise_description": "A callable E(x,y,z) returning the three Cartesian components (Ex,Ey,Ez) of the electric field in V/m at the queried position. It is sampled at six neighbour points (point +/- h e_j, h=1e-6 m) to assemble the divergence via central differences, so it must be smooth and finite near the test point.",
+        "canonical_names": [
+          "electric field E",
+          "E(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetic flux density B (this is the electric field E in V/m)",
+          "not the scalar potential phi (this returns the vector field, not its potential)",
+          "not the displacement field D = epsilon_0 E (this is bare E without the epsilon_0 factor)",
+          "not the field magnitude (it returns the three vector components)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite real V/m per component; smooth in neighbourhood"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "very large fields near sharp sources stress the finite-difference accuracy"
+        },
+        "invalid_conditions": [
+          "returns non-finite values (NaN/Inf) near the point",
+          "field discontinuous or singular within step h of the point"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x,y,z) giving the spatial evaluation point in metres where the local divergence and residual are computed. The central-difference stencil samples E within +/- 1e-6 m of this point.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a displacement or separation vector (it is an absolute spatial location)",
+          "not a velocity or momentum (it is a position in metres)",
+          "not the source/charge location (it is where the field is sampled, may coincide with or differ from charge)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "points very close to a field singularity degrade finite-difference accuracy"
+        },
+        "invalid_conditions": [
+          "point lies exactly on a field singularity (point charge location)",
+          "non-finite coordinates"
+        ]
+      },
+      "rho_local": {
+        "precise_description": "Local free (unbound) charge density rho at the evaluation point in C/m^3, entering as the source term rho/epsilon_0. Positive values denote a charge source (diverging field lines), negative a sink, zero demands a divergence-free field.",
+        "canonical_names": [
+          "charge density rho",
+          "free charge density"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the bound/polarization charge density (this is the free charge density)",
+          "not total charge Q (this is a volume density C/m^3, not coulombs)",
+          "not surface charge density sigma (this is volumetric)",
+          "not rho/epsilon_0 itself (the division by epsilon_0 happens internally)"
+        ],
+        "valid_range": {
+          "min": -100000000000000000000,
+          "max": 100000000000000000000,
+          "note": "any finite real C/m^3"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme densities near surface-charge layers"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The vacuum permittivity epsilon_0 is used, so the law is the SI vacuum form; in dielectric media the bound-charge contribution must be folded into rho or one must use D and free charge.",
+        "binding": "soft",
+        "variables_bound": [
+          "rho_local",
+          "E_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the vacuum permittivity epsilon_0 form of Gauss's law with rho being free charge density? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "E_func must be differentiable (C^1) within the finite-difference step h=1e-6 m of the point for the central-difference divergence to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied electric field smooth and finite within ~1e-6 m of the evaluation point? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "At a charge singularity (point charge location) div(E) diverges and the finite-difference estimate becomes unreliable",
+      "rho_local=0 reduces the check to the solenoidal condition div(E)=0",
+      "very large E gradients amplify finite-difference rounding error ~eps/h",
+      "residual exactly zero (to tolerance) certifies the field solves Gauss's law"
+    ]
+  },
+  {
+    "function_name": "faraday_residual",
+    "function_context": "Computes the pointwise residual of the Maxwell-Faraday law, residual = curl(E) + dB/dt, by central-finite-differencing the supplied electric-field callable and adding an externally supplied time derivative of B.",
+    "params": {
+      "E_func": {
+        "precise_description": "A callable E(x,y,z) returning the three Cartesian electric-field components (Ex,Ey,Ez) in V/m. It is sampled at neighbour points point +/- h e_j (h=1e-6 m) to assemble the curl via central differences, so it must be smooth near the evaluation point.",
+        "canonical_names": [
+          "electric field E",
+          "E(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetic field B (this is the electric field whose curl is taken)",
+          "not the scalar potential (returns the vector field)",
+          "not the curl of E itself (the curl is computed internally from this field)",
+          "not the vector potential A"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite V/m per component"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "rapidly varying fields near sources stress accuracy"
+        },
+        "invalid_conditions": [
+          "non-finite values near the point",
+          "discontinuous within step h"
+        ]
+      },
+      "dB_dt_vec": {
+        "precise_description": "Local time derivative of the magnetic flux density, partial B/partial t, as a length-3 iterable (x,y,z) in T/s. Supplied externally (not differentiated here) and added to curl(E); for a consistent field it equals -(curl E) so the residual vanishes; zero in static problems.",
+        "canonical_names": [
+          "dB/dt",
+          "partial B / partial t",
+          "time derivative of magnetic flux density"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetic field B itself (this is its time rate of change)",
+          "not the displacement current dE/dt (this is dB/dt)",
+          "not curl B (it is a time derivative, not a spatial curl)",
+          "not the EMF (it is a local field-rate vector, not an integrated voltage)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite T/s per component"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "fast pulsed-power ramps give large values"
+        },
+        "invalid_conditions": [
+          "non-finite components"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x,y,z) giving the spatial evaluation point in metres at which curl(E) and dB/dt are both taken, making the comparison purely local.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a displacement vector (it is an absolute location)",
+          "not the surface over which flux is integrated (this is a single point)",
+          "not the source location"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near singularities accuracy degrades"
+        },
+        "invalid_conditions": [
+          "point on a field singularity",
+          "non-finite coordinates"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "The Maxwell-Faraday law is exact and material-independent (no constitutive constants), holding in vacuum and media; for a consistent field curl E = -dB/dt.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_func",
+          "dB_dt_vec"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat Faraday's law as exact with curl E = -dB/dt (Lenz-sign convention)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "E_func must be C^1 smooth within h=1e-6 m of the point for the central-difference curl to be valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied E field differentiable within ~1e-6 m of the point? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Static fields (dB/dt=0) and conservative E give curl E ~ 0 and residual ~ 0",
+      "Uniform E gives exactly zero curl up to round-off",
+      "Near singular fields the finite-difference curl loses accuracy",
+      "Large dB/dt with mismatched curl yields large residual flagging inconsistency"
+    ]
+  },
+  {
+    "function_name": "ampere_maxwell_residual",
+    "function_context": "Computes the pointwise residual of the Ampere-Maxwell law, residual = curl(B) - mu_0*J - mu_0*epsilon_0*dE/dt, by central-finite-differencing the supplied magnetic-field callable and subtracting conduction and displacement current source terms.",
+    "params": {
+      "B_func": {
+        "precise_description": "A callable B(x,y,z) returning the three Cartesian magnetic-flux-density components (Bx,By,Bz) in tesla. It is sampled at point +/- h e_j (h=1e-6 m) to form the central-difference Jacobian from which curl B is built, so it must be smooth near the point.",
+        "canonical_names": [
+          "magnetic flux density B",
+          "magnetic induction B"
+        ],
+        "source_type": "defined",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the magnetic field strength H (this is B in tesla)",
+          "not the electric field E",
+          "not the vector potential A (B = curl A)",
+          "not curl B itself (computed internally)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite tesla per component"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "magnetar-scale fields valid but extreme"
+        },
+        "invalid_conditions": [
+          "non-finite values",
+          "discontinuous within step h"
+        ]
+      },
+      "J_vec": {
+        "precise_description": "Free conduction current density J as a length-3 iterable (Jx,Jy,Jz) in A/m^2. Multiplied by mu_0 it supplies the static source term that curl B must match in the magnetostatic limit.",
+        "canonical_names": [
+          "current density J",
+          "free conduction current density"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the displacement current epsilon_0 dE/dt (that is the separate dynamical term)",
+          "not the total current I in amperes (this is a density A/m^2)",
+          "not the bound/magnetization current"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite A/m^2 per component"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "high current densities in superconductors/plasmas"
+        },
+        "invalid_conditions": [
+          "non-finite components"
+        ]
+      },
+      "dE_dt_vec": {
+        "precise_description": "Time derivative of the electric field dE/dt as a length-3 iterable in (V/m)/s = V/(m*s). Multiplied by mu_0*epsilon_0 = 1/c^2 it forms Maxwell's displacement-current term; set to zero for the magnetostatic check.",
+        "canonical_names": [
+          "dE/dt",
+          "time derivative of electric field",
+          "displacement-current rate"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the electric field E itself (this is its time rate of change)",
+          "not dB/dt (that is the Faraday term)",
+          "not the displacement field D = epsilon_0 E"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite V/(m*s) per component"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "high-frequency RF fields give large values"
+        },
+        "invalid_conditions": [
+          "non-finite components"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x,y,z) giving the spatial evaluation point in metres at which curl B and the local residual are computed.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a displacement vector (absolute location)",
+          "not the integration loop (single point)",
+          "not the source location"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near current sheets accuracy degrades"
+        },
+        "invalid_conditions": [
+          "point on a singularity",
+          "non-finite coordinates"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Taking the divergence of the law enforces charge continuity div(J) + d(rho)/dt = 0; the displacement-current term is required for consistency.",
+        "binding": "soft",
+        "variables_bound": [
+          "J_vec",
+          "dE_dt_vec",
+          "B_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer include the displacement-current term mu_0*epsilon_0*dE/dt consistent with charge continuity? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Vacuum constants mu_0 and epsilon_0 are used; in magnetic media the magnetization current must be folded into J or one uses H.",
+        "binding": "soft",
+        "variables_bound": [
+          "J_vec",
+          "B_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the vacuum Ampere-Maxwell form with free current density J? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "B_func must be C^1 smooth within h=1e-6 m of the point for the central-difference curl.",
+        "binding": "hard",
+        "variables_bound": [
+          "B_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied B field differentiable within ~1e-6 m of the point? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dE/dt=0 reduces to Ampere's circuital law curl B = mu_0 J",
+      "Between capacitor plates J=0 and the displacement current carries the residual to zero",
+      "Near current sheets curl B is sharp and finite-difference accuracy drops",
+      "Residual near machine zero certifies the field"
+    ]
+  },
+  {
+    "function_name": "gauss_magnetism_residual",
+    "function_context": "Computes the pointwise scalar residual div(B) of Gauss's law for magnetism by central-finite-differencing a supplied magnetic-field callable at one point; should be ~0 for any monopole-free field.",
+    "params": {
+      "B_func": {
+        "precise_description": "A callable B(x,y,z) returning the three Cartesian magnetic-flux-density components (Bx,By,Bz) in tesla. The central-difference stencil probes B at point +/- a small step (h=1e-5 m) along each Cartesian axis, so the field must be smooth there.",
+        "canonical_names": [
+          "magnetic flux density B",
+          "magnetic induction B"
+        ],
+        "source_type": "defined",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the field strength H (this is B in tesla)",
+          "not the electric field E",
+          "not the vector potential A",
+          "not div B itself (computed internally)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite tesla per component"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme astrophysical fields valid"
+        },
+        "invalid_conditions": [
+          "non-finite values",
+          "evaluated at a dipole/monopole source singularity"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x,y,z) giving the spatial evaluation point in metres at which the divergence residual is sampled. It should lie off any field singularity (e.g. away from a dipole source) where the derivative is well defined.",
+        "canonical_names": [
+          "evaluation point r",
+          "position (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a displacement vector (absolute location)",
+          "not the closed surface (single point)",
+          "not the dipole source location (should be away from it)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite Cartesian metres off singularities"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near sources accuracy degrades"
+        },
+        "invalid_conditions": [
+          "point at the source singularity",
+          "non-finite coordinates"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Gauss's law for magnetism forces div(B)=0 everywhere (no magnetic monopoles); any physical B is solenoidal and can be written B = curl A.",
+        "binding": "soft",
+        "variables_bound": [
+          "B_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the no-monopole condition div(B)=0 (solenoidal B)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "B_func must be C^1 smooth within h=1e-5 m of the point, away from source singularities.",
+        "binding": "hard",
+        "variables_bound": [
+          "B_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the evaluation point off any field singularity with B differentiable nearby? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "For a magnetic dipole away from the source div(B)=0 to finite-difference accuracy",
+      "At the dipole/monopole source location div(B) diverges and the estimate is invalid",
+      "A nonzero residual flags an enclosed effective monopole or non-solenoidal construction",
+      "Step h=1e-5 m sets the truncation/round-off floor"
+    ]
+  },
+  {
+    "function_name": "gauss_law_flux_integral",
+    "function_context": "Numerically integrates the closed-surface electric flux of a supplied field over a sphere or cylinder and compares it to Q_enclosed/epsilon_0, returning flux, the right-hand side, and their residual.",
+    "params": {
+      "E_func": {
+        "precise_description": "A callable E(x,y,z) returning the Cartesian electric-field vector (Ex,Ey,Ez) in V/m. The integrator samples it on the chosen closed surface; only its component along the outward unit normal contributes to the flux integral.",
+        "canonical_names": [
+          "electric field E",
+          "E(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetic field B (this is E in V/m)",
+          "not the displacement field D = epsilon_0 E",
+          "not the potential phi (returns the vector field)",
+          "not the flux itself (integrated internally)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite V/m per component on the surface"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "fields with a source on the surface stress quadrature"
+        },
+        "invalid_conditions": [
+          "singular on the integration surface",
+          "non-finite values on the surface"
+        ]
+      },
+      "Q_enclosed": {
+        "precise_description": "Net free charge enclosed by the closed surface in coulombs, sign-bearing (positive -\u003e outward flux, negative -\u003e inward). It forms the right-hand side Q_enclosed/epsilon_0 compared against the integrated flux.",
+        "canonical_names": [
+          "enclosed charge Q_enc",
+          "net free charge"
+        ],
+        "source_type": "defined",
+        "economic_type": "charge",
+        "is_not": [
+          "not the charge density rho (this is total coulombs, not C/m^3)",
+          "not surface charge (it is the net volume-enclosed charge)",
+          "not Q/epsilon_0 (division by epsilon_0 done internally)"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "any finite real coulombs"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "very large macroscopic charges"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "cylinder": {
+        "precise_description": "Geometry tuple (cx,cy,R,z0,z1) for a z-axis-aligned right circular cylinder: base-centre (cx,cy) in metres, radius R in metres, axial span z0 to z1 in metres. Flux is integrated over the lateral wall plus top (+z) and bottom (-z) caps. Provide this OR sphere, mutually exclusive.",
+        "canonical_names": [
+          "cylindrical Gaussian surface",
+          "cylinder (cx,cy,R,z0,z1)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a sphere geometry (mutually exclusive)",
+          "not an open surface (it is the full closed cylinder with caps)",
+          "R is a radius not a diameter"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "R\u003e0, z1\u003ez0 in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "very flat or very long cylinders strain quadrature"
+        },
+        "invalid_conditions": [
+          "R\u003c=0",
+          "z1\u003c=z0",
+          "both sphere and cylinder supplied or neither"
+        ]
+      },
+      "sphere": {
+        "precise_description": "Geometry tuple (cx,cy,cz,R) for a sphere: centre coordinates in metres and radius R in metres. Flux uses the outward radial normal and area element R^2 sin(theta) dtheta dphi. Provide this OR cylinder, mutually exclusive; the surface need not be centred on the charge.",
+        "canonical_names": [
+          "spherical Gaussian surface",
+          "sphere (cx,cy,cz,R)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a cylinder geometry (mutually exclusive)",
+          "not required to be centred on the enclosed charge",
+          "R is a radius not a diameter"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "R\u003e0 in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "very large or tiny radii strain quadrature near singularities"
+        },
+        "invalid_conditions": [
+          "R\u003c=0",
+          "both sphere and cylinder supplied or neither"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Exactly one of sphere or cylinder must be supplied to define a single closed integration surface.",
+        "binding": "hard",
+        "variables_bound": [
+          "sphere",
+          "cylinder"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(sphere is None) != (cylinder is None)"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The field must contain no singular source ON the integration surface; charges must be strictly inside or outside for the quadrature to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_func",
+          "sphere",
+          "cylinder"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the electric field finite and non-singular everywhere on the chosen closed surface? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Vacuum permittivity epsilon_0 is used; valid for electrostatic/quasistatic fields with free charge as the source.",
+        "binding": "soft",
+        "variables_bound": [
+          "Q_enclosed",
+          "E_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the vacuum Gauss's law oint E.dA = Q_enc/epsilon_0? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Charge-free enclosed region gives flux ~ 0 (solenoidal)",
+      "Surface passing through a singularity makes the integral diverge or fail",
+      "Flux is independent of surface shape and of off-centre placement for fixed enclosed charge",
+      "Residual ~ 0 to quadrature tolerance certifies Gauss's law"
+    ]
+  },
+  {
+    "function_name": "gauss_magnetism_flux",
+    "function_context": "Numerically integrates the closed-surface magnetic flux of a supplied B field over a sphere or cylinder; the result and its residual should both be ~0 since no magnetic monopoles exist.",
+    "params": {
+      "B_func": {
+        "precise_description": "A callable B(x,y,z) returning the Cartesian magnetic-flux-density components (Bx,By,Bz) in tesla. It is sampled on the closed surface and dotted with the outward unit normal to give the local flux density; any physical source-consistent B yields net flux ~0.",
+        "canonical_names": [
+          "magnetic flux density B",
+          "magnetic induction B"
+        ],
+        "source_type": "defined",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the field strength H (this is B in tesla)",
+          "not the electric field E",
+          "not the vector potential A",
+          "not the flux itself (integrated internally)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite tesla per component on the surface"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "fields with source on surface strain quadrature"
+        },
+        "invalid_conditions": [
+          "singular on the integration surface",
+          "non-finite values on the surface"
+        ]
+      },
+      "cylinder": {
+        "precise_description": "Geometry tuple (cx,cy,R,z0,z1) for a z-axis-aligned cylinder: centre (cx,cy) in metres, radius R, axial span z0 to z1. Flux is summed over the lateral wall (radial outward normal) plus top (+z) and bottom (-z) caps. Provide this OR sphere, exactly one.",
+        "canonical_names": [
+          "cylindrical closed surface",
+          "cylinder (cx,cy,R,z0,z1)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a sphere geometry (mutually exclusive)",
+          "not an open surface (caps included)",
+          "R is a radius not a diameter"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "R\u003e0, z1\u003ez0 in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "extreme aspect ratios strain quadrature"
+        },
+        "invalid_conditions": [
+          "R\u003c=0",
+          "z1\u003c=z0",
+          "both or neither surface supplied"
+        ]
+      },
+      "sphere": {
+        "precise_description": "Geometry tuple (cx,cy,cz,R) for a sphere: centre in metres and radius R in metres, parametrized by polar/azimuthal angles with outward radial normal and area element R^2 sin(theta) dtheta dphi. Provide this OR cylinder, exactly one.",
+        "canonical_names": [
+          "spherical closed surface",
+          "sphere (cx,cy,cz,R)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a cylinder geometry (mutually exclusive)",
+          "R is a radius not a diameter",
+          "need not enclose any particular source"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "R\u003e0 in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "very large/small radii strain quadrature near sources"
+        },
+        "invalid_conditions": [
+          "R\u003c=0",
+          "both or neither surface supplied"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Exactly one of sphere or cylinder must be supplied to define a single closed integration surface.",
+        "binding": "hard",
+        "variables_bound": [
+          "sphere",
+          "cylinder"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(sphere is None) != (cylinder is None)"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Gauss's law for magnetism fixes the right-hand side to zero permanently (no magnetic monopoles); the net flux through any closed surface must vanish for any physical B.",
+        "binding": "soft",
+        "variables_bound": [
+          "B_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the net magnetic flux through a closed surface is zero (no monopoles)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "B must be finite and non-singular everywhere on the integration surface for the quadrature to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "B_func",
+          "sphere",
+          "cylinder"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the magnetic field finite and non-singular everywhere on the chosen closed surface? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "For a dipole, current loop, or bar magnet the net flux ~0 to quadrature tolerance regardless of surface",
+      "Surface passing through a source singularity makes the integral diverge or fail",
+      "Residual equals the flux itself; nonzero flags a constructed monopole or quadrature error",
+      "Flux is independent of surface shape and placement"
+    ]
+  }
+]

@@ -1,0 +1,551 @@
+[
+  {
+    "function_name": "io_strip_value",
+    "function_context": "Computes the present value of an interest-only (IO) strip from a mortgage-backed security by summing the product of each period's interest-only cash flow and its corresponding discount factor, as used in MBS strip valuation.",
+    "params": {
+      "discount_factors": {
+        "precise_description": "Array of discount factors for each cash flow period, where each element represents the present value of $1 received at that period. These are typically derived from a zero-coupon yield curve or a single discount rate applied over time (e.g., d_t = 1/(1+r)^t for discrete compounding). Each discount factor corresponds positionally to the same-indexed element in interest_cashflows.",
+        "canonical_names": [
+          "discount factor",
+          "present value factor",
+          "zero-coupon bond price"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not discount rates or yields (which must be converted to factors before use)",
+          "not spread-adjusted OAS discount factors unless explicitly constructed as such",
+          "not cumulative discount factors (each element discounts from time 0 to time t independently)",
+          "not the coupon rate or pass-through rate of the MBS"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Discount factors are between 0 and 1 for positive interest rates and positive time horizons"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Very small discount factors correspond to very long maturities or very high rates"
+        },
+        "invalid_conditions": [
+          "Negative discount factors",
+          "Array length does not match interest_cashflows length",
+          "NaN or infinite values"
+        ]
+      },
+      "interest_cashflows": {
+        "precise_description": "Array of interest-only cash flows for each period of the IO strip. In an MBS context, these represent the interest component of the pass-through cash flows (net interest = pass-through rate / 12 × beginning-of-period outstanding balance), stripped from the principal component. As described in the Encyclopedia of Financial Models, the monthly interest paid to the pass-through investor is the outstanding mortgage balance times the pass-through rate divided by 12. These cash flows decline over time as prepayments and scheduled amortization reduce the outstanding balance.",
+        "canonical_names": [
+          "IO cash flows",
+          "interest-only strip cash flows",
+          "net interest payments"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not principal-only (PO) strip cash flows",
+          "not total MBS cash flows (which include both interest and principal)",
+          "not gross coupon interest (which uses WAC rather than pass-through rate)",
+          "not the coupon rate itself but the dollar amount of interest received each period"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative dollar amounts; magnitude depends on pool size and pass-through rate"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Cash flows approach zero in later periods as the pool balance amortizes and prepays"
+        },
+        "invalid_conditions": [
+          "Negative interest cash flows",
+          "Array length does not match discount_factors length"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The arrays discount_factors and interest_cashflows must have the same length, with each element at index i representing the same time period.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "interest_cashflows"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This valuation applies to the interest-only strip of an MBS, which is highly sensitive to prepayment speeds. Faster prepayments reduce the outstanding balance and thus reduce future interest cash flows, decreasing IO strip value. This is the opposite of PO strip behavior.",
+        "binding": "soft",
+        "variables_bound": [
+          "interest_cashflows"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "MBS interest cash flows are typically monthly, so discount factors should correspond to monthly periods. The pass-through rate (not the WAC) determines the interest paid to investors.",
+        "binding": "soft",
+        "variables_bound": [
+          "discount_factors",
+          "interest_cashflows"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all interest_cashflows are zero (e.g., pool fully prepaid), the IO strip value is zero.",
+      "If all discount_factors are 1.0 (zero discount rate), the result is simply the sum of undiscounted interest cash flows.",
+      "If a single period has a very large cash flow but a near-zero discount factor, its contribution is negligible.",
+      "Empty arrays return 0.0 from np.sum."
+    ]
+  },
+  {
+    "function_name": "prepayment_speed_psa",
+    "function_context": "Computes the annualized conditional prepayment rate (CPR) under the Public Securities Association (PSA) prepayment benchmark, where 100% PSA assumes CPR ramps linearly from 0.2% per month to 6% at month 30 and remains flat thereafter, and other PSA speeds scale this CPR proportionally.",
+    "params": {
+      "month": {
+        "precise_description": "The loan age in months since origination (or an array of such ages), used as the variable 't' in the PSA benchmark formula. As defined in the Encyclopedia of Financial Models, t is 'the number of months since the mortgage was originated.' For seasoned pools, the weighted average loan age (WALA) is typically used as a proxy. During the first 30 months (the 'ramp' period), CPR increases linearly; after month 30, CPR is flat at 6% × PSA factor.",
+        "canonical_names": [
+          "loan age",
+          "mortgage age",
+          "seasoning",
+          "WALA",
+          "months since origination"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the remaining term (WAM) of the mortgage, which counts months until maturity",
+          "not the calendar month or settlement month",
+          "not the number of months since the MBS was issued (unless the pool is newly originated)",
+          "not the payment period index in a cash flow projection (unless the pool is unseasoned)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 360,
+          "note": "Typical 30-year mortgage has a maximum age of 360 months"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 480,
+          "note": "Could exceed 360 for 40-year mortgages or theoretical analysis"
+        },
+        "invalid_conditions": [
+          "Negative month values"
+        ]
+      },
+      "psa_pct": {
+        "precise_description": "The PSA speed expressed as a percentage of the standard 100% PSA benchmark. A value of 100 means 100% PSA (the standard benchmark where CPR reaches 6% at month 30). A value of 165 means 165% PSA, which multiplies the 100% PSA CPR by 1.65. As stated in the Encyclopedia of Financial Models, 'the CPR for the pool's age at 100 PSA is multiplied by [the PSA factor] to generate the CPR representing [that PSA speed] at that age.' A value of 0 means no prepayments are assumed.",
+        "canonical_names": [
+          "PSA speed",
+          "PSA percentage",
+          "PSA multiple",
+          "percent PSA"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the CPR itself (CPR is the output; PSA is the scaling factor applied to the benchmark CPR)",
+          "not the SMM (single monthly mortality rate), which is derived from CPR",
+          "not expressed as a decimal fraction (100 means 100% PSA, not 1.0)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 500,
+          "note": "0 PSA = no prepayments; 100 PSA = standard; values up to 300-500 PSA are common in analysis"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1500,
+          "note": "Extremely fast prepayment scenarios may use very high PSA multiples"
+        },
+        "invalid_conditions": [
+          "Negative PSA values are economically meaningless"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The PSA benchmark is defined for 30-year fixed-rate mortgages. At 100% PSA, CPR = min(6%, 0.2% × t) where t is months since origination. The ramp period is the first 30 months; after month 30, CPR is constant at 6% × PSA_factor.",
+        "binding": "hard",
+        "variables_bound": [
+          "month",
+          "psa_pct"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The PSA scaling is applied to the CPR, not to the SMM. As noted in the textbook, 'the SMM assuming 165 PSA is not 1.65 times the SMM at 100 PSA.' The conversion from CPR to SMM is nonlinear: SMM = 1 - (1 - CPR)^(1/12).",
+        "binding": "hard",
+        "variables_bound": [
+          "psa_pct"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The PSA model is a simplified benchmark and does not account for refinancing incentives, burnout, seasonality, or borrower heterogeneity. It is primarily used for agency pass-through securities.",
+        "binding": "soft",
+        "variables_bound": [
+          "month",
+          "psa_pct"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At month = 0, CPR = 0 regardless of PSA speed.",
+      "At psa_pct = 0, CPR = 0 for all months (no prepayments assumed).",
+      "At month \u003e= 30 and psa_pct = 100, CPR = 6% (the flat portion of the benchmark).",
+      "Very high PSA values (e.g., 500) can produce CPR values exceeding 30%, which may be unrealistic but mathematically valid.",
+      "For fractional months, the formula interpolates linearly on the ramp."
+    ]
+  },
+  {
+    "function_name": "overcollateralization_ratio",
+    "function_context": "Computes the overcollateralization (OC) ratio for a structured finance transaction by dividing the total collateral pool balance by the total outstanding balance of issued notes, measuring the degree to which collateral exceeds liabilities as a form of credit enhancement.",
+    "params": {
+      "collateral_balance": {
+        "precise_description": "The total current unpaid principal balance (UPB) of the collateral pool backing the structured transaction. This is the aggregate outstanding balance of all loans or assets in the securitization trust, after accounting for amortization, prepayments, defaults, and recoveries. In the context of the Encyclopedia of Financial Models, this corresponds to the asset side of the trust's balance sheet.",
+        "canonical_names": [
+          "collateral pool balance",
+          "trust asset balance",
+          "pool UPB",
+          "collateral UPB"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the original pool balance at issuance (which does not reflect subsequent paydowns and losses)",
+          "not the balance of a single tranche or note class",
+          "not the market value of the collateral (this is the par/face value)",
+          "not net of any reserve accounts or cash balances unless explicitly included"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero means the pool has been fully liquidated"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very small balances near maturity or after heavy losses"
+        },
+        "invalid_conditions": [
+          "Negative collateral balance"
+        ]
+      },
+      "notes_outstanding": {
+        "precise_description": "The total current outstanding principal balance of all notes (bonds/tranches) issued by the securitization vehicle. This is the sum of the face values of all tranches that have not yet been fully paid down or written off. It represents the liability side of the trust's balance sheet. The OC ratio measures how much collateral supports each dollar of notes outstanding.",
+        "canonical_names": [
+          "notes outstanding",
+          "total tranche balance",
+          "liability balance",
+          "bonds outstanding"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the original issuance amount of the notes",
+          "not the balance of a single tranche (it is the aggregate of all tranches)",
+          "not the collateral balance",
+          "not the market value of the notes"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Must be positive to avoid division by zero; represents outstanding liabilities"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Very small values near deal wind-down"
+        },
+        "invalid_conditions": [
+          "Zero or negative notes_outstanding (division by zero or undefined ratio)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "OC ratio \u003e 1.0 indicates overcollateralization (collateral exceeds notes), OC ratio = 1.0 means exact coverage, and OC ratio \u003c 1.0 indicates undercollateralization (losses have eroded the collateral below the note balance).",
+        "binding": "hard",
+        "variables_bound": [
+          "collateral_balance",
+          "notes_outstanding"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The OC ratio is a key structural trigger in many ABS/MBS transactions. As described in the Encyclopedia of Financial Models, deals have 'triggers (i.e., the tests that dictate cash flow distributions within individual transactions).' Breaching an OC trigger typically redirects cash flows to accelerate senior note paydown.",
+        "binding": "soft",
+        "variables_bound": [
+          "collateral_balance",
+          "notes_outstanding"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "notes_outstanding must be strictly positive to produce a meaningful ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "notes_outstanding"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If collateral_balance equals notes_outstanding, OC ratio = 1.0 (no overcollateralization).",
+      "If collateral_balance is 0 and notes_outstanding \u003e 0, OC ratio = 0 (total loss of collateral).",
+      "If notes_outstanding approaches 0, the ratio approaches infinity, which is mathematically valid but economically means the deal is nearly wound down.",
+      "Division by zero occurs if notes_outstanding = 0."
+    ]
+  },
+  {
+    "function_name": "average_loan_age",
+    "function_context": "Computes the weighted average loan age (WALA) of a mortgage pool by weighting each loan's age in months by its outstanding balance, as used in MBS analysis to determine the pool's seasoning for prepayment modeling under the PSA benchmark.",
+    "params": {
+      "loan_ages": {
+        "precise_description": "Array of individual loan ages in months since origination for each loan in the pool. As defined in the Encyclopedia of Financial Models, loan age (seasoning) is 'the number of months since the mortgage was originated.' This is the variable 't' used in PSA prepayment calculations. The WALA serves as a proxy for the pool's age when applying the PSA benchmark, though 'a large dispersion of loan ages within a pool will distort the PSA calculation.'",
+        "canonical_names": [
+          "loan age",
+          "seasoning",
+          "months since origination",
+          "loan seasoning"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the remaining term to maturity (WAM), which counts months until the loan matures",
+          "not the weighted average maturity (WAM) of the pool",
+          "not the calendar date of origination but the elapsed time in months since origination",
+          "not the age of the MBS security itself (which may differ from loan ages)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 360,
+          "note": "0 for newly originated loans; up to 360 for a fully seasoned 30-year mortgage"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 480,
+          "note": "Could exceed 360 for 40-year mortgages"
+        },
+        "invalid_conditions": [
+          "Negative loan ages",
+          "Array length does not match loan_balances length"
+        ]
+      },
+      "loan_balances": {
+        "precise_description": "Array of individual loan outstanding principal balances (UPB) used as weights in the WALA calculation. Each element corresponds to the current unpaid principal balance of the loan at the same index in loan_ages. Larger loans contribute more to the weighted average, reflecting their greater economic significance in the pool.",
+        "canonical_names": [
+          "loan balance",
+          "outstanding principal balance",
+          "UPB",
+          "current balance"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the original loan balance at origination",
+          "not the loan count or number of loans",
+          "not the loan-to-value ratio",
+          "not the total pool balance (each element is an individual loan's balance)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Non-negative; individual residential mortgage balances typically range from thousands to a few million dollars"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Zero-balance loans (fully paid) should typically be excluded"
+        },
+        "invalid_conditions": [
+          "Negative loan balances",
+          "All balances zero (division by zero)",
+          "Array length does not match loan_ages length"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "WALA = Σ(loan_age_i × loan_balance_i) / Σ(loan_balance_i). The sum of loan_balances must be positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_ages",
+          "loan_balances"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "As stated in the Encyclopedia of Financial Models, 'the weighted average loan age (WALA) of a pool or security is used as a proxy for its age' when applying the PSA prepayment benchmark. The WALA is the standard input for the 'month' parameter in PSA calculations.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_ages",
+          "loan_balances"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "loan_ages and loan_balances must be conformable arrays of the same length, with each index representing the same loan.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_ages",
+          "loan_balances"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all loans have the same age, WALA equals that common age regardless of balance distribution.",
+      "If all loan_balances are equal, WALA reduces to a simple arithmetic mean of loan_ages.",
+      "If total loan_balances sum to zero, division by zero occurs.",
+      "A single loan with a very large balance will dominate the WALA, pulling it toward that loan's age."
+    ]
+  },
+  {
+    "function_name": "tranche_credit_enhancement",
+    "function_context": "Computes the total credit enhancement (CE) available to a specific tranche in a structured finance transaction by summing three structural protection components: overcollateralization, subordination, and excess spread, as described in the Encyclopedia of Financial Models' framework for evaluating available credit support.",
+    "params": {
+      "excess_spread": {
+        "precise_description": "The net interest income available to absorb losses in the securitization structure, calculated as the difference between the weighted average coupon (WAC) earned on the collateral pool and the weighted average funding cost (coupon rates paid to noteholders plus servicing and other fees). This can be expressed as a dollar amount or a percentage of the pool balance. As noted in the Encyclopedia of Financial Models, excess spread is a form of credit support that is not captured in simple subordination-based coverage ratio analysis.",
+        "canonical_names": [
+          "excess spread",
+          "net interest margin",
+          "excess interest",
+          "available funds cap"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the pass-through rate or WAC themselves (it is the difference between asset yield and liability cost)",
+          "not the overcollateralization amount (which is a principal-based measure)",
+          "not the subordination amount (which represents junior tranche notional)",
+          "not the coupon spread over a benchmark rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Typically positive; represents the income cushion available to absorb losses before principal is impacted"
+        },
+        "edge_range": {
+          "min": -100000000,
+          "max": 1000000000,
+          "note": "Can be negative if funding costs exceed asset yields (negative carry), though this is unusual at issuance"
+        },
+        "invalid_conditions": [
+          "NaN values"
+        ]
+      },
+      "overcollateralization": {
+        "precise_description": "The dollar amount (or percentage) by which the collateral pool balance exceeds the total outstanding note balance for the tranche being evaluated. This represents the excess principal in the trust that serves as a first-loss cushion. In the context of the Encyclopedia of Financial Models, overcollateralization is one of the internal mechanisms that allocate losses within the structure. It is distinct from the OC ratio (which is collateral_balance / notes_outstanding); here it is the absolute excess amount.",
+        "canonical_names": [
+          "overcollateralization",
+          "OC amount",
+          "excess collateral"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the OC ratio (which is a ratio, not a dollar amount)",
+          "not the subordination amount (which is the notional of junior tranches)",
+          "not the total collateral balance (it is only the excess over notes)",
+          "not excess spread (which is an income-based measure, not principal-based)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Non-negative at issuance; can be zero if no OC is structured"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 10000000000,
+          "note": "Can become negative if losses erode collateral below note balance (undercollateralization)"
+        },
+        "invalid_conditions": [
+          "NaN values"
+        ]
+      },
+      "subordination": {
+        "precise_description": "The total notional (face value) of all tranches that are junior in priority to the tranche being evaluated, which absorb losses before the evaluated tranche is impacted. As described in the Encyclopedia of Financial Models, credit support is 'the amount and proportion of bonds junior in priority.' For the most senior tranche, subordination includes all mezzanine and subordinate classes. For a mezzanine tranche, it includes only the classes below it in the waterfall.",
+        "canonical_names": [
+          "subordination",
+          "credit support from subordination",
+          "junior tranche notional",
+          "sub amount"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the subordination percentage (which is subordination / total deal size)",
+          "not the credit enhancement percentage shown in deal tables (which combines multiple forms of CE)",
+          "not the overcollateralization amount",
+          "not the balance of the tranche being evaluated (it is the balance of tranches below it)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Non-negative; zero for the most junior tranche in the structure"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Can be zero if the tranche is the most subordinate class or if all junior tranches have been written down"
+        },
+        "invalid_conditions": [
+          "Negative subordination amounts"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Total credit enhancement CE = overcollateralization + subordination + excess_spread. This is a simple additive model that assumes the three components are independent and non-overlapping measures of protection.",
+        "binding": "hard",
+        "variables_bound": [
+          "overcollateralization",
+          "subordination",
+          "excess_spread"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "All three inputs should be expressed in the same units (either all in dollar amounts or all as percentages of the relevant base). Mixing units produces meaningless results.",
+        "binding": "hard",
+        "variables_bound": [
+          "overcollateralization",
+          "subordination",
+          "excess_spread"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This simplified CE calculation does not account for other forms of credit support such as insurance wraps, reserve funds, or performance triggers that may redirect cash flows. As noted in the Encyclopedia of Financial Models, the simple coverage ratio analysis 'doesn't take some forms of credit support, such as excess spread and insurance wraps, into account' — this function addresses excess spread but not wraps or reserves.",
+        "binding": "soft",
+        "variables_bound": [
+          "overcollateralization",
+          "subordination",
+          "excess_spread"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Credit enhancement is dynamic and changes over time as the deal amortizes, losses are realized, and triggers are breached. This function computes a point-in-time snapshot.",
+        "binding": "soft",
+        "variables_bound": [
+          "overcollateralization",
+          "subordination",
+          "excess_spread"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all three inputs are zero, CE = 0, meaning the tranche has no credit protection (e.g., the most junior equity tranche).",
+      "If overcollateralization is negative (undercollateralization due to losses), it reduces total CE, potentially making CE negative.",
+      "If excess_spread is negative (negative carry), it reduces total CE.",
+      "For the most senior tranche, subordination is typically the largest component of CE."
+    ]
+  }
+]

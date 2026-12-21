@@ -1,0 +1,66 @@
+{
+ "batch_id": 13,
+ "domain": "Magnetohydrodynamics",
+ "functions": [
+  {
+   "name": "fast_magnetosonic_speed",
+   "severity": 4,
+   "classification": "GENERALIZE",
+   "calculus_kind": "none",
+   "problem": "Accepts theta_kB but IGNORES it, returning only the perpendicular (theta=90 deg) special case sqrt(v_A^2 + c_s^2). The general MHD fast/slow magnetosonic speeds are the two roots of a biquadratic dispersion relation with full angle dependence; collapsing to the perpendicular limit deletes the slow mode entirely and the whole theta dependence.",
+   "proposed_math": "v_{f,s}^2 = (1/2)[ (v_A^2 + c_s^2) +/- sqrt( (v_A^2 + c_s^2)^2 - 4 v_A^2 c_s^2 cos^2(theta) ) ]. Fast = +, slow = -. Recover sqrt(v_A^2+c_s^2) only at theta=90 deg as a check.",
+   "proposed_signature": "def fast_magnetosonic_speed(v_A, c_s, theta_kB, mode='fast') -> float  # actually use theta_kB; return fast or slow root",
+   "computation_strategy": "Direct algebraic evaluation of the biquadratic root (numpy.sqrt); optionally numpy.roots on the omega^2 polynomial to return both fast and slow speeds.",
+   "proposed_check": "v_A=1e5, c_s=5e4, theta=pi/2 -> v_f=sqrt(v_A^2+c_s^2)=1.118e5, v_s=0; theta=0 -> v_f=max(v_A,c_s)=1e5, v_s=min=5e4 (parallel limit decouples).",
+   "old_source": "def fast_magnetosonic_speed(v_A, c_s, theta_kB=0):\n    '''\n    domain: ['Magnetohydrodynamics']\n    subdomain: ['MHD Waves']\n    function: \"Fast magnetosonic speed (perpendicular): v_f = sqrt(v_A^2 + c_s^2)\"\n    y_as_x: []\n    :param v_A: \"Alfven velocity in m/s\"\n    :param c_s: \"Sound speed in m/s\"\n    :param theta_kB: \"Angle between k and B (0 for perpendicular propagation)\"\n    :return: \"Fast magnetosonic speed in m/s\"\n    '''\n    return np.sqrt(v_A**2 + c_s**2)"
+  },
+  {
+   "name": "grad_shafranov_flux",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "ode_pde",
+   "problem": "Takes dpsi/dR, d2psi/dR2, d2psi/dZ2 as INPUTS and only assembles the residual algebraically. The whole point of Grad-Shafranov is the elliptic PDE operator acting on the flux function psi(R,Z); supplying the derivatives dodges the calculus. It should accept psi as a callable field (or a grid) and COMPUTE the differential operator, ideally solve the equilibrium.",
+   "proposed_math": "Delta*psi = R d/dR( (1/R) dpsi/dR ) + d2psi/dZ2 = -mu0 R^2 dp/dpsi - F dF/dpsi. General task: given psi(R,Z), evaluate the Grad-Shafranov operator (and source) at a point, or solve Delta*psi + mu0 R^2 p'(psi) + F F'(psi) = 0 on a domain.",
+   "proposed_signature": "def grad_shafranov_residual(psi_func, R0, Z0, p_prime_func, FFprime_func, mu0=mu_0, h=1e-4): # psi_func(R,Z) callable; p_prime_func(psi), FFprime_func(psi) callables -> returns residual float",
+   "computation_strategy": "Evaluate derivatives of psi_func by finite differences (numpy or scipy.misc.derivative): dpsi/dR, d2psi/dR2, d2psi/dZ2 about (R0,Z0); assemble GS operator R*d/dR((1/R)dpsi/dR)+d2psi/dZ2; add mu0*R0^2*p_prime_func(psi)+FFprime_func(psi). For the solver variant use scipy.sparse + a 2D 5-point Laplacian and Newton iteration.",
+   "proposed_check": "psi(R,Z)=R^2*Z (Solov'ev-like trial) with p'=0,FF'=0 -> operator = R*d/dR((1/R)*2RZ)+0 = R*d/dR(2Z)=0 plus d2/dZ2(R^2 Z)=0, residual approx 0; a Solov'ev exact equilibrium psi=(1/2)(R^2 Z^2 ... ) reproduces prescribed constant sources within FD tolerance.",
+   "old_source": "def grad_shafranov_flux(R, dpsi_dR, d2psi_dR2, d2psi_dZ2, mu0_Jp, mu0_FF_prime):\n    '''\n    domain: ['Magnetohydrodynamics']\n    subdomain: ['Fusion MHD', 'Equilibrium']\n    function: \"Grad-Shafranov: R*d/dR(1/R*dpsi/dR) + d2psi/dZ2 = -mu_0*R*J_phi - mu_0^2*R^2*dp/dpsi. Returns LHS.\"\n    y_as_x: []\n    :param R: \"Major radius in metres\"\n    :param dpsi_dR: \"d(psi)/dR\"\n    :param d2psi_dR2: \"Second R derivative\"\n    :param d2psi_dZ2: \"Second Z derivative\"\n    :param mu0_Jp: \"mu_0*R*J_phi term\"\n    :param mu0_FF_prime: \"mu_0^2*R^2*dp/dpsi term\"\n    :return: \"GS equation residual\"\n    '''\n    LHS = R * (d2psi_dR2 - dpsi_dR / R) / R + d2psi_dZ2\n    return LHS + mu0_Jp + mu0_FF_prime"
+  },
+  {
+   "name": "mhd_current_from_curl",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Ampere's law J = curl(B)/mu0 is fundamentally the curl (a vector derivative) of the B FIELD, but the function takes a scalar 'dB' gradient as input and just divides by mu0. It dodges the actual differential operator and collapses a vector curl to scalar algebra.",
+   "proposed_math": "J = (1/mu0) * nabla x B, with components J_x=(dBz/dy-dBy/dz)/mu0, J_y=(dBx/dz-dBz/dx)/mu0, J_z=(dBy/dx-dBx/dy)/mu0, each evaluated by differentiating B(x,y,z).",
+   "proposed_signature": "def mhd_current_density(B_func, r0, h=1e-6): # B_func: callable (x,y,z)->np.array([Bx,By,Bz]); r0=(x,y,z); returns J vector np.array of length 3.",
+   "computation_strategy": "Build the curl via central finite differences (numpy) on each component of B_func, or sympy.diff on a symbolic field, then divide by mu_0. numpy.cross of gradient operators on a sampled 3x3x3 stencil.",
+   "proposed_check": "B = (0, B0*x, 0) with B0=1e-3 -> curl_z = dBy/dx = 1e-3, J_z = 1e-3/mu0 approx 795.8 A/m^2. Force-free field B=(sin z, cos z, 0): curl(B)=B so J=B/mu0 (cross-check).",
+   "old_source": "def mhd_current_from_curl(dB):\n    \"\"\"\n    domain: ['Magnetohydrodynamics']\n    subdomain: ['Fundamentals']\n    function: \"J = curl(B)/mu0\"\n    y_as_x: []\n    :param dB: \"B gradient T/m\"\n    :return: \"J A/m^2\"\n    \"\"\"\n    return dB / mu_0"
+  },
+  {
+   "name": "mri_growth_rate",
+   "severity": 4,
+   "classification": "GENERALIZE",
+   "calculus_kind": "none",
+   "problem": "Hard-codes the degenerate maximum 0.75*Omega and completely ignores its arguments k_z and v_A. The general magnetorotational instability growth rate is the unstable root of the MRI dispersion relation, which depends on k_z*v_A and the shear; returning a constant deletes the entire dispersion physics.",
+   "proposed_math": "The local Boussinesq MRI dispersion relation for a Keplerian disk (shear q=-dlnOmega/dlnr=3/2) is omega^4 - omega^2[kappa^2 + 2(k_z v_A)^2] + (k_z v_A)^2[(k_z v_A)^2 - 4 Omega^2 q] = 0 with epicyclic kappa^2 = 2(2-q)Omega^2 = Omega^2 for Keplerian. The growth rate s = Im(omega) (s^2 = -omega^2 for the unstable branch) is gamma(k_z) = sqrt( -(1/2)[kappa^2+2(k_z v_A)^2] + sqrt((1/4)[kappa^2+2(k_z v_A)^2]^2 - (k_z v_A)^2[(k_z v_A)^2-4q Omega^2]) ). Maximizing over k_z gives gamma_max=(q/2)Omega=0.75*Omega (the check).",
+   "proposed_signature": "def mri_growth_rate(Omega_rot, k_z, v_A, q_shear=1.5):  # returns the unstable growth rate s(k_z) in s^-1 from the dispersion relation (0 if stable)",
+   "computation_strategy": "Form the biquadratic in omega^2; let X=(k_z v_A)^2, kappa2=2*(2-q)*Omega^2. Solve omega^2 = (1/2)[(kappa2+2X) -/+ sqrt((kappa2+2X)^2 - 4(X^2-4 q Omega^2 X))] with numpy.roots or the quadratic formula; the negative omega^2 root gives s=sqrt(-omega^2). Optionally scan k_z and report max via numpy.max or scipy.optimize.",
+   "proposed_check": "Omega_rot=1e-7, q=1.5: at the most-unstable wavenumber k_z v_A = sqrt(15/16)*Omega, gamma=0.75*Omega=7.5e-8 s^-1 (reproduces the hard-coded value as a derived maximum). At large k_z v_A >> Omega the mode is stable -> gamma=0; at k_z v_A=0 -> gamma=0.",
+   "old_source": "def mri_growth_rate(Omega_rot, k_z, v_A):\n    '''\n    domain: ['Magnetohydrodynamics']\n    subdomain: ['MHD Instabilities', 'Accretion']\n    function: \"Magneto-rotational instability (MRI) maximum growth rate: gamma_max = (3/4)*Omega for k_z*v_A ~ Omega\"\n    y_as_x: []\n    :param Omega_rot: \"Angular rotation rate in rad/s\"\n    :param k_z: \"Vertical wavenumber in m^-1 (context)\"\n    :param v_A: \"Alfven velocity in m/s (context)\"\n    :return: \"Maximum MRI growth rate in s^-1\"\n    '''\n    return 0.75 * Omega_rot"
+  },
+  {
+   "name": "neoclassical_tearing_mode_width",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns sqrt(beta_N) and ignores 4 of its 5 inputs (I_p, rho_s, r_s, q_s unused). The physically interesting object is the modified Rutherford equation, a nonlinear ODE for the island width evolution dw/dt; this collapses it to a meaningless scalar and drops the actual saturated-width computation.",
+   "proposed_math": "Modified Rutherford equation: (tau_R/r_s) dw/dt = Delta'(w) r_s + a1 (beta_p sqrt(epsilon)/w)(L_q/L_p) - a2 (w_c^2 / w) (rho_pol-dependent polarization/bootstrap terms). Saturated width w_sat solves RHS=0.",
+   "proposed_signature": "def neoclassical_tearing_mode_width(Delta_prime, beta_p, eps_aspect, L_q, L_p, w_c, r_s, a_bs=6.35, a_pol=1.0) -> float  # returns saturated island width by root-finding dw/dt=0",
+   "computation_strategy": "scipy.optimize.brentq on f(w)=Delta'(w) r_s + a_bs*beta_p*sqrt(eps)*(L_q/L_p)/w - a_pol*w_c^2/w for the saturated root; or scipy.integrate.solve_ivp of dw/dt to steady state.",
+   "proposed_check": "With Delta'<0 (stabilizing), beta_p*sqrt(eps)*bootstrap term positive, w_c small: brentq returns finite w_sat>0; setting bootstrap term to zero -> w_sat -> 0 (no NTM without bootstrap drive).",
+   "old_source": "def neoclassical_tearing_mode_width(I_p, beta_N, rho_s, r_s, q_s):\n    '''\n    domain: ['Magnetohydrodynamics']\n    subdomain: ['Fusion MHD', 'Instabilities']\n    function: \"NTM island width: w ∝ sqrt(beta_N) * r_s (simplified scaling)\"\n    y_as_x: []\n    :param I_p: \"Plasma current (context)\"\n    :param beta_N: \"Normalized beta\"\n    :param rho_s: \"Poloidal flux surface radius (context)\"\n    :param r_s: \"Rational surface radius in metres\"\n    :param q_s: \"Safety factor at rational surface (context)\"\n    :return: \"Relative island width w/r_s\"\n    '''\n    return np.sqrt(beta_N)"
+  }
+ ]
+}

@@ -1,0 +1,683 @@
+{
+  "final": {
+    "summary": "Verified the design and both reviews against the actual code. The unification (route --use-image through the chart pipeline: LLM emits a matplotlib chart_specifications entry -> _render_chart subprocess -> PNG; reuse chart_only_inputs / _verify_chart_only_inputs / _widen_chart_extraction_tolerance; drop figure_render.py) is SOUND and is the right mechanism. Three review-flagged breaks are REAL (confirmed against source) and must be fixed in the same change:\n\n(1) TOLERANCE-WIDEN DESYNC (gating). gt_json[\"inputs\"] is keyed by param_key (e.g. `d_spacing`, `theta`), but rubric.py:331/337 builds extraction items with source_constraint_id=var_id and description=\"Correctly extract <var_id>\" where var_id is the HYPHENATED DKG id with a type suffix (verified in data/graph/dkg_enriched_physics.json: param_key `d_spacing` <-> var_id `var:d-spacing--length`; `theta` <-> `var:theta--angle`). The current substring test `pk in src.lower()` MISSES `d_spacing` (underscore vs hyphen) and OVER-MATCHES short keys like `n` (substring of everything). Fix: normalize the var_id in source_constraint_id to its param_key form (strip `var:`, take segment before `--`, hyphen->underscore) and compare by EQUALITY, gated to the explicit image_only_keys. This makes the read-off grade at chart_extraction tol 0.01 (1%).\n\n(2) HEADLESS RENDER (gating). _render_chart (L1797) injects ONLY OUTPUT_PATH; the Section-10 examples and finance charts do NOT set a backend; figure_render.py forced Agg at import (L18). On a headless host the default GUI backend can raise at plt.subplots -> _render_chart returns None -> the use_image existence guard fails EVERY case. Fix: inject `import matplotlib; matplotlib.use(\"Agg\")` (+ a cheap static-reject of os/sys/subprocess/open/socket/eval/exec/__import__ tokens) into the preamble. Benefits finance charts too.\n\n(3) STALE PNG + lingering figure_spec wiring (gating-ish). post_process_enrichment renders BEFORE audit_and_fix (L2228<L2241; L2417<L2427); audit_and_fix can rewrite chart python_code, leaving the PNG/.py stale vs the verified code. Fix: render+leak-guard+verify+tolerance AFTER audit_and_fix, re-reading image_only_inputs from the post-fix case. Also reword the figure_spec mentions (build_user_msg L1074/L1148, Section 10, §11 schema), add 'Figure 1' to the link ref_patterns, and fire the link-append on `enable_charts or use_image`.\n\nConfirmed NON-issue (re-framed): the standalone harness (scripts/rlvr_eval_harness_physics.py) scores a PRE-EXISTING response file and never calls the model-under-test, so it does not need the image. The model-under-test is shown the PNG only by the orchestrator (_collect_chart_images L326 globs charts/+figures/, used at L1260-1264 before writing response_path and running the harness on it). So the read-off IS gradeable on the production path; Review 2's 'ungradeable' framing is mostly wrong, but the README/stub should warn that image cases must be scored via the orchestrator (image-aware), not by hand on a model response generated without the image. _collect_chart_images already reads charts/ (where use_image PNGs now land), so the model still gets the image; only the figures/ branch + docstring go stale (drop figures/ from the tuple, fix docstring).\n\nAdditional hardening folded into edits: scope the GT-output leak guard to value-bearing literals (text/annotate strings + axvline/axhline/scatter/plot/annotate args) with a numeric tolerance band + non-SI candidate magnitudes for units-mix; restrict TYPE-B read-offs to geometric quantities and forbid k/C/f/L/R/mu/I as the read-off; validate image_only_inputs ⊆ gt_json inputs keys (hard fail) and require scalar; key figure_rendered to the figure_1 data_source chart specifically + require exactly one data_source entry + require prompt_md to reference 'Figure 1'; record EFFECTIVE image-only keys in case_metadata.",
+    "prompt_section_10": "## 10. Figures (`use_image`)\n\nWhen `use_image` is set you MUST attach **exactly one** rendered figure to the case, and it is produced **the same way as a chart**: by a `chart_specifications` entry whose `python_code` is a self-contained **matplotlib** script. There is no separate `figure_spec` object — a physics figure is just a chart whose subject is an experiment or an apparatus. (`figure_spec` is **deprecated**; leave it `null` in §11.)\n\n### How it is rendered\nThe pipeline writes your `python_code` to `charts/figure_1.py`, runs it in an isolated subprocess (a headless `Agg` backend is forced for you), and saves the PNG it produces. Your script therefore MUST:\n- be a complete, runnable matplotlib script (`import numpy as np, matplotlib.pyplot as plt`, build the figure, …);\n- **end with `plt.savefig(OUTPUT_PATH, dpi=150, bbox_inches=\"tight\")`** — the variable `OUTPUT_PATH` is injected for you; **never call `plt.show()` or `plt.style.use(...)`**;\n- use only the standard scientific stack (`numpy`, `matplotlib`, optionally `scipy`); **no other imports, no file/OS/network access** (`import os`, `import sys`, `subprocess`, `open(`, `socket`, `eval(`, `exec(`, `__import__` are rejected before the code runs).\n\nThe entry goes in the `chart_specifications` array (the same array `--enable-charts` uses) and MUST be:\n```json\n{\"chart_id\": \"figure_1\",\n \"title\": \"Figure 1\",\n \"role\": \"data_source\",\n \"image_type\": \"data_plot | apparatus\",\n \"python_code\": \"<matplotlib script that ends with plt.savefig(OUTPUT_PATH, ...)>\"}\n```\n- `chart_id` MUST be exactly `\"figure_1\"` and `role` MUST be `\"data_source\"` (a `use_image` figure always carries a required given the model reads off it). There MUST be **exactly one** `data_source` entry; an optional second `chart_specifications` entry may be `role:\"stressor\"` (plausible-but-wrong; never referenced as Figure 1).\n- `image_type` selects one of the two figure kinds below.\n\n### Choose ONE image type\n\n**TYPE-A — experimental / observational DATA PLOT** (`image_type:\"data_plot\"`).\nA real measured curve the model must read a value **off the axes**: the peak wavelength of a blackbody/emission spectrum, the e-folding time of a decay curve, the knee voltage of a diode I–V curve, the period or peak amplitude of an oscilloscope trace, the 2θ of an XRD peak, the slope/yield point of a stress–strain curve, the peak time/magnitude of a light curve. Plot the data with `ax.grid(alpha=.3)` so the value is readable to ~1% (`chart_extraction` tolerance). **The read-off datum MUST be the leaf-input value itself, plotted at the marked feature** — mark it **lightly** with a dashed `axvline`/`axhline` at that exact value, or a single `annotate` arrow at the peak/knee, and DO NOT print its number as text. **Do NOT mark a feature whose position is a *function* of the input** (e.g. do not mark the half-life `tau*ln2` when the graded input is the decay constant `tau` — mark the point where the curve actually reaches the input value, or make the half-life itself the leaf input). The number the model reads off the axes must equal, with the same unit, the value you list in `image_only_inputs`.\n\n**TYPE-B — apparatus / SETUP diagram** (`image_type:\"apparatus\"`).\nA schematic of the physical setup built from `matplotlib.patches`, labeled with the case's real **input** quantities: simple pendulum (length L, release angle θ, bob mass m), horizontal spring–mass (k, m, x0), inclined plane / free body (incline angle θ, m, μ), Atwood machine (m1, m2, pulley R), rotating rigid body / flywheel (radius R, ω as a curved arrow), projectile launch (v0, launch angle θ, height y0), RC/RL circuit (R, C or L, source V), thin-lens bench (focal length f, object distance d_o, object height h_o). Finish with `ax.set_aspect(\"equal\")` and `ax.axis(\"off\")`; set `ax.set_xlim/ylim` with a margin so nothing is clipped; render Greek with mathtext raw strings (`r\"$\\theta$\"`). Label INPUT quantities with `ax.text`.\n- **The TYPE-B read-off MUST be a *geometric* quantity that is actually measurable from the drawing**: an angle (from a drawn arc), a length / object distance / height / radius drawn to scale, dimensioned with an arrow. **You MUST NOT make a material or constitutive parameter the read-off** — spring constant `k`, focal length `f`, capacitance `C`, inductance `L`, resistance `R`, friction `μ`, moment of inertia `I` cannot be \"read off\" a picture; keep those as ordinary text givens in `prompt_md` and let the diagram only illustrate them.\n\n### The read-off value is an image-only input\n- Pick the leaf input(s) the model must read from Figure 1 and list their **exact `leaf_inputs` key(s)** (the param-key strings, e.g. `\"release_angle_deg\"`, `\"d_spacing\"`) in a top-level `\"image_only_inputs\"` array. Every key MUST be an existing `leaf_inputs` key and MUST be a **scalar** (a vector/array given cannot be image-only — keep it in text). Those values become *image-only*: the renderer moves them out of the text-input set, so they MUST appear **in the figure's `python_code`** (as the data array value / the `axvline`/`axhline`/`scatter`/`plot`/`annotate` argument for TYPE-A, or an `ax.text(\"L=%.2f m\"%L)` label for TYPE-B) and **MUST NOT appear anywhere in `prompt_md`** (no table, exhibit, memo, or inline mention). Listing a value in `image_only_inputs` but also stating it in text invalidates the case; so does listing a key that is not a scalar `leaf_inputs` key.\n- Every other given still appears in `prompt_md` as normal text.\n\n### NEVER plot a ground-truth OUTPUT (leak guard)\nFigure 1 carries **inputs only**. Never draw, label, annotate, or encode in the data any value the case computes — period T, acceleration a, tension, normal force, image distance d_i, magnification, range, max height, redshift, temperature, time constant, eigenvalue, or any component/magnitude/phase of a vector/tensor output. Only the read-off datum (TYPE-A) and stated input quantities (TYPE-B) may appear. The audit scans the figure's value-bearing code (text labels, plotted data, marker positions) for any GT-output value and fails the case if one is present.\n\n### Reference and questioning rules\n- `prompt_md` MUST reference the rendered figure as **\"Figure 1\"**, and MUST NOT mention any other figure, plot, diagram, or exhibit you do not provide. **Never reference a figure that will not exist.** If you write the word \"figure\" in `prompt_md`, this `data_source` `chart_specifications` entry is mandatory.\n- **At least one sub-question MUST require reading a value off Figure 1** (the value listed in `image_only_inputs`). Do NOT name the figure as the source inside the *question* itself (no \"using Figure 1's peak\"); say only WHAT to compute — discovering that the value lives in the figure is part of the test.\n\n### TYPE-A mini-example (radioactive-decay read-off; the read-off datum IS the graded input)\n```python\nimport numpy as np, matplotlib.pyplot as plt\nN0, tau = 1.0e4, 28.0                 # tau is the graded leaf input (image_only_inputs: [\"tau\"])\nt = np.linspace(0, 140, 500)\nN = N0 * np.exp(-t / tau)\nfig, ax = plt.subplots()\nax.plot(t, N, lw=2)\nax.axvline(tau, ls=\":\", color=\"r\")            # marker sits at t = tau exactly (read THIS x)\nax.plot([tau], [N0 / np.e], \"ro\", ms=5)       # the (tau, N0/e) point; no text value\nax.set_xlabel(\"Time t (s)\"); ax.set_ylabel(\"Activity (counts/s)\")\nax.set_title(\"Decay curve\"); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH, dpi=150, bbox_inches=\"tight\")\n```\n\n### TYPE-B mini-example (simple pendulum; L, θ are geometric inputs — never the period)\n```python\nimport numpy as np, matplotlib.pyplot as plt\nfrom matplotlib.patches import Arc, Circle\nL, th = 1.0, 30.0; a = np.deg2rad(th)          # image_only_inputs: [\"release_angle_deg\"]\npx, py = L*np.sin(a), -L*np.cos(a)\nfig, ax = plt.subplots()\nax.plot([0, 0], [0, -L-0.2], \"k--\", lw=.8)               # vertical reference\nax.plot([0, px], [0, py], \"k-\", lw=1.5)                  # string\nax.plot(0, 0, \"ks\", ms=8)                                # pivot\nax.add_patch(Circle((px, py), 0.08, fc=\"steelblue\", ec=\"k\"))   # bob\nax.add_patch(Arc((0, 0), 0.6, 0.6, theta1=-90, theta2=-90+th)) # angle arc (read this angle)\nax.annotate(\"\", xy=(px, py), xytext=(0, 0), arrowprops=dict(arrowstyle=\"<->\", color=\"gray\"))\nax.text(px/2 - 0.12, py/2, \"L=%.2f m\" % L)               # INPUT label (length, stated in text too)\nax.text(0.12, -0.45, r\"$\\theta=%g^\\circ$\" % th)          # INPUT label (the image-only read-off)\nax.text(px + 0.1, py, \"m\")                               # INPUT label\nax.set_aspect(\"equal\"); ax.axis(\"off\")\nax.set_xlim(-1.0, 1.0); ax.set_ylim(-1.4, 0.4)\nplt.savefig(OUTPUT_PATH, dpi=150, bbox_inches=\"tight\")\n```",
+    "edits": [
+      {
+        "order": 1,
+        "file": "config/rcgs_v2_system_prompt_physics.md",
+        "location": "Section 10 — anchor heading '## 10. Figures (`use_image`)' through the line '`labeled_givens` are the case's INPUT values to draw on the figure' (the figure_spec JSON block and rules, lines ~151-164)",
+        "change": "Replace the ENTIRE Section 10 figure_spec text (the MANDATORY figure_spec object, its JSON schema block, and the labeled_givens note) with the unified chart_specifications text in prompt_section_10: two image types (data_plot/apparatus), role=data_source + chart_id=figure_1 (exactly one), image_type, top-level image_only_inputs (scalar leaf_inputs param-keys only), read-off-datum-IS-the-input rule for TYPE-A, geometric-only read-off + forbid k/C/f/L/R/mu/I for TYPE-B, never-plot-a-GT-output leak guard, reference-as-Figure-1, >=1 read-off sub-question, the Agg/no-show/no-OS preamble note, and one TYPE-A + one TYPE-B matplotlib mini-example.",
+        "new_code": "<the full text supplied in prompt_section_10>"
+      },
+      {
+        "order": 2,
+        "file": "config/rcgs_v2_system_prompt_physics.md",
+        "location": "Section 11 output schema — anchor the JSON block line '\"figure_spec\": null' and the trailing sentence 'When `use_image` is set, `figure_spec` MUST be the non-null object from §10 ... do not reference any figure/exhibit you did not spec.'",
+        "change": "In the §11 output JSON object add two optional documented fields and mark figure_spec deprecated; replace the trailing figure_spec mandate sentence to point at chart_specifications.",
+        "new_code": "  \"chart_specifications\": [],   // emit when use_image OR enable_charts is set; see Section 10\n  \"image_only_inputs\": [],      // leaf_inputs param-key(s) read off Figure 1 (use_image only)\n  \"figure_spec\": null           // DEPRECATED — always null; physics figures are chart_specifications (Section 10)\n\n... and replace the trailing sentence with:\n\nWhen `use_image` is set you MUST emit exactly one `chart_specifications` entry with `chart_id:\"figure_1\"`, `role:\"data_source\"` (Section 10), and `prompt_md` must reference it as \"Figure 1\"; do not reference any figure/exhibit you did not provide. Leave `figure_spec` `null`."
+      },
+      {
+        "order": 3,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function _prepare_audit_gt — anchor 'def _prepare_audit_gt(gt_json: dict, enable_charts: bool) -> dict:'",
+        "change": "Add use_image + image_only_keys params. When use_image, move ONLY the explicitly-declared scalar leaf inputs into chart_only_inputs (the finance _CHART_KEYWORDS split never matches physics). Validate keys are scalar; non-scalar/unknown keys are left in inputs and the caller (run_*) raises a critical issue. Keep the keyword split path for enable_charts.",
+        "new_code": "def _prepare_audit_gt(\n    gt_json: dict,\n    enable_charts: bool,\n    use_image: bool = False,\n    image_only_keys: list[str] | None = None,\n) -> dict:\n    inputs = gt_json.get(\"inputs\", {})\n    if not inputs:\n        return gt_json\n    chart_only: dict = {}\n    text_only = dict(inputs)\n    if use_image and image_only_keys:\n        # Explicit LLM designation: physics leaf inputs (mass/length/angle/...) will\n        # almost never match the finance _CHART_KEYWORDS, so do NOT keyword-split here.\n        for k in image_only_keys:\n            v = text_only.get(k)\n            if isinstance(v, (int, float)) and not isinstance(v, bool):\n                chart_only[k] = text_only.pop(k)\n            # non-scalar or unknown keys are left in inputs; the caller flags them\n            # (a vector read-off / a non-leaf key invalidates the case).\n    elif enable_charts:\n        chart_only, text_only = _split_chart_inputs(dict(inputs))\n    if not chart_only:\n        return gt_json\n    out = dict(gt_json)\n    out[\"inputs\"] = text_only\n    out[\"chart_only_inputs\"] = chart_only\n    return out"
+      },
+      {
+        "order": 4,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function _widen_chart_extraction_tolerance — anchor the comment 'The source_constraint_id is the var_id; the description' and the is_chart expression 'pk in desc.lower() or pk in src.lower()'",
+        "change": "Match the chart_only param_key to the extraction item's var_id by EQUALITY after normalizing the var_id to its param_key form (strip 'var:' prefix, take the segment before '--', hyphen->underscore), instead of a brittle substring scan that misses 'd_spacing' (underscore vs hyphen) and over-matches 'n'/'r'. Add a module-level helper _varid_to_param_key next to _split_chart_inputs.",
+        "new_code": "# add near _split_chart_inputs:\ndef _varid_to_param_key(var_id: str) -> str:\n    \"\"\"Normalize a DKG var_id to its fabricator param_key form.\n\n    'var:d-spacing--length' -> 'd_spacing'; 'var:theta--angle' -> 'theta';\n    'var:release-angle-deg-7' -> 'release_angle_deg_7'. Mirrors\n    fabricator._resolve_param_key's slug fallback so chart_only param_keys\n    match extraction items keyed on source_constraint_id=var_id.\n    \"\"\"\n    s = var_id.split(\":\", 1)[-1]      # drop 'var:'\n    s = s.split(\"--\", 1)[0]           # drop the '--<type>' suffix\n    return s.replace(\"-\", \"_\").lower()\n\n# in _widen_chart_extraction_tolerance, replace the is_chart block with:\n        if item.get(\"check_type\") == \"extraction\":\n            src = item.get(\"source_constraint_id\", \"\")\n            src_pk = _varid_to_param_key(src) if src else \"\"\n            is_chart = src_pk in chart_keys\n            if is_chart:\n                item = dict(item, check_type=\"chart_extraction\", tolerance=0.01)"
+      },
+      {
+        "order": 5,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function _render_chart — anchor '# Inject OUTPUT_PATH into the code' and the line 'preamble = f'OUTPUT_PATH = r\"{out_path}\"\\n''",
+        "change": "Force a headless Agg backend (figure_render.py did this at import; the LLM examples do not) and statically reject obvious unsafe tokens BEFORE running the subprocess. Benefits finance charts too. Keep the rest of the function unchanged.",
+        "new_code": "    # Static reject of obvious unsafe operations (figure/chart code is trusted\n    # because the emitting model is trusted, but enforce the 'no OS/network/file'\n    # contract cheaply per Section 10).\n    _BAD = (\"import os\", \"import sys\", \"import subprocess\", \"subprocess\",\n            \"__import__\", \"open(\", \"socket\", \"requests\", \"eval(\", \"exec(\",\n            \"os.system\", \"Popen\")\n    if any(tok in code for tok in _BAD):\n        if verbose:\n            print(f\"    WARN: chart {chart_id} python_code contains a forbidden token; skipping\")\n        return None\n\n    # Inject a headless backend + OUTPUT_PATH (Agg avoids a TclError on a host with\n    # no display; matplotlib.use must run before pyplot is imported by the LLM code).\n    preamble = (\n        'import matplotlib\\n'\n        'matplotlib.use(\"Agg\")\\n'\n        f'OUTPUT_PATH = r\"{out_path}\"\\n'\n    )\n    full_code = preamble + code"
+      },
+      {
+        "order": 6,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function _strip_figure_gt_leaks — anchor 'def _strip_figure_gt_leaks(fspec: dict, gt_vals: list[float]) -> int:' (lines ~1853-1867)",
+        "change": "Repurpose into _guard_chart_gt_leak: scan a chart spec's VALUE-BEARING python_code (text/annotate string literals + plotted data: axvline/axhline/scatter/plot/annotate args) for any GT-output value, using a numeric tolerance band plus non-SI candidate magnitudes for units-mix. Return a list of C8-2 critical-issue strings (empty = clean). Do NOT scan axis limits / linspace bounds / colors (avoids false positives).",
+        "new_code": "import re as _re_leak\n\n_VALUE_CALL = _re_leak.compile(\n    r'(?:ax\\.text|ax\\.annotate|annotate|axvline|axhline|scatter|ax\\.plot|plt\\.plot)\\s*\\([^\\)]*\\)'\n)\n_NUM = _re_leak.compile(r'-?\\d+\\.?\\d*(?:[eE][-+]?\\d+)?')\n\ndef _guard_chart_gt_leak(spec: dict, gt_vals: list[float], verbose: bool = True) -> list[str]:\n    \"\"\"Fail a use_image data_source chart whose VALUE-BEARING code encodes a GT output\n    (R2 / C8-2). Scans only text/annotate strings and plotted-data calls (not axis\n    limits or colors) and compares numerically, so it neither false-positives on an\n    axis range nor misses a non-SI-formatted leak.\"\"\"\n    if not gt_vals:\n        return []\n    code = spec.get(\"python_code\", \"\")\n    hits: list[str] = []\n    seen: set[float] = set()\n    for call in _VALUE_CALL.findall(code):\n        for tok in _NUM.findall(call):\n            try:\n                x = float(tok)\n            except ValueError:\n                continue\n            if x in seen:\n                continue\n            seen.add(x)\n            for gv in gt_vals:\n                # raw match (tol band) OR a unit-scaled magnitude (units-mix: eV/nm/...).\n                scales = (1.0, 1e9, 1e10, 1e12, 1e-9, 1e3, 1e-3, 1.0 / 1.602176634e-19)\n                if any(abs(x - gv * s) <= max(abs(gv * s) * 1e-3, 1e-9) for s in scales):\n                    hits.append(\n                        f\"C8-2: GT output {gv} appears in figure python_code as {tok} (leak)\")\n                    if verbose:\n                        print(f\"    WARN: figure leaks GT output {gv} (as {tok})\")\n                    break\n    return hits"
+      },
+      {
+        "order": 7,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function _gt_output_values — anchor 'for comp in ((s.get(\"output_gt\") or {}).get(\"components\") or []):'",
+        "change": "Also collect a vector/tensor output's magnitude and per-component values (the old _strip_figure_gt_leaks missed vector magnitude/phase), so the leak guard covers vector outputs.",
+        "new_code": "        og = (s.get(\"output_gt\") or {})\n        comps = og.get(\"components\") or []\n        comp_vals = []\n        for comp in comps:\n            v = comp.get(\"value\")\n            if isinstance(v, (int, float)) and not isinstance(v, bool):\n                vals.append(float(v))\n                comp_vals.append(float(v))\n        # vector magnitude (sqrt sum of squares) is also a leakable GT scalar\n        if len(comp_vals) >= 2:\n            mag = sum(c * c for c in comp_vals) ** 0.5\n            vals.append(mag)\n        m = og.get(\"magnitude\")\n        if isinstance(m, (int, float)) and not isinstance(m, bool):\n            vals.append(float(m))"
+      },
+      {
+        "order": 8,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function post_process_enrichment — anchor the signature 'def post_process_enrichment(\\n    case_result: dict, output_folder: Path, verbose: bool = True,\\n    enable_charts: bool = False,\\n) -> dict:' AND the figure_spec block beginning '# Per-case parametric figure (use_image)' through the 'render_case_figure' try/except",
+        "change": "Add use_image param. (a) Run the GT-output leak guard over each data_source spec BEFORE rendering and stash hits on case_result['_chart_leak_issues']. (b) When a data_source chart renders and use_image, set case_result['figure_rendered']=rel_path ONLY for chart_id=='figure_1'. (c) Treat use_image like enable_charts in the link-append fallback and add 'Figure 1'/'figure 1' to ref_patterns. (d) DELETE the entire figure_spec render block (the `fspec = case_result.get('figure_spec')` ... `render_case_figure(...)` block) and its `from tracer_kb.rlvr_physics.figure_render import render_case_figure` import.",
+        "new_code": "def post_process_enrichment(\n    case_result: dict, output_folder: Path, verbose: bool = True,\n    enable_charts: bool = False, use_image: bool = False,\n) -> dict:\n    chart_specs = case_result.get(\"chart_specifications\", [])\n    leak_issues: list[str] = []\n    if chart_specs:\n        charts_dir = output_folder / \"charts\"\n        charts_dir.mkdir(exist_ok=True)\n        prompt_md = case_result.get(\"prompt_md\", \"\")\n        gt_vals = _gt_output_values(case_result) if use_image else []\n        for spec in chart_specs:\n            if use_image and spec.get(\"role\") == \"data_source\":\n                leak_issues += _guard_chart_gt_leak(spec, gt_vals, verbose)\n            rel_path = _render_chart(spec, charts_dir, verbose=verbose)\n            if rel_path:\n                if use_image and spec.get(\"role\") == \"data_source\" and spec.get(\"chart_id\") == \"figure_1\":\n                    case_result[\"figure_rendered\"] = rel_path\n                if rel_path in prompt_md:\n                    continue\n                chart_id = spec.get(\"chart_id\", \"\")\n                title = spec.get(\"title\", chart_id)\n                img_link = f\"![{title}]({rel_path})\"\n                ref_patterns = [\n                    f\"[see {chart_id}\", f\"[See {chart_id}\",\n                    f\"Chart {chart_id.replace('chart_', '')}\",\n                    f\"chart {chart_id.replace('chart_', '')}\",\n                    \"Figure 1\", \"figure 1\",\n                ]\n                inserted = False\n                for pat in ref_patterns:\n                    idx = prompt_md.find(pat)\n                    if idx != -1:\n                        eol = prompt_md.find(\"\\n\", idx)\n                        if eol == -1:\n                            eol = len(prompt_md)\n                        prompt_md = prompt_md[:eol] + \"\\n\\n\" + img_link + prompt_md[eol:]\n                        inserted = True\n                        break\n                if not inserted:\n                    if enable_charts or use_image:\n                        prompt_md += f\"\\n\\n{img_link}\\n\"\n                    elif verbose:\n                        print(f\"    chart {chart_id} has no reference in prompt_md — skipping\")\n        case_result[\"prompt_md\"] = prompt_md\n    if leak_issues:\n        case_result[\"_chart_leak_issues\"] = leak_issues\n    # (figure_spec render block + 'from tracer_kb.rlvr_physics.figure_render import render_case_figure' DELETED)\n    fx_reqs = case_result.get(\"fx_requirements\", [])\n    if fx_reqs:\n        for _req in fx_reqs:\n            pass\n    return case_result"
+      },
+      {
+        "order": 9,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function build_user_msg — anchor the use_image force-on demand string 'FIGURE (use_image): include >=1 figure-bearing sub-question where a REQUIRED given is read from a labeled figure (diagram / plot) via figure_spec'",
+        "change": "Reword the force-on FIGURE demand to require a chart_specifications data_source entry (chart_id=figure_1) instead of figure_spec, naming image_type + image_only_inputs and the no-GT-output rule.",
+        "new_code": "    if opts.get(\"use_image\"):\n        _demands.append(\n            \"- FIGURE (use_image): include >=1 sub-question where a REQUIRED given is READ OFF \"\n            \"a rendered figure, emitted as a chart_specifications entry with chart_id='figure_1', \"\n            \"role='data_source', image_type='data_plot'|'apparatus', and python_code a matplotlib \"\n            \"script that savefigs Figure 1 (Section 10). Name the read-off leaf-input key(s) in \"\n            \"image_only_inputs; that value appears ONLY in the figure, never in prompt_md text. \"\n            \"NEVER plot a GT output.\")"
+      },
+      {
+        "order": 10,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function build_user_msg — anchor the Optional-Enrichment line containing 'Figures (use_image):' and 'emit figure_spec entries; a figure carries a REQUIRED given the model reads visually'",
+        "change": "Replace the figure_spec wording with chart_specifications/data_source wording so the model is told the unified mechanism.",
+        "new_code": "        f\"- Figures (use_image): {'emit ONE chart_specifications entry (chart_id=\\\"figure_1\\\", role=\\\"data_source\\\", image_type, python_code -> Figure 1) plus image_only_inputs naming the leaf-input key(s) read off it (Section 10); the figure carries a REQUIRED given the model reads visually; never ASCII art, never a GT output.' if opts.get('use_image') else 'only when the --use-image flag is set.'}\\n\""
+      },
+      {
+        "order": 11,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function run_combined_case — anchor the Phase-1b line 'case_result = post_process_enrichment(case_result, folder, verbose=verbose, enable_charts=enable_charts)' (~line 2228) and the following Phase-2 block 'audit_gt = _prepare_audit_gt(gt_json, enable_charts)' ... '_widen_chart_extraction_tolerance' ... '_verify_chart_only_inputs' ... 'audit_and_fix' ... the '_img_violation' assignment",
+        "change": "Compute _ui (use_image) and read declared image_only_inputs from the POST-fix case. For use_image, MOVE the figure render + leak-guard + chart-only split + verify + tolerance-widen to AFTER audit_and_fix (which can rewrite chart python_code). Validate image_only_inputs subset of gt_json inputs (hard critical issue otherwise). Tighten _img_violation to require figure_rendered AND prompt_md references 'Figure 1'. Merge _chart_leak_issues + chart_violations + _img_violation + bad-key issues into the audit report. Non-use_image keeps the existing Phase-1b render + Phase-2 (enable_charts) path unchanged.",
+        "new_code": "    _opts = ((physics_ctx or {}).get(\"opts\") or {})\n    _ui = bool(_opts.get(\"use_image\"))\n\n    # Phase 1b: render charts now ONLY when NOT use_image (use_image figure render\n    # moves to after the fix loop so it reflects any python_code the fixer rewrote).\n    folder = output_dir / case_id\n    folder.mkdir(parents=True, exist_ok=True)\n    if not _ui:\n        case_result = post_process_enrichment(\n            case_result, folder, verbose=verbose, enable_charts=enable_charts, use_image=False)\n\n    # Phase 2: audit + fix loop. Audit runs on the finance keyword split (use_image\n    # chart_only split is applied AFTER the fix loop, on the final python_code).\n    audit_gt_pre = _prepare_audit_gt(gt_json, enable_charts)\n    case_result, audit_report = audit_and_fix(\n        case_result, audit_gt_pre, rubric_json, model=model, verbose=verbose)\n\n    # Phase 2b: figure render + image-only binding on the POST-FIX case\n    extra_issues: list[str] = []\n    _img_keys = list(case_result.get(\"image_only_inputs\") or [])\n    if _ui:\n        bad_keys = [k for k in _img_keys if k not in gt_json.get(\"inputs\", {})]\n        if bad_keys:\n            extra_issues.append(f\"use_image: image_only_inputs {bad_keys} are not leaf_inputs keys\")\n        case_result = post_process_enrichment(\n            case_result, folder, verbose=verbose, enable_charts=enable_charts, use_image=True)\n        extra_issues += case_result.get(\"_chart_leak_issues\", [])\n    audit_gt = _prepare_audit_gt(gt_json, enable_charts, use_image=_ui, image_only_keys=_img_keys)\n    rubric_json = _widen_chart_extraction_tolerance(rubric_json, audit_gt.get(\"chart_only_inputs\", {}))\n    chart_violations = _verify_chart_only_inputs(\n        case_result, audit_gt.get(\"chart_only_inputs\", {}), verbose=verbose)\n    _ref_ok = \"Figure 1\" in case_result.get(\"prompt_md\", \"\")\n    _img_violation = ([] if (not _ui or (case_result.get(\"figure_rendered\") and _ref_ok))\n                      else [\"use_image requested but figure_1 did not render or prompt_md does \"\n                            \"not reference 'Figure 1' -> the prompt must not reference a figure \"\n                            \"that was not rendered\"])\n    if chart_violations or _img_violation or extra_issues:\n        audit_report.setdefault(\"critical_issues\", []).extend(\n            chart_violations + _img_violation + extra_issues)\n        audit_report[\"passed\"] = False\n\n    # When writing, pass the EFFECTIVE image-only keys to write_factory_folder:\n    #   write_factory_folder(..., image_only_keys=list(audit_gt.get('chart_only_inputs', {}).keys()))"
+      },
+      {
+        "order": 12,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function run_one_case — anchor the Phase-1b line 'case_result = post_process_enrichment(case_result, folder, verbose=verbose, enable_charts=enable_charts)' (~line 2417) and the following Phase-2 block ('_prepare_audit_gt(gt_json, enable_charts)' ~2420, '_widen_chart_extraction_tolerance' ~2421, '_verify_chart_only_inputs' ~2424, 'audit_and_fix' ~2427, '_img_violation' ~2432)",
+        "change": "Mirror edit 11 exactly (single-seed path): compute _ui/_img_keys, move the use_image figure render to after audit_and_fix, validate image_only_inputs subset of inputs, tighten _img_violation to require figure_rendered AND 'Figure 1' in prompt_md, merge _chart_leak_issues, and pass effective image-only keys to write_factory_folder.",
+        "new_code": "(identical to the run_combined_case Phase-1b + Phase-2/2b rewrite in edit 11, applied to run_one_case's corresponding lines; note run_one_case has no chart_violations comment line before audit_and_fix — use the same structure)"
+      },
+      {
+        "order": 13,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function write_factory_folder — anchor the signature 'def write_factory_folder(' AND the metadata block ''chart_specifications': [ {...} for spec in case_result.get('chart_specifications', []) ]' (~lines 1715-1724)",
+        "change": "Add an image_only_keys param (default None). Add image_type to each per-chart summary and record the EFFECTIVE image-only keys (those actually moved into chart_only_inputs), not the raw LLM-declared list, so metadata reflects what was enforced.",
+        "new_code": "# 1) signature: add param\n#    def write_factory_folder(output_dir, case_id, gt_json, rubric_json, case_result,\n#                             audit_report, image_only_keys: list[str] | None = None):\n# 2) metadata block:\n        \"chart_specifications\": [\n            {\n                \"chart_id\": spec.get(\"chart_id\", \"\"),\n                \"title\": spec.get(\"title\", \"\"),\n                \"chart_type\": spec.get(\"chart_type\", \"\"),\n                \"role\": spec.get(\"role\", \"\"),\n                \"image_type\": spec.get(\"image_type\", \"\"),\n                \"file\": f\"charts/{spec.get('chart_id', 'chart')}.png\",\n            }\n            for spec in case_result.get(\"chart_specifications\", [])\n        ],\n        \"image_only_inputs\": image_only_keys or [],"
+      },
+      {
+        "order": 14,
+        "file": "tracer_process/evaluation_cases_creation/orchestrate_evaluation_physics.py",
+        "location": "function _collect_chart_images — anchor the docstring '(``figures/`` holds the per-case parametric physics figures rendered at step 1;' and the loop 'for sub in (\"charts\", \"figures\"):'",
+        "change": "use_image PNGs now render to charts/, so the figures/ branch is vestigial. Fix the docstring so it no longer claims figures/ is the physics figure dir; keep 'figures' in the glob only for backward-compat with already-generated cases (an empty/absent dir is skipped).",
+        "new_code": "def _collect_chart_images(case_dir: Path) -> list[dict[str, str]]:\n    \"\"\"Return base64-encoded PNGs from ``case_dir/charts/``.\n\n    Physics figures (use_image) and finance charts both render to ``charts/``\n    (the legacy ``figures/`` dir is no longer populated; it is kept in the glob\n    only for backward-compat with cases generated before the unification). Each\n    entry: ``{\"filename\": ..., \"media_type\": \"image/png\", \"data\": \"<b64>\"}``.\n    \"\"\"\n    images: list[dict[str, str]] = []\n    for sub in (\"charts\", \"figures\"):   # 'figures' retained only for old cases\n        d = case_dir / sub\n        if not d.is_dir():\n            continue\n        for png in sorted(d.glob(\"*.png\")):\n            data = base64.standard_b64encode(png.read_bytes()).decode(\"ascii\")\n            images.append({\"filename\": png.name, \"media_type\": \"image/png\", \"data\": data})\n    return images"
+      },
+      {
+        "order": 15,
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "location": "function write_factory_folder — anchor the README bash block 'python scripts/rlvr_eval_harness_physics.py --case-dir ... --response ideal_response.md' AND the eval_harness.py stub docstring 'scoring is NOT performed here'",
+        "change": "Add a one-line caveat that cases with a figure (charts/figure_1.png) must have the model-under-test response generated WITH the figure attached (use the orchestrator, which sends charts/*.png as image input); scoring ideal_response.md by hand is fine, but scoring a model response produced without the image is not. Closes Review 2's documentation gap without changing the harness's pre-existing-response contract.",
+        "new_code": "# Append to the README bash block after the harness command:\n#   # NOTE: if this case has a figure (charts/figure_1.png), the model-under-test\n#   # response MUST be generated with that image attached (use the orchestrator,\n#   # which sends charts/*.png as image input). Scoring ideal_response.md by hand is\n#   # fine; scoring a model response generated WITHOUT the image is not.\n# And add the same one-sentence caveat to the eval_harness.py stub docstring."
+      }
+    ],
+    "verification_steps": [
+      "COMPILE: `python -c \"import ast; ast.parse(open(r'scripts/generate_rlvr_cases_physics.py',encoding='utf-8').read())\"` and the same for tracer_process/evaluation_cases_creation/orchestrate_evaluation_physics.py and scripts/rlvr_eval_harness_physics.py — all must parse clean after edits.",
+      "GREP residual figure_spec wiring in the GENERATOR: `rg -n \"figure_spec|render_case_figure|_strip_figure_gt_leaks\" scripts/generate_rlvr_cases_physics.py` — expect ZERO functional hits; confirm `_guard_chart_gt_leak` and `_varid_to_param_key` are now defined and the `from tracer_kb.rlvr_physics.figure_render import render_case_figure` import is gone.",
+      "GREP prompt sync: `rg -n \"figure_spec|labeled_givens\" config/rcgs_v2_system_prompt_physics.md` — only the §11 'DEPRECATED — always null' note should remain; Section 10 must reference chart_specifications / data_source / image_only_inputs.",
+      "UNIT (tolerance-widen identity match): in a REPL build rubric_json with items {check_type:'extraction', source_constraint_id:'var:release-angle-deg-7'} and {source_constraint_id:'var:d-spacing--length'}; assert _varid_to_param_key('var:d-spacing--length')=='d_spacing' and ('var:theta--angle')=='theta'. Call _widen_chart_extraction_tolerance(rubric, {'d_spacing':2.5}) -> ONLY the d-spacing item flips to check_type='chart_extraction', tolerance=0.01; call with {'release_angle_deg':30.0} on a 'var:release-angle-deg-7' item -> it flips (the -7 suffix maps to 'release_angle_deg_7', so the rubric var_id for the SAME input must normalize identically; verify the real rubric uses the same canonical slug). Assert a chart_only key 'n' does NOT flip an unrelated item (no substring over-match).",
+      "UNIT (leak guard): _guard_chart_gt_leak({'python_code':'ax.text(0,0,\"T=2.01 s\")'}, [2.01]) -> one C8-2 hit; _guard_chart_gt_leak({'python_code':'ax.set_xlim(0, 2.01)\\nax.axvline(28.0)'}, [2.01]) -> NO hit (axis-limit collision is not a value-bearing call) while a genuine ax.axvline(2.01) on the same gt DOES hit; a units-mix case ax.text(0,0,\"1.0 eV\") with gt [1.602176634e-19] -> hits via the 1/1.602e-19 scale.",
+      "RENDER SMOKE (Agg + savefig, headless): write the Section-10 TYPE-B pendulum mini-example to a temp .py, prepend the injected preamble (import matplotlib; matplotlib.use('Agg'); OUTPUT_PATH=...), run `python that.py` in a subprocess (simulate headless e.g. MPLBACKEND unset / no DISPLAY) -> exit 0 and a non-empty PNG. Repeat for the TYPE-A decay example. Then call _render_chart({'chart_id':'figure_1','python_code':<TYPE-A code>}, tmp_charts_dir) directly -> returns 'charts/figure_1.png', the PNG exists, charts/figure_1.py is persisted.",
+      "STATIC-REJECT SMOKE: _render_chart({'chart_id':'x','python_code':'import os\\nplt.savefig(OUTPUT_PATH)'}, dir) -> returns None (forbidden token), no subprocess executed.",
+      "KEYLESS GT-ONLY SMOKE (no API key): run the generator gt-only for a small physics slice WITHOUT --use-image and WITHOUT --enable-charts -> a clean case still builds and _prepare_audit_gt(gt_json, enable_charts=False) returns gt_json unchanged (no chart_only_inputs), proving the use_image branch is inert when off.",
+      "USE-IMAGE OFFLINE PATH (no model-under-test): drive post_process_enrichment(case_result_with_figure_1_data_source, folder, use_image=True) -> figure_rendered=='charts/figure_1.png' set, PNG exists; _prepare_audit_gt(...,use_image=True,image_only_keys=['theta']) moves theta into chart_only_inputs; _verify_chart_only_inputs finds 30/30.0/30.0000 in the chart code (PASS) or flags C15 if absent; with a deliberately leaked ax.text('a=9.81') and gt [9.81], _guard_chart_gt_leak returns a hit that the run_* merge marks the case failed.",
+      "FINANCE-CHARTS-UNBROKEN: regenerate a finance case with --enable-charts and use_image OFF -> _prepare_audit_gt(gt_json, enable_charts=True) still uses _split_chart_inputs (keyword path), a data_source chart renders to charts/, and _widen_chart_extraction_tolerance still flips the finance extraction item (verify the finance chart_only key equals _varid_to_param_key(finance var_id) on a real finance case); confirm the finance chart link still inserts and the case passes audit.",
+      "ORCHESTRATOR IMAGE ATTACH: with charts/figure_1.png present, _collect_chart_images(case_dir) returns one entry (filename figure_1.png) and _build_multipart_user_content wraps it as an image block — confirms the model-under-test still receives the figure after figure_render.py is dropped."
+    ],
+    "risks": [
+      "TYPE-A read-off realism: even with the corrected 'mark the point where the curve reaches the input value' rule, some physics read-offs (half-life, period) are NATURALLY the visible feature while the graded input is the rate/frequency. The prompt forbids marking a function-of-input, but a determined author-model could still emit a figure whose marked datum != image_only value; only C15 (value present in code) and the harness 1% grade catch gross mismatches, not a subtle 'read 19.4, expected 28.0'. Residual: trust the author-model + the not-in-text audit. Mitigation is in Section 10's explicit same-value/same-unit requirement.",
+      "No PNG-level visual-consistency audit: dropping figure_render.py removes the only deterministic geometric guarantee (FBD normal perpendicular, Atwood heavier mass on the correct side, lens object on the correct side). _guard_chart_gt_leak + C15 check VALUES, not GEOMETRY, so a visually-wrong-but-numerically-correct figure passes all gates. Not addressed here (needs an image-capable audit call). Recommend a follow-up step-1 PNG->audit-LLM consistency check if figure correctness matters.",
+      "_widen_chart_extraction_tolerance now couples to rubric.py L337 (source_constraint_id==var_id). If a future rubric stops setting that, the match silently no-ops and the read-off is graded at the strict default tolerance. Add the unit test as a guard; consider asserting source_constraint_id is a var: id at rubric-build time.",
+      "units-mix + figure axis unit: the spec restricts image_only to scalar leaf inputs and the leak guard adds unit-scaled candidate forms, but it does NOT force the figure AXES to display SI. If an author plots the read-off in non-SI (nm) while chart_only stores SI (m), _verify_chart_only_inputs C15 may FAIL (SI value not a substring of a nm axis) -> the case regenerates rather than mis-grades (safe but lossy). Recommend Section 10 add an explicit 'Figure 1 axes use SI; units-mix applies to text givens only' line if a stricter convention is wanted.",
+      "audit LLM judge is still blind to chart python_code (the audit user msg sends only a chart summary). The deterministic _verify_chart_only_inputs (C15a) and _guard_chart_gt_leak (C8-2) now carry figure-code integrity, which is correct, but the audit prompt text may still claim the judge verifies python_code. Cosmetic over-claim; either feed python_code into the audit msg (larger change, out of scope) or soften the audit wording. Not gating.",
+      "_render_chart subprocess nondeterminism: rendering arbitrary LLM matplotlib in a 60s subprocess means a transient font-cache build or a matplotlib version quirk can flip a use_image case to audit_failed (folder rmtree'd). The deterministic figure_render.py lacked this. No retry/font-warm added here; recommend warming the matplotlib font cache once before a batch and optionally retrying _render_chart once before failing.",
+      "Edit 13 requires threading image_only_keys into write_factory_folder and passing list(audit_gt['chart_only_inputs'].keys()) from BOTH run_combined_case and run_one_case (edits 11/12 include the call-site note). If the caller is not updated, case_metadata.image_only_inputs records [] for use_image cases (cosmetic, not a grading bug).",
+      "Moving the use_image figure render to AFTER audit_and_fix (edits 11/12) changes when charts/ is populated for use_image cases (Phase 2b not 1b). Confirm nothing between prose-gen and write_factory_folder assumes charts/ already exists for use_image; the prompt-link insertion now runs post-fix, so the fixer must not strip the 'Figure 1' reference (if it does, _img_violation correctly fails the case rather than shipping a dangling reference). Non-use_image and finance charts still render in Phase 1b, unchanged."
+    ]
+  },
+  "design": {
+    "approach": "UNIFY --use-image into the chart pipeline by REUSING chart_specifications + _render_chart + chart_only_inputs + _verify_chart_only_inputs + _widen_chart_extraction_tolerance, and DROP the figure_spec deterministic renderer (figure_render.py) entirely.\n\nMechanism: when --use-image is set, the LLM emits a chart_specifications entry with role=\"data_source\" whose python_code is a self-contained matplotlib script that calls plt.savefig(OUTPUT_PATH). _render_chart already runs that code in a subprocess (matplotlib isolation), persists charts/<chart_id>.py (inspectable) + charts/<chart_id>.png, and returns the relative path. This is byte-identical to the --enable-charts path; physics images become \"charts whose subject is an experiment or an apparatus.\"\n\nTwo image types, both via the SAME chart_specifications entry, distinguished by an added field \"image_type\": \"data_plot\" (TYPE-A) or \"apparatus\" (TYPE-B):\n  - TYPE-A (data_plot): an experimental/observational DATA PLOT (blackbody spectrum, decay curve, I-V, light curve, oscilloscope trace, XRD, stress-strain, spectrum). Real data is plotted; one feature (peak x, knee voltage, half-life, period, slope) is the read-off value -> a leaf input the model must extract from the axes. The numeric read-off value MUST appear in python_code (a data array / axvline / plot point) but NEVER as a text label on the figure.\n  - TYPE-B (apparatus): a SETUP diagram (pendulum, spring-mass, inclined plane, Atwood, rotating rigid body, projectile, RC/RL circuit, optical bench) built from matplotlib.patches, labeled with the case's real physical INPUT quantities (L, theta, m, k, R, mu, v0, f, d_o, C, V). The read-off given(s) appear as ax.text labels in python_code and NOT in prompt_md text.\n\nThe chart_only designation problem (the linchpin): the existing keyword splitter _split_chart_inputs/_CHART_KEYWORDS is FINANCE-ONLY (volatility/rate/price/...) and will almost never match a physics leaf input (mass/length/angle/frequency). So for use_image we do NOT rely on keyword matching. Instead the LLM declares an explicit \"image_only_inputs\": [<leaf_input keys read off the figure>] field, and _prepare_audit_gt honors that explicit list when use_image is set (keyword split is kept only for enable_charts/finance). Those keys are moved out of inputs into chart_only_inputs exactly as the finance path does, so C2 ignores them, C15 verifies them against the data_source chart code, and _widen_chart_extraction_tolerance flips their rubric extraction items to check_type=chart_extraction tolerance=0.01.\n\nLeak guard is preserved and strengthened: never plot a GT output. _strip_figure_gt_leaks (which scrubbed figure_spec.labeled_givens) is repurposed into a pre-render guard over chart_specifications python_code: before rendering a use_image data_source chart, compare its declared image_only values + scan its python_code for any GT-output value; if a GT output appears, drop that image_only key / fail the case. The model is also told never to write any GT-output value (period T, acceleration, tension, image distance, normal force, magnification) as text or data on the figure.\n\nprompt_md references the figure as \"Figure 1\"; >=1 sub-question reads a value off it. The use_image violation guard is rebound to require a rendered data_source chart instead of figure_rendered.",
+    "prompt_section_10": "## 10. Figures (`use_image`)\n\nWhen `use_image` is set you MUST attach **exactly one** rendered figure to the case, and it is produced **the same way as a chart**: by a `chart_specifications` entry whose `python_code` is a self-contained **matplotlib** script. There is no separate `figure_spec` object — a physics figure is just a chart whose subject is an experiment or an apparatus. (`figure_spec` is deprecated; leave it `null` in §11.)\n\n### How it is rendered\nThe pipeline writes your `python_code` to `charts/<chart_id>.py`, runs it in an isolated subprocess, and saves the PNG it produces. Your script therefore MUST:\n- be a complete, runnable matplotlib script (`import numpy as np, matplotlib.pyplot as plt`, build the figure, …);\n- **end with `plt.savefig(OUTPUT_PATH, dpi=150, bbox_inches=\"tight\")`** — the variable `OUTPUT_PATH` is injected for you; never call `plt.show()`;\n- use only the standard scientific stack (`numpy`, `matplotlib`, optionally `scipy`); no other imports, no file I/O, no network.\n\nThe entry goes in the `chart_specifications` array (the same array used by `--enable-charts`) and MUST be:\n```json\n{\"chart_id\": \"figure_1\",\n \"title\": \"Figure 1\",\n \"role\": \"data_source\",\n \"image_type\": \"data_plot | apparatus\",\n \"python_code\": \"<matplotlib script that ends with plt.savefig(OUTPUT_PATH, ...)>\"}\n```\n- `role` MUST be `\"data_source\"` (a `use_image` figure always carries a required given the model reads off it; an optional second `chart_specifications` entry may be `role:\"stressor\"`).\n- `image_type` selects one of the two figure kinds below.\n\n### Choose ONE image type\n\n**TYPE-A — experimental / observational DATA PLOT** (`image_type:\"data_plot\"`).\nA real measured curve the model must read a value **off the axes**: the peak wavelength of a blackbody/emission spectrum (→ temperature/redshift), the half-life / e-folding time of a decay curve, the knee voltage of a diode I-V curve, the period or peak amplitude of an oscilloscope trace, the 2θ of an XRD peak, the slope/yield point of a stress-strain curve, the peak time/magnitude of a light curve. Plot the data with `ax.grid(alpha=.3)` so a value is readable to ~1% (chart_extraction tolerance). Mark the read-off feature **lightly** (a dashed `axvline`/`axhline`, or a single `annotate` arrow at the peak/knee) but DO NOT print its numeric value as text — the model must read it from the axes.\n\n**TYPE-B — apparatus / SETUP diagram** (`image_type:\"apparatus\"`).\nA schematic of the physical setup built from `matplotlib.patches`, labeled with the case's real **input** quantities: simple pendulum (string length L, release angle θ, bob mass m), horizontal spring-mass (k, m, initial displacement x0), inclined plane / free body (incline angle θ, mass m, μ), Atwood machine (m1, m2, pulley R), rotating rigid body / flywheel (radius R, I or M, ω as a curved arrow), projectile launch (v0 vector, launch angle θ, height y0), RC/RL circuit (R, C or L, source V), thin-lens optical bench (focal length f, object distance d_o, object height h_o). Finish with `ax.set_aspect(\"equal\")` and `ax.axis(\"off\")` (a schematic is not a graph); set `ax.set_xlim/ylim` with a margin so nothing is clipped; render Greek with mathtext raw strings (`r\"$\\theta$\"`). Label INPUT quantities with `ax.text`.\n\n### The read-off value is an image-only input\n- Pick the leaf input(s) the model must read from Figure 1 and list their **exact `leaf_inputs` key(s)** in a top-level `\"image_only_inputs\"` array (e.g. `\"image_only_inputs\": [\"release_angle_deg\"]`). Those values become *image-only*: the renderer moves them out of the text-input set, so they MUST appear **in the figure's `python_code`** (a data array, an `axvline`, a plotted point, or — for an apparatus — an `ax.text` label) and **MUST NOT appear anywhere in `prompt_md`** (no table, exhibit, memo, or inline mention). Listing a value in `image_only_inputs` but also stating it in text invalidates the case; so does listing a key that is not one of `leaf_inputs`.\n- Every other given still appears in `prompt_md` as normal text.\n\n### NEVER plot a ground-truth OUTPUT (leak guard)\nFigure 1 carries **inputs only**. Never draw, label, annotate, or encode in the data any value the case computes — period T, acceleration a, tension, normal force, image distance d_i, magnification, range, max height, redshift, temperature, time constant, etc. Only the read-off datum (TYPE-A) and stated input quantities (TYPE-B) may appear. The audit scans the figure's `python_code` for GT-output values and fails the case if one is present.\n\n### Reference and questioning rules\n- `prompt_md` MUST reference the rendered figure as **\"Figure 1\"**, and MUST NOT mention any other figure, plot, diagram, or exhibit you do not provide. **Never reference a figure that will not exist.** If you write the word \"figure\" in `prompt_md`, this `chart_specifications` entry is mandatory.\n- **At least one sub-question MUST require reading a value off Figure 1** (the value listed in `image_only_inputs`). Do NOT name the figure as the source inside the *question* itself (no \"using Figure 1's peak\"); say only WHAT to compute — discovering that the value lives in the figure is part of the test.\n\n### TYPE-A mini-example (radioactive-decay read-off; the model reads the half-life off the axes)\n```python\nimport numpy as np, matplotlib.pyplot as plt\nN0, tau = 1.0e4, 28.0                 # N0 plotted; tau is the e-folding time read off\nt = np.linspace(0, 140, 500)\nN = N0 * np.exp(-t / tau)\nfig, ax = plt.subplots()\nax.plot(t, N, lw=2)\nax.axhline(N0 / 2, ls=\":\", color=\"r\")          # half-level marker (no text value)\nax.axvline(tau * np.log(2), ls=\":\", color=\"r\") # half-life marker (read this x)\nax.set_xlabel(\"Time t (s)\"); ax.set_ylabel(\"Activity (counts/s)\")\nax.set_title(\"Decay curve\"); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH, dpi=150, bbox_inches=\"tight\")\n```\n\n### TYPE-B mini-example (simple pendulum; L, θ, m are inputs — never the period)\n```python\nimport numpy as np, matplotlib.pyplot as plt\nfrom matplotlib.patches import Arc, Circle\nL, th = 1.0, 30.0; a = np.deg2rad(th)\npx, py = L*np.sin(a), -L*np.cos(a)\nfig, ax = plt.subplots()\nax.plot([0, 0], [0, -L-0.2], \"k--\", lw=.8)               # vertical reference\nax.plot([0, px], [0, py], \"k-\", lw=1.5)                  # string\nax.plot(0, 0, \"ks\", ms=8)                                # pivot\nax.add_patch(Circle((px, py), 0.08, fc=\"steelblue\", ec=\"k\"))   # bob\nax.add_patch(Arc((0, 0), 0.6, 0.6, theta1=-90, theta2=-90+th)) # angle arc\nax.annotate(\"\", xy=(px, py), xytext=(0, 0), arrowprops=dict(arrowstyle=\"<->\", color=\"gray\"))\nax.text(px/2 - 0.12, py/2, \"L=%.2f m\" % L)               # INPUT label\nax.text(0.12, -0.45, r\"$\\theta=%g^\\circ$\" % th)          # INPUT label\nax.text(px + 0.1, py, \"m\")                               # INPUT label\nax.set_aspect(\"equal\"); ax.axis(\"off\")\nplt.savefig(OUTPUT_PATH, dpi=150, bbox_inches=\"tight\")\n```",
+    "gate_edits": [
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "function": "_prepare_audit_gt",
+        "change": "Accept use_image and the LLM-declared image_only_inputs key list; when use_image is set, move those explicitly-named leaf inputs into chart_only_inputs (NOT via _CHART_KEYWORDS, which is finance-only and never matches physics inputs). Keep the keyword split for enable_charts.",
+        "code": "def _prepare_audit_gt(gt_json: dict, enable_charts: bool, use_image: bool = False, image_only_keys: list[str] | None = None) -> dict:\n    inputs = gt_json.get(\"inputs\", {})\n    if not inputs:\n        return gt_json\n    chart_only: dict = {}\n    text_only = dict(inputs)\n    if use_image and image_only_keys:\n        # explicit LLM designation (physics inputs won't match finance keywords)\n        for k in image_only_keys:\n            if k in text_only and isinstance(text_only[k], (int, float)) and not isinstance(text_only[k], bool):\n                chart_only[k] = text_only.pop(k)\n    elif enable_charts:\n        chart_only, text_only = _split_chart_inputs(dict(inputs))\n    if not chart_only:\n        return gt_json\n    out = dict(gt_json)\n    out[\"inputs\"] = text_only\n    out[\"chart_only_inputs\"] = chart_only\n    return out"
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "function": "post_process_enrichment",
+        "change": "Add use_image param; REMOVE the entire figure_spec render block (lines 1917-1938) and the render_case_figure import. Extend the existing chart_specs loop: a use_image figure is just a chart_specifications entry with role=data_source. Before rendering, run the GT-output leak guard over each use_image/data_source spec's python_code. On a successful render of a data_source chart, set case_result['figure_rendered']=rel_path so the downstream guard passes.",
+        "code": "def post_process_enrichment(case_result, output_folder, verbose=True, enable_charts=False, use_image=False):\n    chart_specs = case_result.get(\"chart_specifications\", [])\n    if use_image:\n        gt_vals = _gt_output_values(case_result)\n        for spec in chart_specs:\n            if spec.get(\"role\") == \"data_source\":\n                _guard_chart_gt_leak(spec, gt_vals, verbose)  # scan python_code for GT outputs\n    if chart_specs:\n        ... existing render loop ...\n        rel_path = _render_chart(spec, charts_dir, verbose=verbose)\n        if rel_path and spec.get(\"role\") == \"data_source\" and use_image:\n            case_result[\"figure_rendered\"] = rel_path  # satisfies the use_image existence guard\n        ... existing prompt_md link insertion ...\n    # (figure_spec block at 1917-1938 DELETED)\n    return case_result"
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "function": "_strip_figure_gt_leaks (repurpose -> _guard_chart_gt_leak)",
+        "change": "Replace the labeled_givens scrubber with a python_code GT-output scanner used pre-render for use_image data_source charts. If a GT-output value (raw / 4dp / 6dp / x100 forms) appears in the chart code, log it and append a critical issue so the case fails (never silently render a leak).",
+        "code": "def _guard_chart_gt_leak(spec: dict, gt_vals: list[float], verbose: bool = True) -> list[str]:\n    code = spec.get(\"python_code\", \"\")\n    hits = []\n    for gv in gt_vals:\n        cands = [f\"{gv:.4f}\", f\"{gv:.6f}\", f\"{gv*100:.2f}\", f\"{gv*100:.4f}\"]\n        if any(c in code for c in cands):\n            hits.append(f\"C8-2: GT output {gv} appears in figure python_code (leak)\")\n    return hits"
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "function": "build_user_msg",
+        "change": "Update the two Optional-Enrichment lines so use_image instructs the model to emit a chart_specifications entry (role=data_source, image_type, image_only_inputs) per Section 10, and forces chart_specifications to be emitted when use_image is set even if enable_charts is off. Keep the existing phys force-on FIGURE demand (lines 1071-1074) but reword 'via figure_spec' -> 'as a data_source chart_specifications entry (Section 10)'.",
+        "code": "f\"- Figures (use_image): {'MANDATORY -- emit ONE chart_specifications entry with role=\\\"data_source\\\", image_type=\\\"data_plot\\\"|\\\"apparatus\\\", python_code a matplotlib script that savefigs Figure 1, and image_only_inputs naming the leaf_input key(s) read off it (Section 10). NEVER plot a GT output.' if opts.get('use_image') else 'only when --use-image is set.'}\\n\"  # and change the use_image demand text to reference chart_specifications, not figure_spec"
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "function": "run_combined_case",
+        "change": "Thread use_image into post_process_enrichment and _prepare_audit_gt; rebind the use_image existence guard to require a rendered data_source chart (figure_rendered now set by post_process_enrichment on data_source render).",
+        "code": "_ui = bool(((physics_ctx or {}).get('opts') or {}).get('use_image'))\n_img_keys = case_result.get('image_only_inputs') or []\ncase_result = post_process_enrichment(case_result, folder, verbose=verbose, enable_charts=enable_charts, use_image=_ui)\naudit_gt = _prepare_audit_gt(gt_json, enable_charts, use_image=_ui, image_only_keys=_img_keys)\n# _img_violation guard: keep as-is; it already checks figure_rendered, which post_process_enrichment now sets on a data_source render"
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "function": "run_one_case",
+        "change": "Same three edits as run_combined_case (post_process_enrichment use_image arg at line 2417; _prepare_audit_gt use_image+image_only_keys at line 2420; existence guard unchanged).",
+        "code": "identical to run_combined_case edits (mirror at lines 2417, 2420, 2432)"
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "function": "write_factory_folder (case_metadata chart_specifications summary, ~line 1715)",
+        "change": "Include image_type and image_only_inputs in the per-chart metadata summary so use_image figures are auditable in case_metadata.json; record top-level image_only_inputs.",
+        "code": "{... 'role': spec.get('role',''), 'image_type': spec.get('image_type',''), 'file': f\"charts/{spec.get('chart_id','chart')}.png\"} ; metadata['image_only_inputs'] = case_result.get('image_only_inputs', [])"
+      },
+      {
+        "file": "config/rcgs_v2_system_prompt_physics.md",
+        "function": "Section 10 (lines 151-164)",
+        "change": "Replace the entire figure_spec section with the unified chart_specifications text in prompt_section_10 (two image types, role=data_source, image_only_inputs, never plot a GT output, reference as Figure 1, >=1 read-off sub-question, one TYPE-A + one TYPE-B matplotlib mini-example).",
+        "code": "<see prompt_section_10>"
+      },
+      {
+        "file": "config/rcgs_v2_system_prompt_physics.md",
+        "function": "Section 11 output schema (lines 168-186)",
+        "change": "Add optional chart_specifications + image_only_inputs to the documented output object; mark figure_spec deprecated (keep null). Update the trailing 'When use_image is set, figure_spec MUST be...' sentence to reference chart_specifications instead.",
+        "code": "\"chart_specifications\": [],   // when use_image OR enable_charts; see Section 10\n\"image_only_inputs\": [],      // leaf_input keys read off Figure 1 (use_image)\n\"figure_spec\": null           // DEPRECATED; always null"
+      }
+    ],
+    "removals": [
+      "python/tracer_kb/rlvr_physics/figure_render.py :: render_case_figure -- remove (no longer imported); the module can be deleted entirely once the import in post_process_enrichment is gone. _data_plot / _schematic / _norm_givens / _fmt / _callout become dead code with it. (Their drawing IDEAS now live in the Section-10 matplotlib mini-examples that the LLM emits as python_code, so no logic needs porting into the renderer -- the LLM writes the matplotlib, _render_chart executes it.)",
+      "scripts/generate_rlvr_cases_physics.py :: post_process_enrichment figure_spec render block (lines 1917-1938) -- delete entirely (the `fspec = case_result.get('figure_spec')` ... `render_case_figure(...)` ... block and its `from tracer_kb.rlvr_physics.figure_render import render_case_figure` import).",
+      "scripts/generate_rlvr_cases_physics.py :: _strip_figure_gt_leaks (lines 1853-1867) -- remove/repurpose into _guard_chart_gt_leak (scans python_code instead of scrubbing labeled_givens).",
+      "scripts/generate_rlvr_cases_physics.py :: build_user_msg use_image force-on demand 'via figure_spec' (line 1074) and the 'emit figure_spec entries' enrichment line (line 1148) -- replace wording to reference chart_specifications/data_source.",
+      "config/rcgs_v2_system_prompt_physics.md :: figure_spec JSON block in Section 10 (lines 157-164) and the figure_spec mandate sentences (lines 153-156, 186) -- replaced by the unified chart_specifications text.",
+      "NOTE: KEEP the use_image existence guard (_img_violation, run_combined_case 2247-2253 / run_one_case 2432-2436) -- do NOT remove it; only its precondition source changes (figure_rendered is now set by post_process_enrichment when a data_source chart renders, instead of by render_case_figure). KEEP _CHART_KEYWORDS and _split_chart_inputs unchanged (still used by the finance enable_charts path)."
+    ],
+    "verify_and_tolerance": "VERIFY (reuses the chart machinery unchanged):\n1. _verify_chart_only_inputs (lines 832-870, KEEP as-is) is the C15 check. After _prepare_audit_gt populates chart_only_inputs from the LLM's image_only_inputs list, the SAME call at run_combined_case:2238 / run_one_case:2424 verifies each image-only value appears in a role=\"data_source\" chart's python_code (raw, 4dp, 6dp, and x100 candidate forms). For TYPE-A the value lives in a data array / axvline arg; for TYPE-B it lives in an ax.text(\"L=%.2f m\"%L) call -- both are substrings of python_code, so the existing search candidates already cover them. A value not found -> \"C15: chart_only input k=v not found in data_source chart code\" -> audit fails. No code change to this function.\n2. Existence guard (KEEP): the _img_violation check (run_combined_case:2247, run_one_case:2432) already fails the case when use_image is set but nothing rendered; it reads case_result['figure_rendered'], which post_process_enrichment now sets when a data_source chart renders successfully. So a use_image case with no renderable data_source chart, or a chart whose python_code crashes/produces no PNG (handled by _render_chart returning None), fails the audit -> regenerate.\n3. Leak guard (NEW, mirrors old _strip_figure_gt_leaks intent): _guard_chart_gt_leak scans each use_image data_source spec's python_code for any GT-output value (from _gt_output_values, lines 1837-1850, KEEP) in raw/4dp/6dp/x100 forms; a hit appends a C8-2 critical issue -> audit fails. This is stronger than the old labeled_givens scrubber because it inspects the actual rendered code, and it runs BEFORE _render_chart so a leaking figure is never produced.\n4. Audit prompt (lines 1362-1379, KEEP): S4 (chart integrity) and C15 (chart-only input integrity) already instruct the LLM judge to confirm (a) each chart_only value is in a data_source chart and (b) it is NOT duplicated in prompt_md text. These apply verbatim to use_image figures since they are now chart_specifications. No prompt change needed beyond Section 10.\n\nTOLERANCE (reuses _widen_chart_extraction_tolerance, lines 873-904, KEEP):\nAfter _prepare_audit_gt moves the image-only leaf input(s) into chart_only_inputs, the existing call at run_combined_case:2234 / run_one_case:2421 flips any rubric item with check_type=\"extraction\" whose description/source_constraint_id contains the image-only param_key to check_type=\"chart_extraction\", tolerance=0.01 (1%). This is exactly the \"value read visually -> widen tolerance\" behavior the user asked for, now firing for use_image because chart_only_inputs is populated. CAVEAT to flag: the substring match keys off the param_key slug appearing in the rubric item's description -- physics extraction items must carry the leaf-input key/slug in their description (they generally do, since extraction items are built from the leaf input var_id). If a physics extraction item's description does not contain the slug, the tolerance won't widen; the safe extension is to also match by the var_id/source_constraint_id equality against the image_only key (a one-line strengthening of the is_chart test). The downstream LLM-per-item harness reads check_type=chart_extraction + tolerance=0.01 and grades the read-off value within 1%, the same as a finance chart read.\n\nNET: use_image read-off values are (a) designated by the LLM (image_only_inputs) instead of finance keywords, (b) moved to chart_only_inputs by _prepare_audit_gt, (c) verified present-in-figure-code by _verify_chart_only_inputs (C15) and absent-from-text by the audit, (d) guarded against GT-output leakage by _guard_chart_gt_leak (C8-2) pre-render, and (e) graded at tolerance 0.01 via _widen_chart_extraction_tolerance -- every step reusing the chart pipeline, with figure_render.py removed.",
+    "open_questions": "1. image_only designation: I chose an explicit LLM-declared \"image_only_inputs\" list rather than extending _CHART_KEYWORDS with physics terms, because physics leaf inputs are open-ended (mass/length/angle/frequency/wavelength/...) and keyword matching is brittle + can mis-designate. If you prefer zero schema change, the alternative is to add a physics keyword tuple and a deterministic split, but that risks designating the wrong input and cannot express \"read the half-life off a decay curve\" where the read-off (tau) is itself a leaf input with an arbitrary name. Recommend the explicit list.\n2. _widen_chart_extraction_tolerance matches the param_key slug inside the rubric item's description; confirm physics extraction-item descriptions actually contain the leaf-input slug/var_id. If not, strengthen the is_chart test to also compare source_constraint_id to the image_only key directly (noted in verify_and_tolerance).\n3. TYPE-A vs TYPE-B both use role=\"data_source\"; an apparatus figure (TYPE-B) where the read-off is e.g. the angle theta works the same as a data plot. If you want apparatus figures that carry NO read-off (pure illustration), they would need role=\"stressor\" or a no-read-off allowance -- current design requires >=1 read-off so the figure participates in the rubric (matches the chart pipeline's \"charts are used when they participate in the rubric\" rule).\n4. _render_chart timeout is 60s and the subprocess uses sys.executable's env; matplotlib must be importable there (it is, per figure_render.py using Agg). No Agg backend line is injected -- recommend the Section-10 instruction implicitly relies on a headless default; if CI lacks a display, add 'import matplotlib; matplotlib.use(\\\"Agg\\\")' to the injected preamble in _render_chart (one-line, benefits finance charts too).\n5. Multiple figures: design attaches exactly ONE use_image figure (chart_id=\"figure_1\") to keep the \"Figure 1\" reference unambiguous; a second chart_specifications entry may still be a role=\"stressor\" chart. If multi-figure physics cases are wanted later, generalize the \"Figure 1\" reference + the figure_rendered flag to a list."
+  },
+  "web": {
+    "data_plot_examples": [
+      {
+        "name": "Blackbody / Planck spectrum (intensity vs wavelength)",
+        "domain": "thermal radiation, astrophysics, stellar continua",
+        "what_is_read_off": "Peak wavelength lambda_max of the curve (read off the x of the maximum) -> via Wien's law gives temperature T = b/lambda_max. Also the relative heights of two-temperature curves. Model reads the peak location, NOT the temperature (T is the hidden GT).",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nfrom scipy.constants import h,k,c\ndef planck(lam_um,T):\n    lam=lam_um*1e-6\n    return 2*h*c**2/(lam**5*(np.exp(h*c/(lam*k*T))-1))\nlam=np.linspace(0.1,3.0,400)        # microns\nI=planck(lam,5000.)\nfig,ax=plt.subplots()\nax.plot(lam,I,lw=2)\nax.axvline(lam[np.argmax(I)],ls='--',color='grey')   # marker at peak (read this x)\nax.set_xlabel('Wavelength (microns)'); ax.set_ylabel('Spectral radiance B_lambda (W m^-3 sr^-1)')\nax.set_title('Blackbody spectrum'); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "http://python4esac.github.io/fitting/example_blackbody.html ; https://en.wikipedia.org/wiki/Wien%27s_displacement_law"
+      },
+      {
+        "name": "Radioactive decay curve (activity/counts vs time)",
+        "domain": "nuclear physics, radiometric dating, isotope half-life",
+        "what_is_read_off": "Half-life t_1/2: read the time at which the curve falls to N0/2 (linear axis) OR the slope -lambda on a semilog axis (ln N vs t is a straight line, slope = -ln2/t_1/2). Datum read = the time coordinate where count rate halves, or the e-folding lifetime tau where it drops to N0/e.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nN0,tau=10000.,28.0                 # tau = mean lifetime (s)\nt=np.linspace(0,140,500)\nN=N0*np.exp(-t/tau)\nfig,ax=plt.subplots()\nax.plot(t,N,lw=2)\nax.axhline(N0/2,ls=':',color='r'); ax.axvline(tau*np.log(2),ls=':',color='r')  # half-life read-off\nax.set_xlabel('Time t (s)'); ax.set_ylabel('Activity (counts/s)')\nax.set_yscale('linear')            # use 'log' to read slope=-lambda as a straight line\nax.set_title('Radioactive decay'); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://scipython.com/books/book2/chapter-7-matplotlib/examples/lifetimes-of-an-exponential-decay/ ; https://en.wikipedia.org/wiki/Half-life"
+      },
+      {
+        "name": "Stress-strain curve (engineering materials)",
+        "domain": "materials science, solid mechanics, elasticity/plasticity",
+        "what_is_read_off": "Young's modulus E = slope of the initial linear elastic region; yield stress sigma_y (0.2% offset intercept); ultimate tensile strength = highest point of the curve; fracture strain at the end. Model reads a coordinate (a stress at a marked point, or the linear slope between two points).",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nstrain=np.array([0,.001,.002,.004,.006,.01,.02,.04,.06,.08])\nstress=np.array([0,200,400,560,610,640,660,650,600,520])  # MPa\nfig,ax=plt.subplots()\nax.plot(strain,stress,'-o',ms=3,lw=2)\niu=int(np.argmax(stress))\nax.annotate('UTS',xy=(strain[iu],stress[iu]),xytext=(strain[iu]+.01,stress[iu]+20),\n            arrowprops=dict(arrowstyle='->',color='r'))\nax.set_xlabel('Strain (-)'); ax.set_ylabel('Stress (MPa)')\nax.set_title('Stress-strain curve'); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://pythonforundergradengineers.com/stress-strain-curve-with-python-and-matpotlib.html ; https://professorkazarinoff.github.io/Engineering-Materials-Programming/07-Mechanical-Properties/plotting-stress-strain-curves.html"
+      },
+      {
+        "name": "Diode I-V characteristic (Shockley curve)",
+        "domain": "semiconductor / electronics, pn-junction",
+        "what_is_read_off": "Threshold/turn-on (knee) voltage where current rises sharply (~0.7 V Si, ~0.3 V Ge); the current at a stated voltage; or the saturation current I_s. Read = the voltage of the knee, or a current value at a marked bias point.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nIs,n,VT=1e-12,1.0,0.02585              # A, ideality, thermal V (300K)\nV=np.linspace(-0.5,0.8,400)\nI=Is*(np.exp(V/(n*VT))-1)*1e3           # mA\nfig,ax=plt.subplots()\nax.plot(V,I,lw=2)\nax.axhline(0,color='k',lw=.6); ax.axvline(0,color='k',lw=.6)\nax.set_ylim(-1,20)\nax.set_xlabel('Diode voltage V_D (V)'); ax.set_ylabel('Diode current I_D (mA)')\nax.set_title('Diode I-V characteristic'); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://en.wikipedia.org/wiki/Shockley_diode_equation ; https://pyspice.fabrice-salvaire.fr/releases/v1.5/examples/diode/diode-characteristic-curve.html"
+      },
+      {
+        "name": "Supernova / GRB light curve (magnitude or flux vs time)",
+        "domain": "observational astrophysics, time-domain astronomy, photometry",
+        "what_is_read_off": "Peak magnitude / peak time t_peak; the post-peak decline rate (e.g. mag/day, or Delta-m15 for SNe Ia); or a power-law/break time for GRB afterglows. Read = the time of maximum brightness or a brightness value at a stated epoch. NOTE invert y-axis: brighter = smaller magnitude.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nt=np.array([-15,-10,-5,0,5,10,15,20,30,40])      # days from peak\nmag=np.array([18.5,16.8,15.4,14.6,14.9,15.6,16.3,16.9,17.8,18.6])\nfig,ax=plt.subplots()\nax.errorbar(t,mag,yerr=0.05,fmt='o',ms=4,capsize=2)\nax.axvline(t[np.argmin(mag)],ls='--',color='grey')   # peak time read-off\nax.invert_yaxis()                                     # mag axis: brighter is up\nax.set_xlabel('Days since explosion'); ax.set_ylabel('Apparent magnitude (mag)')\nax.set_title('Type Ia supernova light curve'); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://lco.global/education/activities/plotting-a-supernova-light-curve/ ; https://astronomy.swin.edu.au/cosmos/T/Type+Ia+supernova+light+curves ; https://en.wikipedia.org/wiki/Phillips_relationship"
+      },
+      {
+        "name": "Stellar / AGN spectrum or SED (flux vs wavelength)",
+        "domain": "spectroscopy, galaxies/quasars, stellar atmospheres",
+        "what_is_read_off": "Wavelength of an emission/absorption line peak (rest vs observed -> redshift z = lambda_obs/lambda_rest - 1); continuum slope; equivalent width; or line flux. Read = the x-position (wavelength) of a labeled spectral line, or a flux at a marked wavelength.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nlam=np.linspace(4000,7000,1500)                 # Angstrom\ncont=2.0+0.0003*(lam-4000)\ndef g(x0,A,s): return A*np.exp(-(lam-x0)**2/(2*s**2))\nflux=cont+g(4861,4,8)+g(6563,12,9)              # H-beta, H-alpha\nfig,ax=plt.subplots()\nax.plot(lam,flux,lw=1)\nax.annotate('H-alpha',xy=(6563,flux.max()),xytext=(6200,flux.max()),\n            arrowprops=dict(arrowstyle='->'))\nax.set_xlabel('Wavelength (Angstrom)'); ax.set_ylabel('Flux density F_lambda (1e-17 erg/s/cm^2/A)')\nax.set_title('Galaxy / AGN spectrum'); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://realpython.com/videos/graphing-quasar-spectrum/ ; https://github.com/legolason/PyQSOFit"
+      },
+      {
+        "name": "X-ray diffraction pattern (intensity vs 2-theta)",
+        "domain": "crystallography, materials characterization",
+        "what_is_read_off": "Peak position 2-theta of a reflection -> via Bragg's law n*lambda = 2 d sin(theta) gives interplanar spacing d (and lattice constant). Read = the 2-theta angle of a labeled diffraction peak; relative peak intensities are the secondary datum.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\ntt=np.linspace(20,80,2000)                  # 2-theta degrees\ndef peak(c,A,w): return A*np.exp(-(tt-c)**2/(2*w**2))\nI=0.5+peak(38.5,100,0.3)+peak(44.7,55,0.3)+peak(65.1,30,0.35)+peak(78.3,28,0.4)\nfig,ax=plt.subplots()\nax.plot(tt,I,lw=1)\nax.annotate('(111)',xy=(38.5,100),xytext=(36,105),fontsize=9)\nax.set_xlabel('2-theta (degrees)'); ax.set_ylabel('Intensity (a.u.)')\nax.set_title('XRD pattern'); ax.grid(alpha=.3)\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://chem.libretexts.org/Courses/Franklin_and_Marshall_College/Introduction_to_Materials_Characterization__CHM_412_Collaborative_Text/Diffraction_Techniques/X-ray_diffraction_(XRD)_basics_and_application ; http://www.geo.umass.edu/courses/geo311/xrdbasics.pdf"
+      },
+      {
+        "name": "Oscilloscope trace (voltage vs time)",
+        "domain": "electronics, AC circuits, signal/lab measurement",
+        "what_is_read_off": "Period T (time between successive zero-crossings or peaks) -> frequency f = 1/T; peak amplitude V_pk / peak-to-peak; or phase shift between two traces. Read = a time interval (period) or a voltage amplitude off the gridded trace.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nt=np.linspace(0,4e-3,2000)                 # s\nV=3.2*np.sin(2*np.pi*1000*t)               # 1 kHz, 3.2 V amp\nfig,ax=plt.subplots()\nax.plot(t*1e3,V,lw=1.2)\nax.axhline(0,color='k',lw=.6)\nax.set_xlabel('Time (ms)'); ax.set_ylabel('Voltage (V)')\nax.set_title('Oscilloscope trace'); ax.set_xticks(np.arange(0,4.1,0.5))\nax.grid(True,which='both',alpha=.4)        # scope-like grid for reading divisions\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://labex.io/tutorials/plotting-exponential-decay-with-matplotlib-semilog-48921 ; https://matplotlib.org/stable/api/_as_gen/matplotlib.axes.Axes.annotate.html"
+      }
+    ],
+    "apparatus_examples": [
+      {
+        "name": "Simple pendulum",
+        "labeled_quantities": "string length L (dimension line/arrow along the string), release angle theta (Arc between vertical and string), bob mass m (label on the circle). NEVER label the period T or g (those are GT outputs).",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nfrom matplotlib.patches import Arc, Circle\nL,th=1.0,30.0; a=np.deg2rad(th)\npx,py=L*np.sin(a),-L*np.cos(a)\nfig,ax=plt.subplots()\nax.plot([0,0],[0,-L-0.2],'k--',lw=.8)            # vertical reference\nax.plot([0,px],[0,py],'k-',lw=1.5)               # string\nax.plot(0,0,'ks',ms=8)                            # pivot\nax.add_patch(Circle((px,py),0.08,fc='steelblue',ec='k'))  # bob\nax.add_patch(Arc((0,0),0.6,0.6,theta1=-90,theta2=-90+th)) # angle arc\nax.annotate('',xy=(px,py),xytext=(0,0),arrowprops=dict(arrowstyle='<->',color='gray'))\nax.text(px/2-0.12,py/2,'L=%.2f m'%L)\nax.text(0.12,-0.45,r'$\\theta=%g^\\circ$'%th)\nax.text(px+0.1,py,'m'); ax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.Arc.html ; https://gist.github.com/thomasaarholt/aab2d5bfc515d407ebb1abd4f81bae04"
+      },
+      {
+        "name": "Spring-mass oscillator (horizontal)",
+        "labeled_quantities": "spring constant k (label on the coil), mass m (label on the block), initial displacement x0 from equilibrium (dimension arrow). NEVER label omega or period.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nfrom matplotlib.patches import Rectangle\ndef spring(start,end,nodes=8,width=0.3):\n    s,e=np.array(start),np.array(end); L=np.linalg.norm(e-s)\n    ut=(e-s)/L; un=np.array([-ut[1],ut[0]]); P=np.zeros((2,nodes+2))\n    P[:,0]=s; P[:,-1]=e; d=np.sqrt(max(0,width**2-(L/nodes)**2))/2\n    for i in range(1,nodes+1): P[:,i]=s+L*(2*i-1)*ut/(2*nodes)+d*(-1)**i*un\n    return P[0],P[1]\nfig,ax=plt.subplots()\nax.plot([0,0],[-.4,.4],'k-',lw=3)                 # wall\nxs,ys=spring((0,0),(2.0,0)); ax.plot(xs,ys,'k-',lw=1.3)\nax.add_patch(Rectangle((2.0,-.25),0.5,0.5,fc='lightgray',ec='k'))  # block\nax.text(1.0,0.35,'k=%g N/m'%120); ax.text(2.25,0,'m',ha='center',va='center')\nax.annotate('',xy=(2.5,-.45),xytext=(3.2,-.45),arrowprops=dict(arrowstyle='<->'))\nax.text(2.85,-.6,'x0')\nax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://nrsyed.com/2018/10/07/a-function-for-plotting-a-2d-spring/ ; https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.Rectangle.html"
+      },
+      {
+        "name": "Inclined plane with block (free-body style)",
+        "labeled_quantities": "incline angle theta (Arc at base), block mass m (on the rectangle), coefficient of friction mu (text near surface), optional weight arrow mg pointing down. NEVER label the resulting acceleration or normal force value.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nfrom matplotlib.patches import Arc, Polygon, FancyArrow\nth=30.0; a=np.deg2rad(th); base=4.0; h=base*np.tan(a)\nfig,ax=plt.subplots()\nax.add_patch(Polygon([[0,0],[base,0],[0,h]],closed=True,fc='lightgray',ec='k'))\n# block on the slope\nbx,by=1.5*np.cos(a),h-1.5*np.sin(a)\nax.add_patch(Polygon([[bx,by],[bx+.7*np.cos(a),by-.7*np.sin(a)],\n    [bx+.7*np.cos(a)-.5*np.sin(a),by-.7*np.sin(a)-.5*np.cos(a)],\n    [bx-.5*np.sin(a),by-.5*np.cos(a)]],fc='steelblue',ec='k'))\nax.add_patch(Arc((base,0),1.4,1.4,theta1=180-th,theta2=180))   # angle\nax.text(base-1.1,0.18,r'$\\theta=%g^\\circ$'%th)\nax.text(bx-.1,by+.15,'m'); ax.text(base*0.5,h*0.5,r'$\\mu=0.3$',rotation=th)\nax.add_patch(FancyArrow(bx,by,0,-1.0,width=.02,head_width=.12,color='r'))  # mg\nax.text(bx+.05,by-1.1,'mg')\nax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://phys.libretexts.org/Courses/Georgia_State_University/GSU-TM-Physics_I_(2211)/05:_Newton's_Laws_of_Motion/5.04:_Drawing_Free-Body_Diagrams ; https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.FancyArrow.html"
+      },
+      {
+        "name": "Atwood machine (two masses over a pulley)",
+        "labeled_quantities": "mass m1 and m2 (labels on the two hanging blocks), pulley radius R (optional), pulley mass m_p (optional). NEVER label the system acceleration or tension.",
+        "matplotlib_pattern": "import matplotlib.pyplot as plt\nfrom matplotlib.patches import Circle, Rectangle\nfig,ax=plt.subplots()\nR=0.4\nax.add_patch(Circle((0,2),R,fc='none',ec='k',lw=2))   # pulley\nax.plot(0,2,'k.')\nax.plot([-R,-R],[2,0.4],'k-'); ax.plot([R,R],[2,0.9],'k-')  # ropes\nax.add_patch(Rectangle((-R-.25,0),0.5,0.4,fc='lightgray',ec='k'))   # m1\nax.add_patch(Rectangle((R-.25,0.5),0.5,0.4,fc='steelblue',ec='k'))  # m2\nax.text(-R,0.2,'m1',ha='center'); ax.text(R,0.7,'m2',ha='center')\nax.plot([-1,1],[2.5,2.5],'k-',lw=3)                   # ceiling\nax.plot([0,0],[2.4,2.5],'k-')\nax.set_xlim(-1.2,1.2); ax.set_ylim(-.2,2.7)\nax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://stickmanphysics.com/atwood-machines-with-two-hanging-masses/ ; https://matplotlib.org/3.1.1/api/_as_gen/matplotlib.patches.Circle.html"
+      },
+      {
+        "name": "Rotating rigid body / flywheel",
+        "labeled_quantities": "radius R (radial dimension arrow), moment of inertia I or mass M (label at center), angular velocity omega as a curved arrow (FancyArrowPatch with connectionstyle='arc3'), applied torque/force F at the rim (optional). NEVER label angular acceleration alpha if it is the GT.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nfrom matplotlib.patches import Circle, FancyArrowPatch\nfig,ax=plt.subplots()\nR=1.0\nax.add_patch(Circle((0,0),R,fc='lightsteelblue',ec='k',lw=2))\nax.add_patch(Circle((0,0),0.08,fc='k'))                 # axle\nax.annotate('',xy=(R,0),xytext=(0,0),arrowprops=dict(arrowstyle='->'))\nax.text(R/2,0.08,'R=%.1f m'%R)\nth=np.deg2rad(60); p0=(0.6*np.cos(th-0.6),0.6*np.sin(th-0.6))\np1=(0.6*np.cos(th+0.6),0.6*np.sin(th+0.6))\nax.add_patch(FancyArrowPatch(p0,p1,connectionstyle='arc3,rad=0.5',\n    arrowstyle='->',mutation_scale=18,color='r'))       # omega curved arrow\nax.text(0.0,0.7,r'$\\omega$',color='r'); ax.text(-0.1,-0.1,'I')\nax.set_xlim(-1.4,1.4); ax.set_ylim(-1.4,1.4)\nax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.FancyArrowPatch.html ; https://www.geeksforgeeks.org/python/how-to-draw-shapes-in-matplotlib-with-python/"
+      },
+      {
+        "name": "Projectile launch setup",
+        "labeled_quantities": "initial speed v0 (vector arrow at the launch point), launch angle theta (Arc from horizontal to the v0 arrow), initial height y0 (vertical dimension), g downward arrow (optional). NEVER label range R or max height H (those are GT outputs) unless the task explicitly reads one off as data.",
+        "matplotlib_pattern": "import numpy as np, matplotlib.pyplot as plt\nfrom matplotlib.patches import Arc, FancyArrow\nth=40.0; a=np.deg2rad(th); v0=20.0\nfig,ax=plt.subplots()\nax.axhline(0,color='k',lw=1)                            # ground\nL=1.5\nax.add_patch(FancyArrow(0,0,L*np.cos(a),L*np.sin(a),width=.02,\n    head_width=.12,color='b'))                          # v0 vector\nax.add_patch(Arc((0,0),1.2,1.2,theta1=0,theta2=th))     # angle arc\nax.text(0.7,0.12,r'$\\theta=%g^\\circ$'%th)\nax.text(L*np.cos(a)+.05,L*np.sin(a),'v0=%g m/s'%v0,color='b')\nax.plot(0,0,'ko')\nax.set_xlim(-.3,2.2); ax.set_ylim(-.3,1.8)\nax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://github.com/farhad324/Projectile-Motion-Visualization-with-Matplotlib ; https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.FancyArrow.html"
+      },
+      {
+        "name": "RC / RL circuit schematic",
+        "labeled_quantities": "resistance R, capacitance C (or inductance L), source EMF V (labels next to each element). Drawn with Rectangle (resistor box) + parallel-line plates (capacitor) or a coil; NEVER label the time constant tau=RC or the GT current/voltage at time t.",
+        "matplotlib_pattern": "import matplotlib.pyplot as plt\nfrom matplotlib.patches import Rectangle\nfig,ax=plt.subplots()\n# rectangular loop wires\nax.plot([0,0,3,3,2.1],[0,2,2,0,0],'k-',lw=1.4)\nax.plot([0.9,0],[0,0],'k-',lw=1.4)\n# resistor (top): box\nax.add_patch(Rectangle((1.1,1.85),0.8,0.3,fc='none',ec='k'))\nax.text(1.5,2.3,'R',ha='center')\n# capacitor (right): two plates\nax.plot([3,3],[1.2,1.0],'k-',lw=1.4); ax.plot([2.8,3.2],[1.0,1.0],'k-',lw=2)\nax.plot([2.8,3.2],[0.85,0.85],'k-',lw=2); ax.plot([3,3],[0.85,0],'k-',lw=1.4)\nax.text(3.3,0.95,'C')\n# source (left): long/short bars\nax.plot([0,0],[1.1,0.9],'k-'); ax.plot([-0.15,0.15],[1.1,1.1],'k-',lw=2)\nax.plot([-0.08,0.08],[0.95,0.95],'k-',lw=1); ax.text(-0.4,1.0,'V')\nax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://schemdraw.readthedocs.io/en/latest/usage/start.html ; https://matplotlib.org/3.1.1/api/_as_gen/matplotlib.patches.Rectangle.html"
+      },
+      {
+        "name": "Optical bench / thin-lens ray diagram",
+        "labeled_quantities": "focal length f (marked focal points F on the axis), object distance d_o, object height h_o, distances along the optical axis (dimension arrows). NEVER label image distance d_i or magnification m if those are the GT.",
+        "matplotlib_pattern": "import matplotlib.pyplot as plt\nfrom matplotlib.patches import FancyArrow\nf,do=4.0,10.0\nfig,ax=plt.subplots()\nax.axhline(0,color='k',lw=1)                       # optical axis\nax.plot([0,0],[-3,3],'b-',lw=2)                    # thin lens\nax.annotate('',xy=(0,3.1),xytext=(0,2.6),arrowprops=dict(arrowstyle='<-'))\nax.annotate('',xy=(0,-3.1),xytext=(0,-2.6),arrowprops=dict(arrowstyle='<-'))\nfor s in (-1,1): ax.plot(s*f,0,'k+',ms=10)         # focal points\nax.text(f,0.2,'F'); ax.text(-f,0.2,'F')\nax.add_patch(FancyArrow(-do,0,0,2.0,width=.05,head_width=.3,color='g'))  # object\nax.text(-do,2.3,'h_o'); ax.annotate('',xy=(-do,-0.4),xytext=(0,-0.4),\n    arrowprops=dict(arrowstyle='<->')); ax.text(-do/2,-0.8,'d_o')\nax.set_xlim(-do-1,8); ax.set_ylim(-3.5,3.5)\nax.set_aspect('equal'); ax.axis('off')\nplt.savefig(OUTPUT_PATH,dpi=150,bbox_inches='tight')",
+        "source": "https://twiki.ph.rhul.ac.uk/twiki/bin/view/PP/JAI/PythonOptics ; https://pypi.org/project/raytracing/"
+      }
+    ],
+    "drawing_tips": "Apparatus schematic tips (matplotlib-native, no external deps so they run in the chart subprocess): (1) Always end with ax.set_aspect('equal') so circles/angles are not distorted, and ax.axis('off') to hide the plot box/ticks (a schematic is not a graph). (2) Build shapes from matplotlib.patches added via ax.add_patch: Circle (bobs, pulleys, disks, axles), Rectangle (blocks, walls, resistor boxes), Polygon (inclined-plane triangle, angled blocks), Arc (angles between two lines/vectors -- pass center, width=height=2*radius, theta1/theta2 in DEGREES measured CCW from +x). (3) Forces/velocities/dimension lines: use ax.annotate('', xy=tip, xytext=tail, arrowprops=dict(arrowstyle='->')) for single-headed force/velocity vectors, arrowstyle='<->' for dimension lines (length L, distances). Use patches.FancyArrow(x,y,dx,dy,width=...,head_width=...) when you want a solid filled vector. (4) Curved arrows (angular velocity omega, torque, rotation sense): patches.FancyArrowPatch(p0,p1,connectionstyle='arc3,rad=0.5',arrowstyle='->',mutation_scale=18). (5) Reference lines (vertical for pendulum, optical axis, ground) with ax.plot([...],[...],'k--' or 'k-'); a hatched wall is just a thick black line or Rectangle. (6) Labels: ax.text(x,y,'L=1.2 m') for quantities; raw strings r'$\\\\theta$', r'$\\\\omega$', r'$\\\\mu$' render Greek via mathtext (no LaTeX install needed). Place labels with small offsets so arrows do not overlap text; rotation=angle aligns a label to a slope. (7) Set ax.set_xlim/ylim manually with a margin (axis('off') removes autoscale cues) so nothing is clipped. (8) LEAK GUARD specific to this pipeline: only annotate INPUT quantities given in the case (L, theta, m, k, R, mu, v0, f, d_o, R/C/V); never write a computed GT OUTPUT (period T, acceleration a, tension, image distance, normal force) on the figure. (9) For data plots that double as read-off images, mark the read-off feature lightly (axvline/axhline dashed, or a single annotate arrow at the peak/knee) but do NOT print its numeric value as text -- the model must read it from the axes; keep gridlines (ax.grid(alpha=.3)) so a value can be read to chart_extraction tolerance ~0.01. (10) Always finish with plt.savefig(OUTPUT_PATH, dpi=150, bbox_inches='tight') exactly like the chart pipeline (the subprocess injects OUTPUT_PATH); do not call plt.show(). (11) schemdraw gives nicer circuits but is an extra dependency and emits its own figure -- prefer the matplotlib-native Rectangle/plate pattern above to stay inside the existing chart-render contract.",
+    "citations": [
+      "https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.Arc.html",
+      "https://gist.github.com/thomasaarholt/aab2d5bfc515d407ebb1abd4f81bae04",
+      "https://matplotlib.org/stable/gallery/text_labels_and_annotations/angle_annotation.html",
+      "https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.FancyArrow.html",
+      "https://matplotlib.org/stable/api/_as_gen/matplotlib.patches.FancyArrowPatch.html",
+      "https://matplotlib.org/3.1.1/api/_as_gen/matplotlib.patches.Circle.html",
+      "https://matplotlib.org/3.1.1/api/_as_gen/matplotlib.patches.Rectangle.html",
+      "https://matplotlib.org/stable/api/_as_gen/matplotlib.axes.Axes.annotate.html",
+      "https://www.geeksforgeeks.org/python/how-to-draw-shapes-in-matplotlib-with-python/",
+      "https://nrsyed.com/2018/10/07/a-function-for-plotting-a-2d-spring/",
+      "https://phys.libretexts.org/Courses/Georgia_State_University/GSU-TM-Physics_I_(2211)/05:_Newton's_Laws_of_Motion/5.04:_Drawing_Free-Body_Diagrams",
+      "https://stickmanphysics.com/atwood-machines-with-two-hanging-masses/",
+      "https://schemdraw.readthedocs.io/en/latest/usage/start.html",
+      "https://twiki.ph.rhul.ac.uk/twiki/bin/view/PP/JAI/PythonOptics",
+      "https://pypi.org/project/raytracing/",
+      "https://github.com/farhad324/Projectile-Motion-Visualization-with-Matplotlib",
+      "http://python4esac.github.io/fitting/example_blackbody.html",
+      "https://en.wikipedia.org/wiki/Wien%27s_displacement_law",
+      "https://scipython.com/books/book2/chapter-7-matplotlib/examples/lifetimes-of-an-exponential-decay/",
+      "https://en.wikipedia.org/wiki/Half-life",
+      "https://pythonforundergradengineers.com/stress-strain-curve-with-python-and-matpotlib.html",
+      "https://professorkazarinoff.github.io/Engineering-Materials-Programming/07-Mechanical-Properties/plotting-stress-strain-curves.html",
+      "https://en.wikipedia.org/wiki/Shockley_diode_equation",
+      "https://pyspice.fabrice-salvaire.fr/releases/v1.5/examples/diode/diode-characteristic-curve.html",
+      "https://lco.global/education/activities/plotting-a-supernova-light-curve/",
+      "https://astronomy.swin.edu.au/cosmos/T/Type+Ia+supernova+light+curves",
+      "https://en.wikipedia.org/wiki/Phillips_relationship",
+      "https://realpython.com/videos/graphing-quasar-spectrum/",
+      "https://github.com/legolason/PyQSOFit",
+      "https://chem.libretexts.org/Courses/Franklin_and_Marshall_College/Introduction_to_Materials_Characterization__CHM_412_Collaborative_Text/Diffraction_Techniques/X-ray_diffraction_(XRD)_basics_and_application",
+      "http://www.geo.umass.edu/courses/geo311/xrdbasics.pdf",
+      "https://labex.io/tutorials/plotting-exponential-decay-with-matplotlib-semilog-48921"
+    ]
+  },
+  "gateMap": {
+    "touchpoints": [
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "_split_chart_inputs",
+        "role": "chart_only_input identification",
+        "lines": "927-952",
+        "action": "flip-gate-to-use_image",
+        "detail": "Currently splits leaf_inputs by _CHART_KEYWORDS (volatility/rate/price) for finance charts. For physics use_image, must ALSO accept image-source values. Currently gated by enable_charts being passed to _prepare_audit_gt (line 913), but use_image is NOT passed. Need to: (1) add use_image to function signature (already in physics_ctx.opts); (2) apply same split logic when use_image=True but no chart_specifications exist (figure_spec -> labeled_givens instead)"
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "_verify_chart_only_inputs",
+        "role": "audit C15 check",
+        "lines": "832-870",
+        "action": "keep",
+        "detail": "Verifies chart_only input values exist in data_source chart python_code. This EXACT logic applies to use_image: image-source values (from figure_spec.labeled_givens) must appear in the image that was rendered. Currently only called when enable_charts=True. Must ALSO call when use_image=True, checking against image pixel values or rendered chart code."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "_widen_chart_extraction_tolerance",
+        "role": "tolerance widening for visual reads",
+        "lines": "873-903",
+        "action": "keep",
+        "detail": "Sets check_type=chart_extraction, tolerance=0.01 on extraction items whose var_id is chart-only. Needed for both enable_charts AND use_image since both require reading values visually. Currently only applied when enable_charts=True (via _prepare_audit_gt gate). Must ALSO apply when use_image=True."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "_prepare_audit_gt",
+        "role": "audit gt_json view gating",
+        "lines": "907-925",
+        "action": "flip-gate-to-use_image",
+        "detail": "Splits inputs into chart_only and text_only. Currently gated on enable_charts (line 913). Must ALSO gate on use_image. When use_image=True, must identify which inputs come from figure_spec.labeled_givens and move them to chart_only_inputs, just as enable_charts does for data_source chart values."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "build_user_msg (opts.get('use_image') demand)",
+        "role": "system prompt demand injection",
+        "lines": "1071-1074",
+        "action": "keep",
+        "detail": "Already injects 'FIGURE (use_image)' demand when opts.get('use_image') is True. This demand tells the LLM to emit figure_spec. Works correctly."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "build_user_msg signature",
+        "role": "parameter threading",
+        "lines": "986-997",
+        "action": "keep",
+        "detail": "Already accepts physics_ctx parameter (line 996), which carries opts including use_image (line 1043). No change needed; use_image is already threaded in."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "_render_chart",
+        "role": "image rendering (chart_specifications)",
+        "lines": "1776-1834",
+        "action": "reuse",
+        "detail": "Executes python_code in subprocess, injects OUTPUT_PATH, saves PNG + .py file. This is the EXACT pattern needed for use_image TYPE-A (experimental data plots). Can reuse this function if we adopt chart_specifications for images too, OR keep figure_render.py and mirror its logic. Current user goal is to UNIFY, so recommend: repurpose this to handle both chart_specifications (data_source/stressor roles) AND image_specs (use_image data/apparatus roles) by role."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "post_process_enrichment (chart rendering block)",
+        "role": "execute chart rendering + prompt linking",
+        "lines": "1870-1915",
+        "action": "flip-gate-to-use_image",
+        "detail": "Iterates chart_specs, calls _render_chart, inserts img_link in prompt_md. Currently only runs if chart_specs exist (line 1876). When use_image=True AND figure_spec exists, must ALSO render the figure and link it. Currently does NOT—it separately calls render_case_figure below (line 1928). UNIFY: merge use_image figure rendering into this same block."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "post_process_enrichment (figure_spec block)",
+        "role": "execute figure rendering (current use_image path)",
+        "lines": "1917-1938",
+        "action": "remove",
+        "detail": "Currently renders figure_spec -> figures/figure_1.png via render_case_figure (figure_render.py). When unified into chart pipeline, this entire block should be removed and replaced by extending the chart_specs loop above (lines 1876-1915) to handle use_image figures the same way."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "_strip_figure_gt_leaks",
+        "role": "audit R2 (no GT output in figure labels)",
+        "lines": "1853-1867",
+        "action": "remove",
+        "detail": "Scrubs figure_spec.labeled_givens to remove any matching GT outputs. When use_image is unified into chart_specs, this logic should be moved into _verify_chart_only_inputs or applied to chart_specifications with use_image role before rendering."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "post_process_enrichment signature",
+        "role": "parameter gating",
+        "lines": "1870-1873",
+        "action": "flip-gate-to-use_image",
+        "detail": "Currently accepts enable_charts parameter (line 1872). Must ALSO accept use_image (or physics_ctx.opts.use_image) to gate the new unified rendering block. Since physics_ctx is NOT currently passed to post_process_enrichment, must either: (1) add physics_ctx parameter, or (2) derive use_image from presence of figure_spec in case_result, or (3) pass enable_use_image boolean separately."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_combined_case (generate_case_prose call)",
+        "role": "threading enable_charts to prose generation",
+        "lines": "2213-2221",
+        "action": "keep",
+        "detail": "Already passes enable_charts and physics_ctx (which carries opts.use_image) to generate_case_prose. No change needed."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_combined_case (post_process_enrichment call)",
+        "role": "threading enable_charts to chart/figure rendering",
+        "lines": "2228",
+        "action": "flip-gate-to-use_image",
+        "detail": "Calls post_process_enrichment with enable_charts but NOT use_image/physics_ctx. Must pass use_image flag (from physics_ctx.opts or directly) so that post_process_enrichment can render figures."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_combined_case (_prepare_audit_gt call)",
+        "role": "audit gt_json preparation",
+        "lines": "2232",
+        "action": "flip-gate-to-use_image",
+        "detail": "Currently passes only enable_charts to _prepare_audit_gt. Must ALSO pass use_image flag (from physics_ctx.opts) so that chart_only_inputs separation works for both enable_charts AND use_image cases."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_combined_case (_widen_chart_extraction_tolerance call)",
+        "role": "tolerance widening for visual reads",
+        "lines": "2234-2236",
+        "action": "keep",
+        "detail": "Calls _widen_chart_extraction_tolerance on audit_gt.get('chart_only_inputs'). When _prepare_audit_gt is fixed to also populate chart_only_inputs for use_image, this call will automatically handle both."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_combined_case (_verify_chart_only_inputs call)",
+        "role": "C15 audit check",
+        "lines": "2238-2240",
+        "action": "keep",
+        "detail": "Calls _verify_chart_only_inputs to check chart_only values. When _prepare_audit_gt populates chart_only_inputs for use_image, this check will also verify image-source values."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_combined_case (use_image violation check)",
+        "role": "audit critical issue injection",
+        "lines": "2245-2251",
+        "action": "keep",
+        "detail": "Already detects when use_image is requested but no figure_spec was emitted (no figure_rendered). This is correct and should be kept as-is. When unified, the same logic applies: if use_image flag is set, figure_spec must exist and render successfully."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_one_case (generate_case_prose call)",
+        "role": "threading enable_charts to prose generation (single seed)",
+        "lines": "2402-2408",
+        "action": "keep",
+        "detail": "Mirrors run_combined_case. Already passes enable_charts and physics_ctx. No change needed."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_one_case (post_process_enrichment call)",
+        "role": "threading enable_charts to rendering (single seed)",
+        "lines": "2417",
+        "action": "flip-gate-to-use_image",
+        "detail": "Same issue as run_combined_case line 2228: must pass use_image flag."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "run_one_case (_prepare_audit_gt call)",
+        "role": "audit gt_json preparation (single seed)",
+        "lines": "2420",
+        "action": "flip-gate-to-use_image",
+        "detail": "Same issue as run_combined_case line 2232: must pass use_image flag."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "main (physics_ctx construction)",
+        "role": "threading CLI args -> physics context",
+        "lines": "2566-2578",
+        "action": "keep",
+        "detail": "Already collects use_image from args.use_image into physics_ctx['opts']. Correctly threaded."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "main (run_combined_case call)",
+        "role": "passing physics_ctx to case generation",
+        "lines": "2590-2601",
+        "action": "keep",
+        "detail": "Already passes physics_ctx. No change needed."
+      },
+      {
+        "file": "scripts/generate_rlvr_cases_physics.py",
+        "name": "main (CLI argparse)",
+        "role": "enable_charts and use_image flags",
+        "lines": "2492-2507",
+        "action": "keep",
+        "detail": "Both --enable-charts and --use-image already defined. No change needed."
+      },
+      {
+        "file": "config/rcgs_v2_system_prompt_physics.md",
+        "name": "Section 1: difficulty_flags",
+        "role": "prompt documentation of use_image flag",
+        "lines": "16",
+        "action": "keep",
+        "detail": "Already documents use_image as a difficulty flag. No change needed."
+      },
+      {
+        "file": "config/rcgs_v2_system_prompt_physics.md",
+        "name": "Section 10: Figures (use_image)",
+        "role": "system prompt rules for use_image",
+        "lines": "151-186",
+        "action": "reuse",
+        "detail": "Entire section specifies figure_spec structure and rules. When unified into chart pipeline, this section should be ADAPTED to explain chart_specifications format with use_image role instead. The JSON structure (figure_kind, labeled_givens, etc.) can be preserved; only the container (chart_specifications array vs figure_spec object) changes."
+      },
+      {
+        "file": "python/tracer_kb/rlvr_physics/figure_render.py",
+        "name": "render_case_figure",
+        "role": "current use_image rendering function",
+        "lines": "124-138",
+        "action": "remove",
+        "detail": "When use_image is unified into chart pipeline, this function becomes redundant. The chart rendering via _render_chart (or a new unified image renderer) will handle both TYPE-A data plots (matching _data_plot) and TYPE-B apparatus diagrams (matching _schematic). The schematic logic (_schematic function, lines 85-121) should be ported into the unified chart renderer or kept as a helper."
+      },
+      {
+        "file": "python/tracer_kb/rlvr_physics/figure_render.py",
+        "name": "_data_plot",
+        "role": "apparatus/data figure rendering helper",
+        "lines": "62-82",
+        "action": "keep",
+        "detail": "Renders data plots with grid, log scales, vertical lines at given values. This logic is useful for TYPE-A images. When unified, should be called from the new unified image renderer for data-plot-role specs."
+      },
+      {
+        "file": "python/tracer_kb/rlvr_physics/figure_render.py",
+        "name": "_schematic",
+        "role": "apparatus/setup diagram rendering helper",
+        "lines": "85-121",
+        "action": "keep",
+        "detail": "Renders apparatus diagrams (FREE_BODY, FIELD_MAP, CIRCUIT, RAY_OPTICS, GEOMETRY, LATTICE). This logic is useful for TYPE-B images. When unified, should be called from the new unified image renderer for apparatus-role specs."
+      },
+      {
+        "file": "python/tracer_kb/rlvr_physics/figure_render.py",
+        "name": "_norm_givens, _fmt, _callout",
+        "role": "figure label formatting helpers",
+        "lines": "29-59",
+        "action": "keep",
+        "detail": "Utilities for normalizing and formatting labeled_givens. Can be reused by unified image renderer."
+      }
+    ],
+    "contracts": "\n_render_chart (~line 1776): saves chart_specifications entry's python_code to a .py file (~1820), executes it in a SUBPROCESS (matplotlib isolation), the code calls plt.savefig(OUTPUT_PATH) -> charts/<id>.png. contract: LLM emits matplotlib python_code -> saved .py (inspectable) -> subprocess exec -> PNG. THIS pattern is exactly what use_image needs for TYPE-A experimental data plots. For unified design: (1) extend chart_specifications to include use_image role, (2) repurpose _render_chart or create parallel image_render that handles both chart (python_code) and figure (schematic) modes; (3) ALWAYS save inspectable .py files alongside PNGs. savefig contract: OUTPUT_PATH injected into preamble, code calls plt.savefig(OUTPUT_PATH, ...), file must exist after subprocess completes.\"\n",
+    "notes": "SUMMARY: The unification requires changing how enable_charts gates are applied. Currently enable_charts ALONE gates: _split_chart_inputs -> _prepare_audit_gt -> _widen_chart_extraction_tolerance -> _verify_chart_only_inputs -> chart rendering in post_process_enrichment. use_image is SEPARATE: only triggers render_case_figure (figure_render.py) and a use_image violation check. TO UNIFY: (1) Change _prepare_audit_gt signature to accept both enable_charts AND use_image flags; when either is True, split inputs and populate chart_only_inputs. (2) Change all callers of _prepare_audit_gt (run_combined_case:2232, run_one_case:2420) to pass use_image from physics_ctx.opts. (3) Remove figure_spec rendering block from post_process_enrichment (1917-1938); extend chart_specs rendering (1876-1915) to also iterate case_result.get('figure_spec') when use_image=True, using the same _render_chart or a unified image renderer. (4) Pass use_image flag (from physics_ctx.opts or derived from case_result keys) to post_process_enrichment so it knows when to render images. (5) System prompt section 10 stays mostly intact (figure_spec rules are good), but update explanation to reference chart_specifications instead of standalone figure_spec. (6) Remove render_case_figure call; port _data_plot and _schematic logic into unified renderer or keep as helpers. Result: figure_spec values (labeled_givens) treated as chart_only_inputs, verified via C15, tolerance-widened like chart extractions, and rendered deterministically via subplot + matplotlib instead of ad-hoc figure_render.py. Data-only, never GT outputs."
+  },
+  "chartDetail": {
+    "contracts": "## CHART PIPELINE REUSABLE CONTRACTS\n\n### 1. `_render_chart(spec: dict, charts_dir: Path, verbose: bool = True) -> str | None` (~line 1776)\n\n**Python code contract:**\n- LLM must emit `python_code` field in chart_specification entry containing valid matplotlib code\n- The code MUST call `plt.savefig(OUTPUT_PATH, ...)` to produce the image\n- `OUTPUT_PATH` is injected as a preamble before the code runs:\n  ```python\n  OUTPUT_PATH = r\"{out_path}\"  # where out_path = charts_dir / f\"{chart_id}.png\"\n  full_code = preamble + code\n  ```\n- Code execution: subprocess isolation via `subprocess.run([sys.executable, tmp_file], capture_output=True, timeout=60)`\n- Temp .py file: created in charts_dir, deleted after execution (finally block)\n- **Saved artifact:** `charts/{chart_id}.py` is persisted for auditability alongside PNG (line 1820-1821)\n\n**Return value:**\n- Success: `\"charts/{chart_id}.png\"` (relative path)\n- Failure (non-zero returncode, missing PNG, timeout, exception): `None`\n\n**Error handling:**\n- `returncode != 0`: logs stderr[:200] if verbose, returns None\n- PNG doesn't exist after code runs: logs warning if verbose, returns None\n- `subprocess.TimeoutExpired`: logs warning, returns None (60s timeout per line 1809)\n- Generic `Exception`: catches any other error, logs if verbose, returns None\n- Finally block always deletes temp file regardless of outcome\n\n**Verbose logging:**\n- On success: `\"chart {chart_id} -> {out_name}\"`\n- On render failure: `\"WARN: chart {chart_id} render failed: {result.stderr[:200]}\"`\n- On missing PNG: `\"WARN: chart {chart_id} code ran but {out_name} not created\"`\n- On timeout: `\"WARN: chart {chart_id} timed out (60s)\"`\n- On exception: `\"WARN: chart {chart_id} error: {e}\"`\n\n---\n\n### 2. chart_specifications Entry Schema (LLM response structure)\n\nEach entry in the `chart_specifications` array (emitted by LLM when `enable_charts=True`):\n\n```json\n{\n  \"chart_id\": \"<string, used as filename; no extension>\",\n  \"title\": \"<string, display name for the chart>\",\n  \"python_code\": \"<string, valid matplotlib code that calls plt.savefig(OUTPUT_PATH, ...)>\",\n  \"role\": \"data_source|stressor\",\n  \"chart_type\": \"<optional string, semantic type: e.g. scatter, line, histogram>\",\n  ...other optional fields...\n}\n```\n\n**Fields consumed by pipeline:**\n1. **`chart_id`** — used for filename: `charts/{chart_id}.png` and `charts/{chart_id}.py`. Required for identity and audit trail.\n2. **`python_code`** — the matplotlib code. Must be non-empty and must call `plt.savefig(OUTPUT_PATH, ...)` where OUTPUT_PATH is injected.\n3. **`role`** — one of `\"data_source\"` or `\"stressor\"`:\n   - `\"data_source\"`: the chart contains a `chart_only_inputs` value that the model must extract by reading the chart axes visually\n   - `\"stressor\"`: the chart shows misleading/incorrect values designed to trap the model\n   - At least one chart must have `role: \"data_source\"`\n4. **`title`** — shown in markdown links: `![{title}]({rel_path})`; optional but recommended\n5. **`chart_type`** — semantic description (not consumed by render, used in case_metadata summary at line 1719)\n\n**Fields NOT directly consumed by _render_chart but used downstream:**\n- Metadata (summary written to case_metadata.json at lines 1715-1724 for audit/inspection)\n\n---\n\n### 3. `_split_chart_inputs(leaf_inputs: dict) -> tuple[dict, dict]` (~line 927)\n\n**Decision logic — marks which inputs are \"chart-only\":**\n- Scans all leaf_inputs (given numeric quantities from ground_truth.json)\n- Picks **at most ONE** input whose name matches keywords from `_CHART_KEYWORDS` (line 826-829)\n- Keywords (priority order, first match wins):\n  ```python\n  _CHART_KEYWORDS = (\n      \"volatility\", \"vol\", \"spread\", \"yield\", \"rate\", \"price\",\n      \"premium\", \"index\", \"beta\", \"sigma\",\n  )\n  ```\n- Match is case-insensitive substring in the parameter key name (e.g., \"volatility\" in \"volatility-2\", or \"price\" in \"asset_price\")\n- Earlier keywords in the tuple have higher priority (first match breaks the loop)\n\n**Returns:**\n- `(chart_only, remaining_text)` where:\n  - `chart_only`: dict with single key-value (the one matched input) or empty dict (no match)\n  - `remaining_text`: dict with all other leaf_inputs\n\n**When it's called:**\n- AFTER prose generation in `_prepare_audit_gt(gt_json, enable_charts=True)` at line 918\n- This is deterministic post-hoc; the LLM is NOT told which inputs will be chart_only at generation time\n- The split happens ONLY when `enable_charts=True`\n\n**Critical usage:**\n- The chart_only value MUST appear in a `role=\"data_source\"` chart's python_code (verified by C15 audit)\n- The chart_only value MUST NOT appear in any text table, exhibit, or narrative in prompt_md\n\n---\n\n### 4. `_verify_chart_only_inputs(case_result, chart_only_inputs, verbose) -> list[str]` (~line 832)\n\n**Verification logic — C15 audit check:**\n- For each chart_only key-value pair, searches for the value in all data_source chart python_code\n- Collects all data_source chart code: concatenates `spec.get(\"python_code\", \"\")` for entries where `spec.get(\"role\") == \"data_source\"` (lines 846-848)\n- **Search candidates** (line 861-864) — looks for the numeric value in multiple forms to handle conversions:\n  ```python\n  candidates = [\n      f\"{val}\", f\"{val:.4f}\", f\"{val:.6f}\",\n      f\"{val * 100:.2f}\", f\"{val * 100:.1f}\", f\"{val * 100:.4f}\",\n  ]\n  ```\n  Examples: if val=0.0181, searches for \"0.0181\", \"0.0181\" (4dp), \"0.0181\" (6dp), \"1.81\", \"1.8\", \"1.8100\" (percentage forms)\n- Returns list of violation strings (empty = all OK)\n\n**Violations (audit C15):**\n- No data_source chart exists: `\"C15: chart_only input {k}={v} has no data_source chart\"`\n- Value not found in any data_source chart code: `\"C15: chart_only input {key}={val} not found in data_source chart code\"`\n- Logs warning to stderr if verbose and value not found\n\n---\n\n### 5. `_widen_chart_extraction_tolerance(rubric_json, chart_only_inputs) -> dict` (~line 873)\n\n**Tolerance remapping for chart-read values:**\n- For each rubric item with `check_type == \"extraction\"`:\n  - Matches it to a chart_only input by checking if any chart_only param_key appears in the item's:\n    - `description` field (case-insensitive substring)\n    - `source_constraint_id` field (case-insensitive substring)\n  - Example: if chart_only_inputs has key \"volatility\", matches an item whose description contains \"volatility\" or source_constraint_id contains \"volatility\"\n- If matched, converts the item to:\n  ```json\n  {\"check_type\": \"chart_extraction\", \"tolerance\": 0.01, ...other_fields...}\n  ```\n  (see lines 896-901)\n\n**Rationale:**\n- Chart values are read visually (OCR/image extraction), so they need wider tolerance (0.01 = 1%) than text-extracted values (default 1e-4)\n- Audit logic (lines 888-904): constructs new_items list, modifies matched items in-place, returns modified rubric\n\n**Fields used:**\n- Input: `rubric_json[\"items\"]` (list of rubric entries)\n- Key matching: `item[\"description\"]`, `item[\"source_constraint_id\"]`\n- Output: item updated with new `check_type` and `tolerance` if matched\n\n---\n\n### 6. Integration Points in Pipeline\n\n**Flow in run_combined_case (lines 2212-2240):**\n1. **Line 2213:** `generate_case_prose(...)` → LLM generates case_result with optional `chart_specifications`\n2. **Line 2228:** `post_process_enrichment(case_result, folder, enable_charts=True)` → calls `_render_chart` for each spec (lines 1875-1924)\n   - Renders PNG to `charts/{chart_id}.png`\n   - Persists python_code to `charts/{chart_id}.py`\n   - Inserts markdown image links into prompt_md\n3. **Line 2232:** `_prepare_audit_gt(gt_json, enable_charts=True)` → deterministically splits chart_only_inputs from inputs (line 918 calls _split_chart_inputs)\n4. **Line 2234-2235:** `_widen_chart_extraction_tolerance(rubric_json, audit_gt[\"chart_only_inputs\"])` → adjusts rubric tolerance to 0.01 for chart extractions\n5. **Line 2238-2239:** `_verify_chart_only_inputs(case_result, audit_gt[\"chart_only_inputs\"])` → programmatic C15 check before audit\n6. **Line 2241:** `audit_and_fix(...)` receives audit_gt (which has chart_only_inputs separated) for audit checks (C2 ignores chart_only, C15 checks them)\n\n**Key: enable_charts flag gates the entire pipeline:**\n- LLM is told to emit chart_specifications when enable_charts=True (line 1147 in build_user_msg)\n- Chart rendering only happens if enable_charts=True (line 1875-1876)\n- Chart_only_inputs split only happens if enable_charts=True (line 913 in _prepare_audit_gt)\n- C15 audit check only runs if enable_charts=True (line 2238)",
+    "touchpoints": [
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "_render_chart",
+        "role": "renderer",
+        "action": "keep",
+        "lines": "1776-1834",
+        "detail": "Core subprocess-isolated matplotlib execution with OUTPUT_PATH injection, temp file management, PNG persistence, and python_code auditability artifact. All error modes (returncode, missing PNG, timeout, exceptions) return None with optional verbose logging."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "_split_chart_inputs",
+        "role": "logic",
+        "action": "keep",
+        "lines": "927-952",
+        "detail": "Deterministic post-hoc split: keyword-priority matching on leaf_inputs to mark at most one as chart_only. Keywords priority order: volatility, vol, spread, yield, rate, price, premium, index, beta, sigma. Returns (chart_only_dict, remaining_dict)."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "_CHART_KEYWORDS",
+        "role": "constant",
+        "action": "keep",
+        "lines": "826-829",
+        "detail": "Priority-ordered tuple of keywords for chart_only input identification. First match (case-insensitive substring) wins."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "_verify_chart_only_inputs",
+        "role": "auditor",
+        "action": "keep",
+        "lines": "832-870",
+        "detail": "C15 check: verifies each chart_only value appears in a data_source chart's python_code. Searches raw, 4dp, 6dp, and percentage-form candidates. Returns list of violation strings (empty if OK)."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "_widen_chart_extraction_tolerance",
+        "role": "tolerance",
+        "action": "keep",
+        "lines": "873-904",
+        "detail": "Maps chart_only param_keys to rubric extraction items by substring match in description/source_constraint_id. Sets tolerance=0.01 (1%) and check_type=chart_extraction for matched items. Handles unit conversion and OCR imprecision."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "_prepare_audit_gt",
+        "role": "split",
+        "action": "keep",
+        "lines": "907-924",
+        "detail": "Wrapper: calls _split_chart_inputs only when enable_charts=True. Returns gt_json with separated chart_only_inputs field (or unchanged if enable_charts=False or no match). C2 audit ignores chart_only; C15 checks them."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "chart_specifications schema (LLM response)",
+        "role": "schema",
+        "action": "keep",
+        "lines": "1715-1724",
+        "detail": "LLM emits chart_specifications array. Each entry requires: chart_id (filename), python_code (matplotlib code), role (data_source|stressor). Optional: title, chart_type. Case_metadata writes summary (chart_id, title, role, file path)."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "build_user_msg enable_charts instruction",
+        "role": "prompt",
+        "action": "keep",
+        "lines": "1147",
+        "detail": "LLM is told to emit chart_specifications when enable_charts=True. Instructions: MUST include at least one data_source chart, values in chart_only_inputs MUST appear ONLY in charts (not text), roles: data_source or stressor, no ASCII art, PNG only."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "post_process_enrichment chart rendering",
+        "role": "integration",
+        "action": "keep",
+        "lines": "1870-1915",
+        "detail": "Calls _render_chart for each spec when chart_specs is non-empty. Inserts image links into prompt_md. Skips insertion if chart already in prompt_md. Logs chart success; drops charts with no prompt reference if enable_charts=False."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\scripts\\generate_rlvr_cases_physics.py",
+        "name": "run_combined_case chart pipeline orchestration",
+        "role": "orchestrator",
+        "action": "keep",
+        "lines": "2212-2240",
+        "detail": "Phase 1: prose generation. Phase 1b: render charts via post_process_enrichment. Phase 2: audit with chart_only verification via _prepare_audit_gt, _widen_chart_extraction_tolerance, _verify_chart_only_inputs before audit_and_fix."
+      },
+      {
+        "file": "C:\\Users\\ISR831\\Documents\\git\\tracer-iii\\config\\rcgs_v2_system_prompt_physics.md",
+        "name": "system prompt JSON output schema",
+        "role": "spec",
+        "action": "keep",
+        "lines": "170-184",
+        "detail": "LLM output schema (section 11): lists fields including optional chart_specifications NOT defined in schema. figure_spec is explicitly specified; chart_specifications is implicit/generated per enable_charts flag (section 10 covers use_image figure_spec instead)."
+      }
+    ],
+    "notes": "## CRITICAL INSIGHTS FOR PHYSICS IMAGE DESIGN\n\n1. **Two separate paths:** \n   - `chart_specifications` (enable_charts): LLM-generated matplotlib code → subprocess render → PNG + auditable .py → chart_only_inputs verification\n   - `figure_spec` (use_image): LLM-generated structural spec → render_case_figure() → figures/figure_1.png → no auditable code artifact\n\n2. **chart_only_inputs determination is DETERMINISTIC POST-HOC:**\n   - NOT specified upfront to LLM\n   - Computed AFTER prose by _split_chart_inputs based on keyword matching\n   - Only one input marked chart_only (keyword priority)\n   - LLM is free to emit chart_specifications without knowing which value will be designated chart_only\n\n3. **Chart pipeline contracts are reusable for physics images:**\n   - `_render_chart` subprocess isolation pattern is production-ready for matplotlib injection\n   - Auditable code artifact (.py file) alongside PNG is crucial for transparency\n   - Tolerance widening (0.01) handles OCR imprecision automatically via check_type=chart_extraction\n   - C15 programmatic verification (value in data_source chart code) is a strong integrity check\n\n4. **For TYPE-A (observational data plots) vs TYPE-B (apparatus diagrams):**\n   - TYPE-A (real data model reads): uses chart_specifications pipeline with data_source role, chart_only_inputs extraction, tolerance 0.01\n   - TYPE-B (setup diagrams with labeled inputs): could use same pipeline but with role=stressor or data_source, labeled_givens as metadata, tolerance depends on whether model extracts values\n   - Both emit python_code (matplotlib) not figure_spec (static structural object)\n\n5. **Audit rules relevant to physics redesign:**\n   - C2: text inputs MUST be in prompt_md (chart_only values exempted, checked by C15 instead)\n   - C15: each chart_only value must be found in a data_source chart's python_code (substring search with unit conversions)\n   - C8-1: rendered figure must exist (checked deterministically pre-audit)\n   - C8-2: no GT output values in figure labels (scrubbed by _strip_figure_gt_leaks)"
+  }
+}

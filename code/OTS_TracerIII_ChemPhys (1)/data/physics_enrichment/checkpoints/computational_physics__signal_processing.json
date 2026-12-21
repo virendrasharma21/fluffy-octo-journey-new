@@ -1,0 +1,631 @@
+[
+  {
+    "function_name": "power_spectral_density_welch",
+    "function_context": "Estimates the one-sided power spectral density of a real wide-sense-stationary signal using Welch's method of averaging windowed, overlapping segment periodograms via scipy.signal.welch.",
+    "params": {
+      "fs": {
+        "precise_description": "Uniform sampling frequency of the time-domain record in hertz (samples per second). It sets the time step dt=1/fs, the Nyquist frequency fs/2 (upper edge of the returned one-sided spectrum), the bin spacing fs/nperseg, and the per-Hz PSD density normalization.",
+        "canonical_names": [
+          "sampling frequency f_s",
+          "sample rate"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the Nyquist frequency fs/2 (this is the full sample rate)",
+          "not the frequency-bin resolution Delta_f=fs/nperseg",
+          "not the signal's physical frequency content",
+          "not an angular frequency (this is cyclic, in Hz)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "positive sample rate in Hz; must exceed twice the maximum signal frequency"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000000000000000,
+          "note": "extreme acquisition rates from geophysics to high-speed digitizers"
+        },
+        "invalid_conditions": [
+          "fs \u003c= 0",
+          "fs below 2*f_max (aliasing)"
+        ]
+      },
+      "nperseg": {
+        "precise_description": "Number of time samples per Welch segment (window length), dimensionless integer count. It governs the bias-variance tradeoff: larger gives finer frequency resolution Delta_f=fs/nperseg but fewer averaged segments and noisier PSD; smaller gives smoother, lower-variance, coarser-resolution estimates. Default 256.",
+        "canonical_names": [
+          "segment length nperseg",
+          "window length"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the total record length N (this is one segment)",
+          "not the overlap noverlap (scipy defaults overlap to nperseg//2)",
+          "not the FFT length nfft (defaults equal to nperseg)",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 8,
+          "max": 1048576,
+          "note": "positive integer, typically \u003c= record length N"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 16777216,
+          "note": "very short or very long segments; nperseg\u003eN triggers scipy fallback to N"
+        },
+        "invalid_conditions": [
+          "nperseg \u003c= 0",
+          "non-integer",
+          "nperseg far exceeding signal length"
+        ]
+      },
+      "x_signal": {
+        "precise_description": "Real-valued 1D array of uniformly sampled time-domain amplitudes drawn from an assumed wide-sense-stationary process, sampled at fs. Its physical units are arbitrary (volts, m/s^2, strain, counts) and set the PSD amplitude units (signal_units^2/Hz). Its length N together with nperseg fixes the number of averaged segments.",
+        "canonical_names": [
+          "time series x[n]",
+          "signal samples"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a frequency-domain spectrum (this is time-domain)",
+          "not the autocorrelation sequence",
+          "not already windowed (welch applies the window internally)",
+          "not necessarily zero-mean (DC bias appears at f=0)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary real amplitudes in signal units"
+        },
+        "edge_range": {
+          "min": -1e+38,
+          "max": 1e+38,
+          "note": "near floating-point limits"
+        },
+        "invalid_conditions": [
+          "contains NaN/Inf",
+          "length shorter than nperseg yields degenerate single-segment estimate",
+          "complex input changes one-sided assumption"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The signal must be wide-sense stationary over the record for the PSD to be a meaningful frequency-independent variance distribution.",
+        "binding": "soft",
+        "variables_bound": [
+          "x_signal"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the signal is wide-sense stationary (statistics constant over the record)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Sampling must satisfy the Nyquist criterion fs \u003e 2*f_max to avoid aliasing of power into the band.",
+        "binding": "hard",
+        "variables_bound": [
+          "fs",
+          "x_signal"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect the Nyquist criterion fs\u003e2*f_max (no aliasing assumed)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "nperseg should be no larger than the record length N for genuine segment averaging to occur.",
+        "binding": "soft",
+        "variables_bound": [
+          "nperseg",
+          "x_signal"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is nperseg less than or equal to the signal length so averaging is possible? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "nperseg \u003e= N collapses to a single high-variance periodogram",
+      "fs-\u003e0 makes Delta_f undefined and PSD normalization diverges",
+      "constant (DC) signal gives a spike at f=0 and ~0 elsewhere",
+      "very small nperseg over-smooths and hides narrow lines",
+      "pure tone at exactly a bin center gives a clean peak; off-center tone leaks into neighboring bins"
+    ]
+  },
+  {
+    "function_name": "discrete_fourier_transform_1d",
+    "function_context": "Computes a single complex DFT coefficient X_k = sum_n x_n exp(-2*pi*i*k*n/N) for one chosen frequency-bin index k of a length-N uniformly sampled signal, using the unnormalized forward convention.",
+    "params": {
+      "k_index": {
+        "precise_description": "Dimensionless integer frequency-bin index selecting which spectral component to evaluate; it maps to physical frequency f_k=k*f_s/N and angular frequency 2*pi*k*f_s/N. Conventionally ranges 0..N-1 (k=0 is DC, k near N/2 is Nyquist, N/2\u003ck\u003cN maps to negative/aliased frequencies); periodic mod N.",
+        "canonical_names": [
+          "frequency-bin index k",
+          "DFT bin number"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical frequency in Hz (this is a dimensionless bin index)",
+          "not the sample/time index n (k indexes frequency)",
+          "not the number of bins N",
+          "not an angular frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "integer bin index, conventionally 0..N-1 but periodic"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "negative or \u003eN values are valid by mod-N periodicity"
+        },
+        "invalid_conditions": [
+          "non-integer index produces a non-DFT evaluation"
+        ]
+      },
+      "x_signal": {
+        "precise_description": "Length-N array of uniformly sampled real or complex time-domain amplitudes x_n (n=0..N-1). Its arbitrary physical units (volts, meters, pressure, counts) are inherited by the output coefficient; N is taken as len(x_signal) and defines the basis size and implicit rectangular window.",
+        "canonical_names": [
+          "time series x[n]",
+          "signal samples"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a frequency-domain spectrum (this is the time-domain input)",
+          "not the autocorrelation",
+          "not pre-windowed (rectangular window implied)",
+          "not necessarily real (complex input allowed, breaks Hermitian symmetry)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary complex/real amplitudes in signal units"
+        },
+        "edge_range": {
+          "min": -1e+38,
+          "max": 1e+38,
+          "note": "near floating-point limits"
+        },
+        "invalid_conditions": [
+          "empty array (N=0) yields division by zero",
+          "contains NaN/Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Signal must be uniformly sampled for the standard DFT kernel to apply; non-uniform sampling requires a NUDFT.",
+        "binding": "hard",
+        "variables_bound": [
+          "x_signal"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume uniform sampling of the signal? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "For real-valued input the spectrum is Hermitian: X_{N-k}=conj(X_k).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "x_signal",
+          "k_index"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "If the input is real, did the answer respect Hermitian symmetry X_{N-k}=conj(X_k)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Signal should be band-limited below Nyquist (f_s/2) to avoid aliasing per Nyquist-Shannon.",
+        "binding": "soft",
+        "variables_bound": [
+          "x_signal"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the signal is band-limited below Nyquist? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "k_index=0 returns the sum of samples (N times the mean, DC term)",
+      "k_index a multiple of N reduces to the DC term by periodicity",
+      "N=1 returns x_0 for any k",
+      "finite N causes spectral leakage (Dirichlet/sinc kernel) for off-bin tones",
+      "k=N/2 (even N) gives the Nyquist component"
+    ]
+  },
+  {
+    "function_name": "convolution_theorem_fft",
+    "function_context": "Performs fast linear (full-mode) convolution of two real sequences via the convolution theorem: zero-pad both to N=L1+L2-1, FFT each, multiply, inverse-FFT, and take the real part.",
+    "params": {
+      "f_signal": {
+        "precise_description": "1D real-valued array of length L1 acting as the LTI-system input / source waveform / first convolution operand. Samples carry the physical signal amplitude in arbitrary units; internally zero-padded to N=L1+L2-1 before forward FFT. Uniform sample spacing is assumed.",
+        "canonical_names": [
+          "input signal x[n]",
+          "source sequence f"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the impulse response/kernel (that is g_kernel)",
+          "not a frequency-domain spectrum (time/space domain)",
+          "not the convolution output",
+          "not already zero-padded by the caller"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary real amplitudes in signal units"
+        },
+        "edge_range": {
+          "min": -1e+38,
+          "max": 1e+38,
+          "note": "near floating-point limits"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "contains NaN/Inf",
+          "complex input leaves nonzero imaginary part discarded by np.real"
+        ]
+      },
+      "g_kernel": {
+        "precise_description": "1D real-valued array of length L2 playing the role of the system impulse response h, point-spread function, Green's function, smoothing window, or FIR filter taps. Its DFT is the transfer/frequency response (magnitude=gain, phase=delay). Zero-padded to N=L1+L2-1; if normalized to unit sum it preserves signal units and area.",
+        "canonical_names": [
+          "impulse response h[n]",
+          "convolution kernel g"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the input signal (that is f_signal)",
+          "not a frequency-domain transfer function H (that is its DFT)",
+          "not the cross-correlation (kernel is not time-reversed here)",
+          "not necessarily normalized to unit sum"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary real kernel taps; often nonnegative for smoothing"
+        },
+        "edge_range": {
+          "min": -1e+38,
+          "max": 1e+38,
+          "note": "near floating-point limits"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "contains NaN/Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Both sequences are zero-padded to N=L1+L2-1 so the circular DFT product equals the linear convolution without wraparound aliasing.",
+        "binding": "hard",
+        "variables_bound": [
+          "f_signal",
+          "g_kernel"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer pad to L1+L2-1 to obtain linear (not circular) convolution? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both sequences must be sampled on the same uniform grid for the convolution to be physically meaningful; the result must be multiplied by dt for a continuous-integral convolution.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_signal",
+          "g_kernel"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a shared uniform sample grid (and note the dt scaling for continuous convolution)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Output units are (f_signal units)*(g_kernel units)*(sample spacing); only a unit-sum kernel preserves signal units.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_signal",
+          "g_kernel"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer correctly account for the product-of-units (and dt) in the convolution output? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "length-1 kernel scales the signal (pure gain)",
+      "delta-function kernel returns the signal shifted",
+      "first and last L2-1 samples are partial-overlap edge transients",
+      "real-input imaginary roundoff is stripped by np.real",
+      "empty input yields length -1 padding error",
+      "very large N benefits from power-of-two FFT sizing"
+    ]
+  },
+  {
+    "function_name": "wiener_khinchin_psd",
+    "function_context": "Computes the power spectral density of a wide-sense-stationary process as the magnitude of the FFT of its autocorrelation sequence, per the Wiener-Khinchin theorem S=|FFT(R)|.",
+    "params": {
+      "autocorrelation": {
+        "precise_description": "Discrete autocorrelation sequence R[n]=\u003cx[k]x[k+n]\u003e of a wide-sense-stationary signal at uniform lag spacing. For a real process R is real and even with R[0] the maximum equal to the mean-square power/variance and |R[n]|\u003c=R[0]. Units are signal-amplitude-squared (e.g. V^2); lag spacing sets the output frequency resolution and Nyquist range.",
+        "canonical_names": [
+          "autocorrelation function R(tau)",
+          "autocorrelation sequence R[n]"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the raw time series x[n] (this is its lag correlation)",
+          "not the cross-correlation between two signals",
+          "not the power spectral density itself (that is the output)",
+          "not the covariance of unrelated samples (this is at varying lag)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "real values with |R[n]|\u003c=R[0]; R[0]\u003e=0 is the variance"
+        },
+        "edge_range": {
+          "min": -1e+38,
+          "max": 1e+38,
+          "note": "near floating-point limits"
+        },
+        "invalid_conditions": [
+          "|R[n]| \u003e R[0] (violates positive-definiteness)",
+          "negative R[0]",
+          "contains NaN/Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The underlying process must be wide-sense stationary so that the autocorrelation depends only on lag and the Wiener-Khinchin theorem applies.",
+        "binding": "hard",
+        "variables_bound": [
+          "autocorrelation"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the process is wide-sense stationary (autocorrelation lag-only)? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "For a real WSS process R is real and even, guaranteeing a real non-negative spectral density (Bochner's theorem); the np.abs only removes numerical roundoff imaginary parts.",
+        "binding": "soft",
+        "variables_bound": [
+          "autocorrelation"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat R as real and even, yielding a non-negative PSD? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Integrating the PSD over frequency recovers R[0], the total mean-square power/variance (Parseval).",
+        "binding": "soft",
+        "variables_bound": [
+          "autocorrelation"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect that band-integrated PSD equals R[0] (total variance)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "a delta-like R (white noise) yields a flat spectrum",
+      "exponentially decaying R yields a Lorentzian PSD",
+      "R[0] alone (no lags) gives a constant spectrum",
+      "finite/truncated R causes spectral leakage and possible negative dips suppressed by np.abs",
+      "zero array yields zero PSD"
+    ]
+  },
+  {
+    "function_name": "aliasing_frequency",
+    "function_context": "Computes the apparent baseband (aliased) frequency of a sampled sinusoid as the absolute distance from its true frequency to the nearest integer multiple of the sampling rate: |f_signal - round(f_signal/f_sampling)*f_sampling|.",
+    "params": {
+      "f_sampling": {
+        "precise_description": "Uniform sampling rate of the acquisition system in hertz (samples per second). It is strictly positive and is the denominator in f_signal/f_sampling; it sets the spectral period and the Nyquist frequency f_sampling/2. Oversampling (larger f_sampling) shrinks the alias until f_signal\u003c=f_sampling/2 gives no aliasing.",
+        "canonical_names": [
+          "sampling frequency f_s",
+          "sample rate"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the Nyquist frequency f_sampling/2",
+          "not the signal frequency being sampled (that is f_signal)",
+          "not the returned alias frequency",
+          "not an angular sampling rate"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000000000000,
+          "note": "strictly positive sampling rate in Hz"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000000000,
+          "note": "extreme low/high sample rates"
+        },
+        "invalid_conditions": [
+          "f_sampling \u003c= 0 (division by zero / unphysical)"
+        ]
+      },
+      "f_signal": {
+        "precise_description": "True physical frequency of the continuous-time sinusoid being sampled, in hertz. Its sign is irrelevant because of even spectral symmetry and the absolute value, so the alias depends only on |f_signal|. Values above the Nyquist frequency f_sampling/2 are the ones that fold into baseband.",
+        "canonical_names": [
+          "true signal frequency f",
+          "input tone frequency"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the aliased/observed frequency (that is the output)",
+          "not the sampling rate (that is f_sampling)",
+          "not the Nyquist frequency",
+          "not an angular frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "nonnegative true frequency in Hz; can exceed Nyquist (folds)"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "negative values fold to their absolute baseband image"
+        },
+        "invalid_conditions": [
+          "NaN/Inf input"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Sampling rate must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "f_sampling"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_sampling \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "If f_signal \u003c= f_sampling/2 (below Nyquist) no aliasing occurs and the function returns f_signal unchanged.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "f_signal",
+          "f_sampling"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(f_signal) \u003c= f_sampling / 2"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Assumes ideal instantaneous (impulse) sampling of a pure tone with no anti-alias filtering.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_signal",
+          "f_sampling"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume ideal impulse sampling of a pure tone (no anti-alias filter)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "f_signal exactly at a multiple of f_sampling aliases to 0 (DC)",
+      "f_signal exactly at Nyquist (f_sampling/2) returns f_sampling/2",
+      "result always lies in [0, f_sampling/2]",
+      "f_sampling-\u003e0 gives division by zero",
+      "negative f_signal folds via absolute value to its positive baseband image"
+    ]
+  },
+  {
+    "function_name": "zero_padding_interpolation",
+    "function_context": "Appends N*(pad_factor-1) trailing zeros to a length-N signal so a subsequent FFT samples the same DTFT on a pad_factor-times denser frequency grid, increasing bin density without adding true spectral resolution.",
+    "params": {
+      "pad_factor": {
+        "precise_description": "Dimensionless integer oversampling factor (\u003e=1) by which the record length is multiplied: appends N*(pad_factor-1) zeros so total length becomes N*pad_factor. pad_factor=1 returns the signal unchanged; larger values give finer post-FFT bin spacing f_s/(N*pad_factor); powers of two are preferred for radix-2 FFT efficiency.",
+        "canonical_names": [
+          "padding/oversampling factor",
+          "zero-pad multiplier"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the FFT length (that is N*pad_factor)",
+          "not a measure of true spectral resolution (it only adds bin density)",
+          "not the original record length N",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 65536,
+          "note": "integer \u003e= 1; powers of two preferred"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1048576,
+          "note": "very large oversampling for fine zoom"
+        },
+        "invalid_conditions": [
+          "pad_factor \u003c 1 (negative padding length)",
+          "non-integer"
+        ]
+      },
+      "signal": {
+        "precise_description": "Input 1D array of N uniformly sampled real or complex amplitudes (voltage, pressure, displacement, I/Q samples) at sampling rate f_s. Its length N and sample spacing set the observation time T=N/f_s and hence the true resolution limit delta_f~1/T. Arbitrary amplitude units are preserved in the output.",
+        "canonical_names": [
+          "time series x[n]",
+          "input signal"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a frequency-domain spectrum (time-domain input)",
+          "not already padded",
+          "not the autocorrelation",
+          "not a windowed segment (rectangular window of length N implied)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary real/complex amplitudes in signal units"
+        },
+        "edge_range": {
+          "min": -1e+38,
+          "max": 1e+38,
+          "note": "near floating-point limits"
+        },
+        "invalid_conditions": [
+          "empty array (N=0)",
+          "contains NaN/Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "pad_factor must be an integer \u003e= 1 so the appended-zero count N*(pad_factor-1) is nonnegative.",
+        "binding": "hard",
+        "variables_bound": [
+          "pad_factor"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "pad_factor \u003e= 1"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Zero-padding increases only frequency sampling density, not true resolution, which remains fixed by the observation time T=N/f_s (Rayleigh/Fourier limit).",
+        "binding": "soft",
+        "variables_bound": [
+          "signal",
+          "pad_factor"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer correctly distinguish increased bin density from true spectral resolution (no resolution gain from zeros)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "The signal is assumed identically zero outside its original support (one-sided rectangular window), so leakage/sidelobe structure is preserved and merely interpolated.",
+        "binding": "soft",
+        "variables_bound": [
+          "signal"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the signal is zero outside its original length-N support? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "pad_factor=1 returns the original signal unchanged",
+      "pad_factor=0 would request negative padding (invalid)",
+      "large pad_factor gives smooth periodic-sinc interpolation but no new spectral information",
+      "empty input yields empty output",
+      "non-power-of-two N*pad_factor still works but is less FFT-efficient"
+    ]
+  }
+]

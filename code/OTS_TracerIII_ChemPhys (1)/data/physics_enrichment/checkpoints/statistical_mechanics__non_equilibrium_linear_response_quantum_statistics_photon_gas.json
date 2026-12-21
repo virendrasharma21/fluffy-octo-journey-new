@@ -1,0 +1,747 @@
+[
+  {
+    "function_name": "kubo_formula_conductivity",
+    "function_context": "Computes the DC or real-part AC electrical conductivity (S/m) via the Green-Kubo cosine Fourier-transform time integral of the equilibrium current-density autocorrelation function scaled by V/(k_B*T).",
+    "params": {
+      "T": {
+        "precise_description": "Absolute equilibrium (thermostat) temperature of the canonical ensemble in kelvin, setting the thermal energy scale k_B*T in the fluctuation-dissipation prefactor V/(k_B*T). Appears in the denominator so larger T at fixed current fluctuations yields lower inferred conductivity.",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a period or kinetic energy despite symbol T",
+          "not a relaxation/scattering time (that is tau, the acf decay constant)",
+          "not the time grid t_array",
+          "not Celsius temperature"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "positive absolute temperature in K; equilibrium thermostat setting"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000,
+          "note": "ultracold to warm-dense-matter / plasma regimes"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (unphysical negative or zero absolute temperature, division by zero)"
+        ]
+      },
+      "V": {
+        "precise_description": "System (simulation cell or sample) volume in cubic metres entering the prefactor V/(k_B*T) for the current-DENSITY convention, converting per-volume current fluctuations into an intensive bulk conductivity. Must be the volume consistent with the normalization used for current_acf.",
+        "canonical_names": [
+          "volume V",
+          "system volume"
+        ],
+        "source_type": "defined",
+        "economic_type": "volume",
+        "is_not": [
+          "not a velocity despite V symbol",
+          "not the total-current normalization (that convention uses 1/(V*k_B*T) prefactor)",
+          "not a per-particle volume",
+          "not an electric potential"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1000000,
+          "note": "positive cell volume in m^3; molecular to bulk scales"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "atomistic cells to astrophysical volumes"
+        },
+        "invalid_conditions": [
+          "V \u003c= 0 (unphysical zero or negative volume)"
+        ]
+      },
+      "current_acf": {
+        "precise_description": "Single-Cartesian-component equilibrium current-DENSITY autocorrelation function \u003cJ(0).J(t)\u003e array with units (A/m^2)^2, sampled at the times in t_array, computed as a stationary canonical-ensemble/time average with current_acf[0]=\u003cJ^2\u003e(0) the equilibrium current-density variance. Real-valued and even in t; its decay rate sets the scattering time and its integral fixes conductivity.",
+        "canonical_names": [
+          "current-current autocorrelation C_JJ(t)",
+          "current density acf"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the total-current (sum_i q_i v_i) correlation (different normalization)",
+          "not the velocity autocorrelation function used for diffusion",
+          "not the stress acf (viscosity) or heat-flux acf (thermal conductivity)",
+          "not already integrated/transformed",
+          "not the frequency-domain power spectrum"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "(A/m^2)^2; positive at t=0, decays (possibly oscillating) toward zero"
+        },
+        "edge_range": {
+          "min": -1e+60,
+          "max": 1e+60,
+          "note": "long-time-tailed slowly decaying correlations"
+        },
+        "invalid_conditions": [
+          "array length not matching t_array",
+          "non-decaying acf that prevents integral convergence",
+          "current_acf[0] \u003c 0 (variance must be non-negative)"
+        ]
+      },
+      "omega": {
+        "precise_description": "Angular (radian) frequency in rad/s at which the conductivity is evaluated, conjugate to t_array in the cosine kernel cos(omega*t). omega=0 returns the static DC conductivity; omega\u003e0 returns the real (dissipative, in-phase) part of sigma(omega) with Drude/Lorentzian roll-off ~1/(1+(omega*tau)^2).",
+        "canonical_names": [
+          "angular frequency omega",
+          "radian frequency"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not a linear (cyclic) frequency f=omega/2pi despite SI labelled rad/s",
+          "not the relaxation rate 1/tau",
+          "not a wavevector",
+          "not the imaginary/reactive frequency component"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000000,
+          "note": "non-negative angular frequency in rad/s; 0 gives DC"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "up to optical/X-ray angular frequencies"
+        },
+        "invalid_conditions": [
+          "omega \u003c 0 (cosine is even so harmless but conventionally non-negative)"
+        ]
+      },
+      "t_array": {
+        "precise_description": "Monotonically increasing time grid in seconds (typically starting at 0) on which current_acf is sampled, supplying the abscissa for the Green-Kubo Simpson integration. Must extend over several relaxation times tau so the correlation decays to zero and the integral plateaus.",
+        "canonical_names": [
+          "time grid t",
+          "correlation lag times"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a single time value (this is an array)",
+          "not a frequency axis",
+          "not a temperature despite T appearing elsewhere",
+          "not the relaxation time tau"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "seconds; non-negative monotonically increasing lag times"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "from femtosecond MD steps to long lab timescales"
+        },
+        "invalid_conditions": [
+          "non-monotonic grid",
+          "length mismatch with current_acf",
+          "negative times",
+          "too-short grid truncating the correlation tail"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear-response (Ohm's law J=sigma*E) regime: weak-field, leading order, system in stationary canonical equilibrium with time-translation invariance.",
+        "binding": "hard",
+        "variables_bound": [
+          "current_acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume linear response / Ohmic regime with the correlation taken in the unperturbed equilibrium ensemble (no external field applied)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The current autocorrelation must decay to zero within the sampled time window so the Green-Kubo integral converges (no zero-frequency divergence).",
+        "binding": "hard",
+        "variables_bound": [
+          "current_acf",
+          "t_array"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer ensure the current acf decays to zero over the integration window so the time integral converges? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "V must be the volume consistent with the current-DENSITY normalization of current_acf (prefactor V/(k_B*T)); using total-current data would require 1/(V*k_B*T).",
+        "binding": "hard",
+        "variables_bound": [
+          "V",
+          "current_acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the volume V consistent with the current-density (not total-current) normalization convention of the supplied acf? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "omega=0: cosine factor = 1, returns DC conductivity as the full area under the acf",
+      "T-\u003e0: prefactor V/(k_B*T) diverges, conductivity blows up (unphysical limit)",
+      "current_acf identically zero: returns 0 (perfect insulator)",
+      "non-decaying acf: integral diverges with grid length (superconductor/ballistic signature)",
+      "t_array too short: integral underestimates, biasing conductivity low"
+    ]
+  },
+  {
+    "function_name": "onsager_regression_hypothesis",
+    "function_context": "Computes the classical linear-response (after-effect) function chi_AB(t) = -beta * dC_AB/dt by finite-differencing or directly consuming the equilibrium correlation slope, embodying the Onsager regression / fluctuation-dissipation identity.",
+    "params": {
+      "C_AB_t": {
+        "precise_description": "The equilibrium time-correlation function C_AB(t)=\u003cA(0)B(t)\u003e of two dynamical variables, supplied either as a callable t-\u003eC(t) (numerically differentiated by central/forward finite difference) or as a pre-computed scalar value of dC_AB/dt. Units are [A][B] (e.g. stress^2, dipole^2, velocity^2); its decay sets the relaxation timescale.",
+        "canonical_names": [
+          "correlation function C_AB(t)",
+          "equilibrium autocorrelation"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not already the response function chi (this is differentiated to get chi)",
+          "not the inverse temperature beta",
+          "not a frequency-domain susceptibility",
+          "not the Kubo relaxation function Phi (=beta*(C-C(inf)))"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "[A][B] units; callable or scalar derivative value"
+        },
+        "edge_range": {
+          "min": -1e+60,
+          "max": 1e+60,
+          "note": "stiff correlations with rapid decay"
+        },
+        "invalid_conditions": [
+          "callable returning non-finite values",
+          "discontinuous/non-differentiable correlation near t"
+        ]
+      },
+      "beta_kT": {
+        "precise_description": "Inverse thermal energy beta = 1/(k_B*T) in J^-1, the fluctuation-dissipation prefactor converting the equilibrium correlation slope into a physical susceptibility. Strictly positive; larger beta means lower temperature and larger response per unit fluctuation slope.",
+        "canonical_names": [
+          "inverse temperature beta",
+          "thermodynamic beta 1/(k_B T)"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the temperature T itself (this is its reciprocal in energy units)",
+          "not the Boltzmann constant k_B",
+          "not a damping rate gamma",
+          "not a dimensionless quantity"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "positive J^-1; ~2.4e20 at room temperature (T=300K)"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1e+35,
+          "note": "from hot plasma (small beta) to ultracold (large beta)"
+        },
+        "invalid_conditions": [
+          "beta_kT \u003c= 0 (negative absolute temperature unphysical here)"
+        ]
+      },
+      "dt": {
+        "precise_description": "Finite-difference step h in seconds for the numerical d/dt of C_AB(t); should be small compared with the correlation decay time tau yet large enough to avoid round-off in the central/forward difference. Ignored on the scalar (pre-differentiated) path.",
+        "canonical_names": [
+          "finite-difference step h",
+          "time step dt"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the evaluation time t",
+          "not the correlation decay time tau",
+          "not a physical relaxation time",
+          "not the simulation MD timestep necessarily"
+        ],
+        "valid_range": {
+          "min": 1e-18,
+          "max": 1,
+          "note": "seconds; numerically must be \u003c\u003c correlation decay time"
+        },
+        "edge_range": {
+          "min": 1e-21,
+          "max": 100,
+          "note": "very fine to coarse differencing steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt comparable to or larger than tau (poor derivative accuracy)"
+        ]
+      },
+      "t": {
+        "precise_description": "Time in seconds at which the response chi_AB(t) is evaluated, used only when C_AB_t is callable, measuring elapsed time since the perturbation/correlation origin. Must satisfy t\u003e=0 by causality; t=0 gives instantaneous response and large t probes the long-time relaxation tail.",
+        "canonical_names": [
+          "evaluation time t",
+          "lag time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the finite-difference step dt",
+          "not a temperature",
+          "not a frequency",
+          "not a correlation decay time tau"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "seconds; non-negative by causality"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "instantaneous to very long relaxation times"
+        },
+        "invalid_conditions": [
+          "t \u003c 0 (violates causality chi(t)=0 for t\u003c0)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Classical, linear, near-equilibrium regime (weak field, leading order in f, hbar-\u003e0 with no symmetrized/quantum-Kubo corrections), stationary equilibrium ensemble with time-translation invariance.",
+        "binding": "hard",
+        "variables_bound": [
+          "C_AB_t",
+          "beta_kT"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the classical linear-response / Onsager regression regime (no quantum-Kubo corrections) with stationary equilibrium? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Causality: chi_AB(t)=0 for t\u003c0; evaluation time must satisfy t\u003e=0 and differencing switches to forward difference near t=0 to stay in the physical domain.",
+        "binding": "hard",
+        "variables_bound": [
+          "t",
+          "dt"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "t \u003e= 0",
+        "judge_rubric": "Is the evaluation time non-negative consistent with causality? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Finite-difference step dt must be small relative to the correlation decay time tau for an accurate derivative.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "C_AB_t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the finite-difference step much smaller than the correlation decay time? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t=0: uses forward difference (t-dt\u003c0), gives instantaneous response slope",
+      "scalar C_AB_t: bypasses differencing, returns -beta*scalar directly",
+      "very small dt: round-off amplification in finite difference",
+      "beta_kT-\u003e0 (high T): response vanishes",
+      "constant correlation: dCdt=0, chi=0"
+    ]
+  },
+  {
+    "function_name": "linear_response_kubo",
+    "function_context": "Computes the complex dynamical Kubo susceptibility chi_AB(omega) as the one-sided causal Fourier transform of a supplied real-time retarded response (commutator) function, returning chi'+i*chi''.",
+    "params": {
+      "omega": {
+        "precise_description": "Angular (radian) frequency in rad/s at which the dynamical susceptibility is evaluated, conjugate to time in the Fourier kernel e^{+i*omega*t}. omega=0 returns the static susceptibility; dissipative-part peaks occur near the system's natural mode frequencies.",
+        "canonical_names": [
+          "angular frequency omega",
+          "radian frequency"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not a cyclic frequency f despite Hz label (kernel uses omega*t implying rad/s)",
+          "not a damping/relaxation rate gamma",
+          "not a complex/imaginary frequency (real-valued here)",
+          "not a wavevector"
+        ],
+        "valid_range": {
+          "min": -1000000000000000000,
+          "max": 1000000000000000000,
+          "note": "real angular frequency rad/s; 0 gives static response"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "up to optical/QED frequencies"
+        },
+        "invalid_conditions": [
+          "non-real (complex) omega passed without analytic-continuation handling"
+        ]
+      },
+      "phi_response": {
+        "precise_description": "Callable returning the real-time retarded after-effect function phi_AB(t)=(i/hbar)*theta(t)*\u003c[A(t),B(0)]\u003e_0, the equilibrium-averaged Heisenberg-picture commutator made causal, generally complex-valued. Argument t is time in seconds (caller supplies t\u003e=0); amplitude carries units [B][A]^-1[field]^-1 and must decay to zero well within t_max for convergence.",
+        "canonical_names": [
+          "response function phi_AB(t)",
+          "retarded after-effect / memory kernel"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the susceptibility chi itself (this is its time-domain pre-image)",
+          "not a correlation function C_AB(t) directly (it is the commutator response)",
+          "not the power spectrum S_AB(omega)",
+          "not a static scalar"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "complex-valued callable decaying to zero on relaxation timescale"
+        },
+        "edge_range": {
+          "min": -1e+60,
+          "max": 1e+60,
+          "note": "sharply peaked or long-tailed kernels"
+        },
+        "invalid_conditions": [
+          "non-decaying phi (Fourier integral diverges)",
+          "callable returning non-finite values",
+          "phi defined for t\u003c0 (must be causal/zero)"
+        ]
+      },
+      "t_max": {
+        "precise_description": "Upper truncation limit of the one-sided causal Fourier time integral in seconds, replacing the formally infinite bound. Must be large relative to the decay/relaxation time of phi_AB(t) (\u003e\u003e 1/gamma) so the omitted tail is negligible; too small a value biases chi low and broadens spectral features.",
+        "canonical_names": [
+          "integration upper limit t_max",
+          "Fourier truncation time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the evaluation time",
+          "not the relaxation time 1/gamma itself (must be much larger)",
+          "not a frequency",
+          "not a sampling step"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "seconds; should exceed several relaxation times of phi"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000000,
+          "note": "femtosecond to long-lab integration windows"
+        },
+        "invalid_conditions": [
+          "t_max \u003c= 0",
+          "t_max smaller than the kernel decay time (truncation error)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear (first-order) response valid for infinitesimal field f, system initially in thermal equilibrium under H_0, with time-translation invariance so phi depends only on t-t'.",
+        "binding": "hard",
+        "variables_bound": [
+          "phi_response"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume first-order linear response from an equilibrium initial state with time-translation invariance? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Causality: phi_AB(t)=0 for t\u003c0 (one-sided transform), forcing chi(omega) analytic in the upper half-plane and obeying Kramers-Kronig relations.",
+        "binding": "hard",
+        "variables_bound": [
+          "phi_response"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the response function causal (zero for t\u003c0) so the susceptibility satisfies Kramers-Kronig? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "phi_AB(t) must decay on a timescale \u003c\u003c t_max so the truncated integral approximates the infinite-bound transform.",
+        "binding": "hard",
+        "variables_bound": [
+          "phi_response",
+          "t_max"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the response kernel decay to negligible amplitude well before t_max? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "omega=0: returns the static (isothermal/adiabatic) susceptibility chi(0)",
+      "omega near a natural mode frequency: Lorentzian resonance peak in chi''",
+      "t_max too small: chi biased low, spectral peaks artificially broadened",
+      "undamped phi (no decay): quadrature fails to converge",
+      "purely real phi: real/imag mixing via cos/sin kernel still yields complex chi"
+    ]
+  },
+  {
+    "function_name": "photon_gas_pressure",
+    "function_context": "Computes the equilibrium blackbody photon-gas radiation pressure P = (pi^2/45)*(k_B*T)^4/(hbar*c)^3 in pascals, equal to one third of the Stefan-Boltzmann energy density.",
+    "params": {
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature of the equilibrium photon gas in kelvin, the sole control variable. Pressure scales as T^4; must be non-negative and expressed in absolute kelvin for the k_B*T factor to be physical, and the result is volume-independent for an equilibrium radiation field.",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not Celsius temperature",
+          "not a brightness/color temperature distinct from thermodynamic T (equilibrium blackbody so equal)",
+          "not a period or kinetic energy",
+          "not the radiation energy density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "non-negative K; from CMB ~2.7K to stellar/plasma temperatures"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "early-universe / ICF hohlraum temperatures"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 (negative absolute temperature unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Equilibrium isotropic thermalized photon gas with Bose-Einstein statistics and zero chemical potential (photon number not conserved); ultrarelativistic equation of state P=u/3.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a thermal-equilibrium blackbody photon gas with mu=0 obeying P=u/3? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature must be absolute (kelvin) and non-negative.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e= 0",
+        "judge_rubric": "Is the temperature non-negative absolute kelvin? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T=0: pressure = 0 (no radiation, consistent with third law)",
+      "T-\u003einfinity: pressure diverges as T^4",
+      "negative T: returns positive value (T^4) but is unphysical input"
+    ]
+  },
+  {
+    "function_name": "photon_gas_entropy",
+    "function_context": "Computes the absolute thermodynamic entropy S = (4/3)*(pi^2/15)*k_B^4*T^3*V/(hbar*c)^3 (J/K) of a blackbody photon gas in a cavity of volume V at temperature T.",
+    "params": {
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature of the photon gas in kelvin; must be positive. Entropy scales as T^3 for a massless chemical-potential-free Bose gas; together with V fixes total energy U and pressure p=U/(3V).",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not Celsius temperature",
+          "not a period or kinetic energy",
+          "not the radiation pressure or energy density",
+          "not a color temperature distinct from thermodynamic T"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "non-negative K; CMB to stellar/plasma scales"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "early-universe reheating temperatures"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 (negative absolute temperature unphysical)"
+        ]
+      },
+      "V": {
+        "precise_description": "Cavity (equilibrium) volume occupied by the radiation field in cubic metres; must be positive. Enters linearly making S extensive; the combination V*T^3 is the adiabatic invariant held constant during reversible isentropic expansion/compression of the photon gas.",
+        "canonical_names": [
+          "volume V",
+          "cavity volume"
+        ],
+        "source_type": "defined",
+        "economic_type": "volume",
+        "is_not": [
+          "not a velocity despite V symbol",
+          "not a per-particle or molar volume",
+          "not an electric potential",
+          "not the scale factor a (though V~a^3 in cosmology)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+90,
+          "note": "positive m^3; lab cavities to cosmological volumes"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1e+90,
+          "note": "atomistic to Hubble-volume scales"
+        },
+        "invalid_conditions": [
+          "V \u003c 0 (unphysical negative volume)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Equilibrium blackbody photon gas with Bose-Einstein statistics and zero chemical potential; two transverse polarizations, massless dispersion E=hbar*c*k.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "V"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an equilibrium photon gas with mu=0 and two polarizations (S=(4/3)aVT^3)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Third law: S -\u003e 0 as T -\u003e 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e= 0",
+        "judge_rubric": "Is the temperature non-negative so entropy respects the third law? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T=0: S=0 (third law satisfied)",
+      "V=0: S=0 (no radiation volume)",
+      "T-\u003einfinity: S diverges as T^3",
+      "adiabatic process: V*T^3 held constant so S unchanged"
+    ]
+  },
+  {
+    "function_name": "stefan_boltzmann_from_partition",
+    "function_context": "Computes the blackbody radiation energy density u(T) (J/m^3) by numerically integrating the dimensionless Planck integral x^3/(e^x-1) and multiplying by the prefactor k_B^4*T^4/(pi^2*hbar^3*c^3), yielding a_rad*T^4.",
+    "params": {
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature of the equilibrium photon gas in kelvin; enters as T^4 and sets the thermal energy scale k_B*T against which photon energies hbar*omega are compared in the Bose factor. Must be positive.",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not Celsius temperature",
+          "not a period or kinetic energy",
+          "not the energy density u itself (that is the return)",
+          "not a color/brightness temperature distinct from thermodynamic T"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "non-negative K; CMB to stellar/plasma temperatures"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "early-universe / high-energy-density temperatures"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 (negative absolute temperature unphysical)"
+        ]
+      },
+      "x_cutoff": {
+        "precise_description": "Dimensionless upper limit of the Planck integration variable x = hbar*omega/(k_B*T); the physical bound is infinity but the integrand x^3/(e^x-1) decays as x^3*e^-x, so the default 200 truncates a tail of order ~1e-80 (below double precision) while avoiding expm1 overflow. Increase to confirm convergence to pi^4/15.",
+        "canonical_names": [
+          "dimensionless cutoff x_cutoff",
+          "upper integration bound"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a frequency or angular frequency",
+          "not a temperature",
+          "not a physical energy cutoff in joules (it is the dimensionless ratio)",
+          "not the integral value pi^4/15"
+        ],
+        "valid_range": {
+          "min": 20,
+          "max": 1000,
+          "note": "dimensionless; \u003e~30 already converges, default 200"
+        },
+        "edge_range": {
+          "min": 10,
+          "max": 10000,
+          "note": "lower values truncate the integral noticeably; very high values risk expm1 overflow"
+        },
+        "invalid_conditions": [
+          "x_cutoff \u003c= 0",
+          "x_cutoff too small (\u003c~10) truncating significant integrand contribution"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Ideal thermalized photon gas in local thermodynamic equilibrium with equilibrium Bose statistics, zero photon chemical potential, isotropic unpolarized radiation, and no QED or medium corrections.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an ideal equilibrium photon gas with mu=0 and no medium/QED corrections? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Three spatial dimensions: the mode density g(omega)=omega^2/(pi^2 c^3) and resulting T^4 scaling are specific to 3D (u ~ T^(d+1)).",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the calculation specialized to 3 spatial dimensions (T^4 / pi^4/15 Planck integral)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "x_cutoff must be large enough (\u003e\u003e1, default 200) that the truncated integral converges to pi^4/15.",
+        "binding": "soft",
+        "variables_bound": [
+          "x_cutoff"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the integration cutoff large enough that the Planck integral has effectively converged? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T=0: energy density u=0",
+      "T-\u003einfinity: u diverges as T^4",
+      "x_cutoff too small: integral underestimates u (missing high-frequency tail)",
+      "x_cutoff very large: integrand underflows harmlessly via expm1 at large x",
+      "x-\u003e0 in integrand: x^3/(e^x-1) -\u003e x^2 (finite, no singularity)"
+    ]
+  }
+]

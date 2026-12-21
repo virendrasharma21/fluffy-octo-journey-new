@@ -1,0 +1,676 @@
+[
+  {
+    "function_name": "pulsar_spindown_luminosity",
+    "function_context": "Computes the instantaneous pulsar spin-down luminosity L_sd = I*Omega*|dOmega/dt| in watts, where Omega and its time derivative are read from a supplied spin-history callable via a symmetric central finite difference.",
+    "params": {
+      "I_moment": {
+        "precise_description": "Moment of inertia of the neutron star about its rotation axis, in kg m^2. Canonical value ~1e38 kg m^2 (i.e. ~1e45 g cm^2 for a ~1.4 M_sun star of ~10-15 km radius); it linearly scales the spin-down power and is assumed constant (rigid rotator, no crust-core decoupling).",
+        "canonical_names": [
+          "moment of inertia I",
+          "stellar moment of inertia"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the angular momentum L = I*Omega (this is just I)",
+          "not the reduced mass or inertia tensor component off-axis (this is the principal moment about the spin axis)",
+          "not a time-varying quantity (assumed constant despite glitches)",
+          "not the mass M"
+        ],
+        "valid_range": {
+          "min": 1e+37,
+          "max": 1e+39,
+          "note": "realistic neutron-star moments of inertia in kg m^2"
+        },
+        "edge_range": {
+          "min": 1e+36,
+          "max": 5e+39,
+          "note": "extreme EOS / mass extremes"
+        },
+        "invalid_conditions": [
+          "I_moment \u003c= 0 (unphysical moment of inertia)"
+        ]
+      },
+      "Omega_func": {
+        "precise_description": "Callable Omega(t) returning the angular spin velocity in rad/s at time t (seconds); encapsulates the full braking physics (dipole n=3, GW n=5, wind, etc.). Sampled at t, t+h, t-h to read both Omega and its central-difference derivative. Related to spin period by Omega = 2*pi/P.",
+        "canonical_names": [
+          "angular spin velocity Omega(t)",
+          "spin frequency history"
+        ],
+        "source_type": "measured",
+        "economic_type": "angular_velocity",
+        "is_not": [
+          "not the spin frequency nu = Omega/(2*pi) in Hz (this returns rad/s)",
+          "not the period P (this is angular velocity)",
+          "not a pre-differentiated Omega_dot (the derivative is computed here)",
+          "not the orbital angular velocity of a binary"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 10000,
+          "note": "rad/s; ~1 to ~1000 Hz pulsars spanning slow pulsars to millisecond pulsars"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 6000,
+          "note": "very slow magnetars to fastest known MSPs"
+        },
+        "invalid_conditions": [
+          "Omega(t) \u003c 0 (negative spin rate undefined for magnitude here)",
+          "non-smooth/discontinuous Omega(t) on scale of h"
+        ]
+      },
+      "h_rel": {
+        "precise_description": "Dimensionless relative half-step for the symmetric central finite difference; the absolute step is h = h_rel*max(|t|,1) seconds (default 1e-3). Purely numerical, chosen to resolve the minute secular Omega_dot above floating-point round-off while keeping O(h^2) truncation error negligible.",
+        "canonical_names": [
+          "relative finite-difference step",
+          "numerical step size h_rel"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical timescale (purely numerical)",
+          "not the absolute step h (which is h_rel*max(|t|,1))",
+          "not a tolerance on the output value",
+          "not the spin-down age"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "dimensionless step balancing round-off vs truncation"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.1,
+          "note": "extreme steps risking round-off or truncation error"
+        },
+        "invalid_conditions": [
+          "h_rel \u003c= 0",
+          "h_rel so small that floating-point cancellation dominates"
+        ]
+      },
+      "t": {
+        "precise_description": "Epoch in seconds (in the chosen timing reference frame) at which the instantaneous spin-down power is evaluated; sets where Omega and Omega_dot are sampled and fixes the absolute step h = h_rel*max(|t|,1). For a slowing pulsar larger |t| typically means smaller Omega.",
+        "canonical_names": [
+          "evaluation epoch t",
+          "timing reference time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the characteristic age tau_c",
+          "not the spin period P",
+          "not a proper time interval (it is an absolute epoch in the timing frame)",
+          "not the integration step h"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000,
+          "note": "seconds; from birth up to many Gyr"
+        },
+        "edge_range": {
+          "min": -100000000000000000,
+          "max": 1000000000000000000,
+          "note": "negative or extrapolated epochs allowed numerically"
+        },
+        "invalid_conditions": [
+          "t at which Omega(t) is undefined or non-differentiable"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Slow-rotation Newtonian regime: rotational energy E_rot = (1/2) I Omega^2 holds, requiring Omega \u003c\u003c break-up frequency and no relativistic corrections.",
+        "binding": "soft",
+        "variables_bound": [
+          "Omega_func",
+          "I_moment"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume the Newtonian rigid-rotator rotational-energy formula E_rot=(1/2)I*Omega^2 (slow rotation, constant I)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Rigid, constant-moment-of-inertia rotator: glitches, free precession, crust-core decoupling and external accretion torques are not modeled.",
+        "binding": "soft",
+        "variables_bound": [
+          "I_moment",
+          "Omega_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer treat the star as a rigid rotator with constant moment of inertia (no glitches or differential rotation)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Omega(t) must be smooth on the scale of h for the central difference to be accurate.",
+        "binding": "hard",
+        "variables_bound": [
+          "Omega_func",
+          "h_rel",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is Omega(t) smooth (twice differentiable) on the finite-difference step scale? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If Omega(t) is constant, Omega_dot=0 and L_sd=0 (no spin-down).",
+      "At t=0 the step defaults to h=h_rel (since max(|t|,1)=1).",
+      "If h_rel too small, cancellation may yield spurious noisy Omega_dot.",
+      "Negative Omega_dot still yields positive L_sd due to |.|; spin-up would still report positive power.",
+      "Very large I_moment or Omega scales L_sd linearly without singularity."
+    ]
+  },
+  {
+    "function_name": "pulsar_characteristic_age",
+    "function_context": "Computes the canonical pulsar characteristic spin-down age tau_c = P/(2*P_dot) in seconds, with P and its time derivative obtained from a supplied period-history callable via central finite difference.",
+    "params": {
+      "P_func": {
+        "precise_description": "Callable P(t) returning the neutron-star spin period in seconds at time t; sampled at t and t+/-h to obtain both the instantaneous period P and the period derivative P_dot=dP/dt by symmetric central difference. Encodes the full spin-period history under the chosen braking law.",
+        "canonical_names": [
+          "spin period history P(t)",
+          "rotation period function"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the angular velocity Omega = 2*pi/P (this returns the period)",
+          "not the pre-computed P_dot (the derivative is computed here)",
+          "not the orbital period of a binary",
+          "not the pulse arrival-time residual"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 12,
+          "note": "seconds; ~1 ms MSPs to ~12 s magnetars"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 30,
+          "note": "extreme fast/slow rotators"
+        },
+        "invalid_conditions": [
+          "P(t) \u003c= 0",
+          "non-monotonic or non-smooth P(t) on scale of h producing P_dot \u003c= 0 (unphysical for ordinary spin-down giving negative age)"
+        ]
+      },
+      "h_rel": {
+        "precise_description": "Dimensionless relative central-difference step; absolute step h = h_rel*max(|t|,1) seconds (default 1e-3). Purely numerical, scaled to the evaluation epoch to resolve period derivatives down to ~1e-15 s/s without floating-point cancellation.",
+        "canonical_names": [
+          "relative finite-difference step",
+          "numerical step h_rel"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical timescale",
+          "not the absolute step h",
+          "not a numerical solver tolerance",
+          "not the period derivative P_dot"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "dimensionless; balances round-off vs truncation"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.1,
+          "note": "extreme steps"
+        },
+        "invalid_conditions": [
+          "h_rel \u003c= 0"
+        ]
+      },
+      "t": {
+        "precise_description": "Epoch in seconds at which the characteristic age is evaluated; selects the sampling point on the spin-down history for P and P_dot, and fixes the absolute step h = h_rel*max(|t|,1).",
+        "canonical_names": [
+          "evaluation epoch t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the characteristic age tau_c (the output)",
+          "not the spin period P",
+          "not a proper time interval",
+          "not the finite-difference step h"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000,
+          "note": "seconds"
+        },
+        "edge_range": {
+          "min": -100000000000000000,
+          "max": 1000000000000000000,
+          "note": "extrapolated epochs"
+        },
+        "invalid_conditions": [
+          "t where P(t) undefined"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Magnetic-dipole braking index n=3 and negligible initial period (P0 \u003c\u003c P) are assumed; tau_c overestimates the true age otherwise.",
+        "binding": "soft",
+        "variables_bound": [
+          "P_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume braking index n=3 and P0\u003c\u003cP so that tau_c=P/(2*P_dot) is the appropriate age estimator? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "P_dot \u003e 0 (secular spin-down) for a physically meaningful positive age.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_func",
+          "t",
+          "h_rel"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the inferred period derivative P_dot positive (star spinning down)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "P(t) must be smooth on the scale of h for accurate central differencing.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_func",
+          "h_rel",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is P(t) smooth (differentiable) on the finite-difference step scale? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If P_dot=0 (constant period), tau_c diverges to infinity.",
+      "If P_dot\u003c0 (spin-up, e.g. recycled MSP), tau_c is negative and meaningless.",
+      "At t=0 step defaults to h=h_rel.",
+      "Too-small h_rel risks cancellation noise in P_dot.",
+      "For accretion-recycled MSPs the result is physically invalid even when finite."
+    ]
+  },
+  {
+    "function_name": "pulsar_magnetic_field",
+    "function_context": "Computes the characteristic surface dipole magnetic-field strength of a rotation-powered pulsar from magnetic-dipole spin-down, B_s = 3.2e19*sqrt(P*P_dot) gauss converted to tesla, with P and P_dot from a supplied period-history callable.",
+    "params": {
+      "P_func": {
+        "precise_description": "Callable spin-period history P(t) returning rotation period in seconds at time t; sampled at t and t+/-h to give the instantaneous period P and its derivative P_dot by central difference. P enters the field as sqrt(P) and sets Omega = 2*pi/P.",
+        "canonical_names": [
+          "spin period history P(t)"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the angular velocity Omega (this returns period)",
+          "not a pre-differentiated P_dot",
+          "not a binary orbital period",
+          "not the light-cylinder radius"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 12,
+          "note": "seconds; MSPs to magnetars"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 30,
+          "note": "extreme rotators"
+        },
+        "invalid_conditions": [
+          "P(t) \u003c= 0",
+          "P_dot \u003c 0 giving negative radicand (sqrt of negative)"
+        ]
+      },
+      "h_rel": {
+        "precise_description": "Dimensionless relative step for the symmetric central finite difference; absolute step h = h_rel*max(|t|,1) seconds (default 1e-3). Purely numerical, does not appear in the physical formula; sized for O(h^2) accuracy while avoiding cancellation in resolving P_dot ~ 1e-15 s/s.",
+        "canonical_names": [
+          "relative finite-difference step h_rel"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical step",
+          "not the absolute step h",
+          "not a solver tolerance",
+          "not the field amplitude"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "dimensionless"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.1,
+          "note": "extreme"
+        },
+        "invalid_conditions": [
+          "h_rel \u003c= 0"
+        ]
+      },
+      "t": {
+        "precise_description": "Epoch in seconds at which the surface field is evaluated; defines where P(t) and the central-difference P_dot are computed. For a spinning-down pulsar later t gives larger P, smaller P_dot, and an evolving inferred B.",
+        "canonical_names": [
+          "evaluation epoch t"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the spin period",
+          "not the characteristic age",
+          "not the integration step h",
+          "not a proper time interval"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000,
+          "note": "seconds"
+        },
+        "edge_range": {
+          "min": -100000000000000000,
+          "max": 1000000000000000000,
+          "note": "extrapolated epochs"
+        },
+        "invalid_conditions": [
+          "t where P(t) undefined"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Vacuum oblique-rotator magnetic-dipole braking model with canonical fiducials I=1e45 g cm^2, R=1e6 cm, orthogonal rotator sin(alpha)=1, collapsing the constant to 3.2e19 G s^-1/2.",
+        "binding": "soft",
+        "variables_bound": [
+          "P_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer adopt the canonical vacuum-dipole spin-down field estimate with fiducial I, R and sin(alpha)=1? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Radicand P*P_dot must be non-negative (P\u003e0 and P_dot\u003e=0) for a real field.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_func",
+          "t",
+          "h_rel"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the product P*P_dot non-negative so that sqrt(P*P_dot) is real? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "P(t) smooth on scale h for accurate differencing.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_func",
+          "h_rel",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is P(t) smooth on the finite-difference step scale? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If P_dot=0, B=0.",
+      "If P_dot\u003c0 (spin-up), sqrt yields NaN/complex (np.sqrt of negative produces nan).",
+      "At t=0 step defaults to h=h_rel.",
+      "Magnetar regime gives B~1e8-1e11 T; MSPs ~1e4-1e5 T.",
+      "Result is model-dependent characteristic value, not a direct field measurement."
+    ]
+  },
+  {
+    "function_name": "tov_limit",
+    "function_context": "Computes the Tolman-Oppenheimer-Volkoff maximum gravitational mass (in kg) of a cold non-rotating compact star for a given barotropic EOS by integrating the TOV equations over a grid of central densities and returning the M(rho_c) turning-point maximum.",
+    "params": {
+      "eos_rho_of_P": {
+        "precise_description": "Callable returning the barotropic mass density rho (kg/m^3) as a function of pressure P (Pa) for the chosen cold-matter equation of state; closes the TOV system and is internally root-inverted to find the central pressure from each central density. Must be monotonically increasing in P and defined to near-zero pressure.",
+        "canonical_names": [
+          "equation of state rho(P)",
+          "barotropic EOS"
+        ],
+        "source_type": "defined",
+        "economic_type": "mass_density",
+        "is_not": [
+          "not P(rho) (this is the inverse, rho as a function of P)",
+          "not the energy density epsilon = rho c^2 (this returns mass density in kg/m^3)",
+          "not the number density n",
+          "not a finite-temperature EOS (cold matter assumed)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 100000000000000000000,
+          "note": "kg/m^3 spanning surface to supranuclear densities"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1e+21,
+          "note": "extreme stiff/soft EOS density ranges"
+        },
+        "invalid_conditions": [
+          "non-monotonic rho(P)",
+          "superluminal sound speed (acausal EOS)",
+          "negative density"
+        ]
+      },
+      "rho_c_grid": {
+        "precise_description": "1D array-like of trial central mass densities rho_c (kg/m^3) to scan, typically ~1e17 to 1e19 kg/m^3 to bracket the turning point; each value seeds one equilibrium star integration and the grid must span past the M(rho_c) maximum to capture the true TOV peak.",
+        "canonical_names": [
+          "central density grid rho_c",
+          "central mass density scan"
+        ],
+        "source_type": "defined",
+        "economic_type": "mass_density",
+        "is_not": [
+          "not the surface density (this is the central density)",
+          "not the average stellar density M/(4/3 pi R^3)",
+          "not nuclear saturation density rho_0 alone (a scan around/above it)",
+          "not pressure"
+        ],
+        "valid_range": {
+          "min": 100000000000000000,
+          "max": 10000000000000000000,
+          "note": "kg/m^3; physical central densities of neutron stars"
+        },
+        "edge_range": {
+          "min": 10000000000000000,
+          "max": 100000000000000000000,
+          "note": "below threshold to ultra-dense quark-star cores"
+        },
+        "invalid_conditions": [
+          "all rho_c below the EOS validity range",
+          "grid too narrow to include the turning point",
+          "negative or zero densities"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Static, spherically symmetric, non-rotating perfect-fluid star in full general-relativistic hydrostatic equilibrium (TOV equations).",
+        "binding": "hard",
+        "variables_bound": [
+          "eos_rho_of_P",
+          "rho_c_grid"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer treat the star as a static, non-rotating, spherically symmetric GR fluid governed by the TOV equations? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Star integrated outward from near-center to the surface where pressure falls to a tiny fraction of central pressure (P -\u003e 0).",
+        "binding": "hard",
+        "variables_bound": [
+          "eos_rho_of_P"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the stellar surface defined where pressure drops to (near) zero? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Maximum mass occurs at the turning point dM/drho_c=0; the grid must straddle and exceed this peak (static stability criterion).",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_c_grid"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the central-density grid extend past the M(rho_c) maximum so the true TOV peak is captured? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "EOS must remain causal (sound speed \u003c c) and monotonic for physical TOV solutions.",
+        "binding": "soft",
+        "variables_bound": [
+          "eos_rho_of_P"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied EOS causal and monotonically increasing? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Returns NaN if no configuration integrates successfully (empty masses list).",
+      "If the curvature factor 1-2Gm/(rc^2) \u003c= 0 the integrator halts (inside Schwarzschild radius, collapse).",
+      "If grid endpoint is the maximum, returns a grid-limited (possibly underestimated) M_max.",
+      "Integration starts at r0=0.01 m to avoid r=0 coordinate singularity.",
+      "For acausal/non-monotonic EOS results are unreliable."
+    ]
+  },
+  {
+    "function_name": "neutron_star_radius_estimate",
+    "function_context": "Computes a Newtonian neutron-star radius (metres) from a non-relativistic n=3/2 neutron-degenerate Lane-Emden polytrope giving R proportional to M^(-1/3), self-consistently calibrated to 12 km (stiff) or 10 km (soft) at 1.4 M_sun.",
+    "params": {
+      "EOS_stiff": {
+        "precise_description": "Boolean equation-of-state selector fixing the calibration anchor radius at 1.4 M_sun: True selects a stiff EOS (higher pressure, larger star, R~12 km), False a soft EOS (more compressible, more compact, R~10 km). Rescales only the overall amplitude, leaving the R ∝ M^(-1/3) shape unchanged.",
+        "canonical_names": [
+          "EOS stiffness flag",
+          "stiff/soft EOS selector"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the adiabatic index Gamma (always 5/3 here)",
+          "not the polytropic constant K",
+          "not a continuous stiffness parameter (it is binary)",
+          "not the central density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean True/False"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "only two valid states"
+        },
+        "invalid_conditions": [
+          "non-boolean input"
+        ]
+      },
+      "M_ns": {
+        "precise_description": "Gravitational mass of the neutron star in solar masses (M_sun = 1.989e30 kg); the single physical input. Sets the central density for equilibrium via the polytrope mass formula and, through R ∝ M^(-1/3), an increase in M_ns gives a smaller radius. Calibration anchored exactly at 1.4 M_sun.",
+        "canonical_names": [
+          "neutron-star mass M",
+          "gravitational mass in solar masses"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not the mass in kg (this is in solar-mass units)",
+          "not the baryonic/rest mass (this is gravitational mass)",
+          "not the Chandrasekhar mass",
+          "not the central density"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 2.2,
+          "note": "solar masses; physical neutron-star range"
+        },
+        "edge_range": {
+          "min": 0.05,
+          "max": 2.5,
+          "note": "low-mass to near-TOV-limit"
+        },
+        "invalid_conditions": [
+          "M_ns \u003c= 0",
+          "M_ns exceeding TOV maximum (no stable star) — still returns a value but unphysical"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Non-relativistic ideal degenerate neutron-gas polytrope (Gamma=5/3, n=3/2) with no nuclear interactions and no general-relativistic compactness corrections; only a fast surrogate for the full TOV solution.",
+        "binding": "soft",
+        "variables_bound": [
+          "M_ns",
+          "EOS_stiff"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer treat the star as a non-relativistic n=3/2 degenerate-neutron polytrope (no relativistic/nuclear-interaction corrections)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Degeneracy-supported mass-radius law: more massive stars are smaller (R ∝ M^(-1/3)), opposite to ordinary stars.",
+        "binding": "soft",
+        "variables_bound": [
+          "M_ns"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer reflect that radius decreases with increasing mass (R ∝ M^(-1/3))? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Lane-Emden integration to the first zero xi1 (=3.6538 for n=3/2) defines the surface; theta(0)=1, theta'(0)=0.",
+        "binding": "hard",
+        "variables_bound": [
+          "M_ns"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the stellar surface taken at the first zero of the Lane-Emden function theta? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "At M_ns=1.4 the radius equals exactly the calibration anchor (12 or 10 km).",
+      "As M_ns increases, R shrinks as M^(-1/3); for very large M it underestimates the true (relativistic) radius and may dip unphysically small.",
+      "For very small M_ns, R grows large.",
+      "M_ns \u003c= 0 causes the brentq root-find for central density to fail.",
+      "Result never reproduces a TOV maximum-mass cutoff (Newtonian model has no GR instability)."
+    ]
+  },
+  {
+    "function_name": "magnetar_field_estimate",
+    "function_context": "Returns a fixed fiducial order-of-magnitude magnetar surface dipole magnetic-field strength of 1e11 tesla (=1e15 gauss), at the high end of the canonical magnetar range and ~20x the QED critical field.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Represents the high-B tail of the canonical magnetar range (B ~ 1e14-1e15 G = 1e10-1e11 T), vastly exceeding the QED critical field B_QED ~ 4.4e9 T.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer treat 1e11 T as a fiducial magnetar-scale field above the QED critical field (not a measured value)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Returned value is in SI tesla; divide by 1e-4 (multiply by 1e4) to recover gauss.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the returned value interpreted in tesla (SI), not gauss? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Constant function: always returns 1e11 regardless of context.",
+      "No inputs, no singularities; serves as a default normalization scale.",
+      "If used as a literal field in models it represents only an order-of-magnitude fiducial, not a source-specific measurement."
+    ]
+  }
+]

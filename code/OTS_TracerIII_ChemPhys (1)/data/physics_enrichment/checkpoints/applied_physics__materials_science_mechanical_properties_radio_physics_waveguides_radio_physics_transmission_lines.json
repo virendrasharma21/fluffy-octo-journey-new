@@ -1,0 +1,792 @@
+[
+  {
+    "function_name": "hall_petch_yield_strength",
+    "function_context": "Computes the macroscopic polycrystalline yield strength via the Hall-Petch relation sigma_y = sigma_0 + k_HP * d^(-1/2), adding grain-boundary strengthening to the intrinsic friction stress.",
+    "params": {
+      "d_grain": {
+        "precise_description": "Average grain diameter (mean linear-intercept or equivalent-circle grain size) of the polycrystalline aggregate, in metres; the microstructural length scale that sets dislocation pile-up length. Appears under a square root in the denominator, so it must be strictly positive.",
+        "canonical_names": [
+          "grain diameter d",
+          "mean grain size"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not a dislocation spacing or cell size (this is the polycrystal grain diameter)",
+          "not a precipitate/particle radius (Orowan strengthening uses a different length)",
+          "not a grain-boundary thickness",
+          "not a crack length in fracture mechanics"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.001,
+          "note": "conventional grain sizes ~100 nm to mm; classic Hall-Petch validity micrometres to tens of micrometres"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.01,
+          "note": "below ~10-20 nm inverse Hall-Petch softening invalidates the law; very coarse grains approach single-crystal limit"
+        },
+        "invalid_conditions": [
+          "d_grain \u003c= 0 (division by zero / divergence)",
+          "negative grain size is unphysical"
+        ]
+      },
+      "k_HP": {
+        "precise_description": "Hall-Petch coefficient (slope / grain-boundary locking parameter), the proportionality constant between the strengthening increment and d^(-1/2), in Pa*m^(1/2). Material- and microstructure-specific positive constant measuring how strongly boundaries resist slip transmission.",
+        "canonical_names": [
+          "Hall-Petch slope k_HP",
+          "locking parameter k_y"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the friction stress sigma_0 (this is the slope, not the intercept)",
+          "not a stress (units are Pa*m^0.5, not Pa)",
+          "not the Taylor hardening coefficient",
+          "not the shear modulus"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 1000000,
+          "note": "typical metals ~0.05-0.6 MPa*m^0.5"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "near zero for transparent low-angle boundaries; large for strongly segregated boundaries"
+        },
+        "invalid_conditions": [
+          "negative k_HP (would mean boundaries soften the material in the normal regime)"
+        ]
+      },
+      "sigma_0": {
+        "precise_description": "Friction (lattice) stress, the Hall-Petch line intercept as d^(-1/2) -\u003e 0 (infinitely large grains), representing intrinsic resistance to dislocation motion inside a grain interior (Peierls-Nabarro stress plus solute drag plus forest interactions), in pascals. Must be non-negative.",
+        "canonical_names": [
+          "friction stress sigma_0",
+          "lattice stress"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the yield strength sigma_y (this is the grain-size-independent baseline)",
+          "not the Hall-Petch slope k_HP",
+          "not the ultimate tensile strength",
+          "not the Peierls stress alone (it bundles several intragranular contributions)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "tens to hundreds of MPa for typical alloys"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5000000000,
+          "note": "very high for heavily solute-loaded or hard intermetallic matrices"
+        },
+        "invalid_conditions": [
+          "negative sigma_0 (negative intrinsic strength is unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Law is valid for conventional grain sizes (roughly micrometres to tens of micrometres) and fails (inverse Hall-Petch) below ~10-20 nm where grain-boundary sliding and Coble creep dominate.",
+        "binding": "soft",
+        "variables_bound": [
+          "d_grain"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the grain diameter within the normal Hall-Petch regime (above ~10-20 nm, not nanocrystalline softening)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Grain diameter must be strictly positive for a finite result.",
+        "binding": "hard",
+        "variables_bound": [
+          "d_grain"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "d_grain \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Describes quasi-static room-to-moderate-temperature dislocation-mediated plasticity, not diffusional creep or dynamic high-rate deformation.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma_0",
+          "k_HP",
+          "d_grain"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the analysis assume dislocation-glide-controlled yield rather than diffusional/creep deformation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "d_grain -\u003e 0: strengthening term diverges to +infinity (unphysical, signals law breakdown)",
+      "d_grain -\u003e infinity: sigma_y -\u003e sigma_0 (single-crystal baseline)",
+      "k_HP = 0: sigma_y = sigma_0 (no boundary strengthening)",
+      "negative d_grain: NaN from sqrt of negative"
+    ]
+  },
+  {
+    "function_name": "creep_rate_arrhenius",
+    "function_context": "Computes the secondary (steady-state) creep strain rate via the Mukherjee-Bird-Dorn power-law/Arrhenius equation d_epsilon/dt = A * sigma^n * exp(-Q/(R*T)).",
+    "params": {
+      "A_creep": {
+        "precise_description": "Pre-exponential (Dorn) constant of the power-law creep equation, an empirically fitted material/microstructure factor lumping the diffusion prefactor, grain size, modulus and geometric constants. Carries units Pa^(-n)*s^(-1) so the product yields s^(-1); positive and real.",
+        "canonical_names": [
+          "Dorn constant A",
+          "creep pre-exponential factor"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the strain rate itself (this is only the prefactor)",
+          "not the diffusion coefficient D (it absorbs D0 among other terms)",
+          "not a dimensionless constant (its units depend on n)",
+          "not the stress exponent n"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 10000000000,
+          "note": "wide range depending on material and n; strictly positive"
+        },
+        "edge_range": {
+          "min": 1e-40,
+          "max": 100000000000000000000,
+          "note": "extreme fitted values for unusual mechanisms"
+        },
+        "invalid_conditions": [
+          "A_creep \u003c= 0 (negative or zero strain-rate prefactor is unphysical)"
+        ]
+      },
+      "Q_creep": {
+        "precise_description": "Molar activation energy for creep, the energy barrier of the rate-controlling thermally activated atomic process (usually lattice or pipe self-diffusion), in J/mol. Paired with the universal molar gas constant R in the Arrhenius factor.",
+        "canonical_names": [
+          "creep activation energy Q",
+          "molar activation energy"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a per-atom/per-event activation energy in joules (this is molar, J/mol, paired with R not k_B)",
+          "not the cohesive or melting enthalpy",
+          "not the yield activation volume",
+          "not energy in eV"
+        ],
+        "valid_range": {
+          "min": 50000,
+          "max": 600000,
+          "note": "typically 100-500 kJ/mol, near self-diffusion energies"
+        },
+        "edge_range": {
+          "min": 10000,
+          "max": 1000000,
+          "note": "low for fast interstitial diffusion, high for refractory ceramics"
+        },
+        "invalid_conditions": [
+          "Q_creep \u003c 0 (negative activation energy is unphysical for a barrier-limited process)"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature of the material in kelvin, governing the Arrhenius activation factor exp(-Q/(R*T)). Creep becomes significant once homologous temperature T/T_melt exceeds ~0.3-0.4.",
+        "canonical_names": [
+          "absolute temperature T"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a temperature difference or Celsius value (this is absolute kelvin in the exponent)",
+          "not the melting temperature T_melt",
+          "not the homologous temperature ratio",
+          "not a period or time"
+        ],
+        "valid_range": {
+          "min": 300,
+          "max": 2000,
+          "note": "service temperatures for metals/alloys where creep matters"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 4000,
+          "note": "down to cryogenic (negligible creep) up to refractory operation"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (zero or negative absolute temperature; division by zero in exponent)"
+        ]
+      },
+      "n_creep": {
+        "precise_description": "Stress exponent (Norton exponent), the dimensionless log-log slope of strain-rate versus stress fingerprinting the dominant creep mechanism (~1 diffusional, ~2 GB sliding, ~3 solute-drag glide, ~4-5 dislocation climb). Typically 3-5 for metals.",
+        "canonical_names": [
+          "Norton stress exponent n",
+          "creep stress exponent"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the strain-hardening exponent in tensile tests",
+          "not the activation energy",
+          "not the number of grains",
+          "not a refractive index"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 8,
+          "note": "1 (diffusional) to ~5 (climb); higher in power-law breakdown"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 20,
+          "note": "very high values signal power-law breakdown / sinh regime"
+        },
+        "invalid_conditions": [
+          "n_creep \u003c 0 (negative stress exponent unphysical for this law)"
+        ]
+      },
+      "sigma_stress": {
+        "precise_description": "Applied deviatoric tensile or equivalent von Mises stress driving creep, held constant during steady-state creep, in pascals. Typically well below the instantaneous yield strength; positive.",
+        "canonical_names": [
+          "applied creep stress sigma",
+          "von Mises equivalent stress"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the yield strength (creep stress is usually below yield)",
+          "not a hydrostatic pressure (creep is driven by deviatoric stress)",
+          "not the friction stress sigma_0 of Hall-Petch",
+          "not the strain"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000,
+          "note": "MPa to sub-yield stresses in service"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 5000000000,
+          "note": "very low for long-life components; high stress enters power-law breakdown"
+        },
+        "invalid_conditions": [
+          "sigma_stress \u003c= 0 for non-integer n (sigma^n undefined/complex for negative base)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Captures only secondary (steady-state, minimum-rate) creep; primary transient and tertiary acceleration are excluded.",
+        "binding": "soft",
+        "variables_bound": [
+          "A_creep",
+          "sigma_stress",
+          "n_creep"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the analysis treat the result as the steady-state secondary creep rate rather than primary or tertiary stage? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Power law holds below power-law-breakdown stress; at very high stress a sinh form is required.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma_stress",
+          "n_creep"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the applied stress below the power-law-breakdown threshold? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Absolute temperature must be strictly positive for the Arrhenius exponent.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Q is molar (J/mol) and must be paired with R = 8.314 J/(mol*K), not Boltzmann k_B.",
+        "binding": "hard",
+        "variables_bound": [
+          "Q_creep"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the activation energy expressed per mole and paired with the molar gas constant R? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T -\u003e 0+: exp term -\u003e 0, rate -\u003e 0 (frozen, no creep)",
+      "T -\u003e infinity: exp -\u003e 1, rate -\u003e A*sigma^n",
+      "sigma -\u003e 0: rate -\u003e 0",
+      "high T or low Q: rate rises exponentially",
+      "sigma negative with non-integer n: complex/NaN result"
+    ]
+  },
+  {
+    "function_name": "waveguide_phase_velocity",
+    "function_context": "Computes the phase velocity v_p = c/sqrt(1-(omega_c/omega)^2) of a single guided mode in a hollow lossless metallic waveguide above cutoff.",
+    "params": {
+      "omega": {
+        "precise_description": "Operating (signal) angular frequency of the guided wave in rad/s, equal to 2*pi*f. Must exceed the modal cutoff (omega \u003e omega_c) for a real propagating mode; as omega -\u003e omega_c+ the phase velocity diverges and as omega grows v_p -\u003e c.",
+        "canonical_names": [
+          "operating angular frequency omega",
+          "signal angular frequency"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the ordinary frequency f (this is angular, rad/s = 2*pi*f)",
+          "not the cutoff angular frequency omega_c",
+          "not the axial wavenumber k_z",
+          "not a temporal frequency in Hz"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 10000000000000,
+          "note": "RF/microwave to mm-wave angular frequencies, above cutoff"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 1000000000000000,
+          "note": "must remain \u003e omega_c; near-cutoff gives diverging v_p"
+        },
+        "invalid_conditions": [
+          "omega \u003c= 0 (division by zero in ratio)",
+          "omega \u003c= omega_c (evanescent mode, sqrt of negative -\u003e NaN)"
+        ]
+      },
+      "omega_c": {
+        "precise_description": "Modal cutoff angular frequency of the chosen TE/TM mode in rad/s, set by the transverse geometry as omega_c = c*k_c. It is the threshold below which the mode is evanescent; positive with 0 \u003c omega_c \u003c omega for propagation.",
+        "canonical_names": [
+          "cutoff angular frequency omega_c",
+          "modal cutoff"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the operating frequency omega",
+          "not the transverse wavenumber k_c (omega_c = c*k_c)",
+          "not a frequency in Hz",
+          "not the carrier modulation frequency"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 10000000000000,
+          "note": "set by guide dimensions; e.g. omega_c = c*pi/a for TE10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "smaller for larger cross sections / lower modes"
+        },
+        "invalid_conditions": [
+          "omega_c \u003c 0 (unphysical negative cutoff)",
+          "omega_c \u003e= omega (evanescent regime)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Propagating mode requires omega \u003e omega_c; below cutoff the mode is evanescent and the formula returns imaginary/NaN.",
+        "binding": "hard",
+        "variables_bound": [
+          "omega",
+          "omega_c"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "omega \u003e omega_c"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Single-mode, perfectly conducting walls, hollow (vacuum/air) lossless guide; for a dielectric of index n replace c by c/n and rescale omega_c.",
+        "binding": "soft",
+        "variables_bound": [
+          "omega",
+          "omega_c"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the analysis assume a lossless hollow single-mode metallic waveguide with perfectly conducting walls? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Result is a superluminal phase velocity (v_p \u003e c) that carries no energy/information; energy travels at the group velocity.",
+        "binding": "soft",
+        "variables_bound": [
+          "omega",
+          "omega_c"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer correctly note that v_p\u003ec is phase velocity carrying no information (energy at v_g)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "omega -\u003e omega_c+: v_p -\u003e +infinity (standstill of axial wavenumber)",
+      "omega \u003e\u003e omega_c: v_p -\u003e c from above",
+      "omega \u003c omega_c: sqrt of negative -\u003e NaN (evanescent, correctly signaling cutoff)",
+      "omega = 0: division by zero"
+    ]
+  },
+  {
+    "function_name": "waveguide_group_velocity",
+    "function_context": "Computes the group velocity v_g = dw/dk of a guided wave by central-difference differentiation of a dispersion relation (default hollow-waveguide hyperbola w=sqrt((ck)^2+w_c^2)) at the wavenumber set by the operating frequency.",
+    "params": {
+      "dispersion": {
+        "precise_description": "Optional callable w(k) returning angular frequency [rad/s] for a given axial wavenumber, describing an arbitrary dispersive medium (plasma, fiber, photonic/periodic structure, transmission line). If None the rectangular-waveguide relation sqrt((ck)^2+w_c^2) is used.",
+        "canonical_names": [
+          "dispersion relation w(k)",
+          "omega-k callable"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not a scalar frequency (this is a function w(k))",
+          "not the inverse k(w)",
+          "not the group velocity itself (it is differentiated to get v_g)",
+          "not a numeric dispersion coefficient"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "callable object or None; not a numeric range"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "must be monotonic enough near the root for Brent inversion"
+        },
+        "invalid_conditions": [
+          "non-monotonic or non-invertible w(k) over [1e-12, 1e6] (brentq fails)",
+          "callable not returning rad/s"
+        ]
+      },
+      "dk": {
+        "precise_description": "Finite-difference step in axial wavenumber k (m^-1) used for the symmetric central-difference estimate of dw/dk. If None it auto-scales as 1e-6*max(|k0|,1); affects only numerical truncation error, not physics.",
+        "canonical_names": [
+          "finite-difference step dk",
+          "wavenumber increment"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the axial wavenumber k0 itself (this is the differencing step)",
+          "not a physical bandwidth",
+          "not the cutoff wavenumber k_c",
+          "not a frequency step"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "small relative to k0 for accuracy; default ~1e-6*k0"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000,
+          "note": "too small -\u003e roundoff; too large -\u003e truncation error"
+        },
+        "invalid_conditions": [
+          "dk \u003c= 0 (zero/negative step gives division by zero or wrong sign)"
+        ]
+      },
+      "omega": {
+        "precise_description": "Operating angular frequency w in rad/s that selects the axial wavenumber k0 (via w(k0)=w) at which the local slope dw/dk is evaluated. Must exceed cutoff for a propagating default-waveguide mode.",
+        "canonical_names": [
+          "operating angular frequency omega"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the ordinary frequency f",
+          "not the cutoff omega_c",
+          "not the group velocity output",
+          "not the wavenumber k0"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 10000000000000,
+          "note": "RF/microwave to mm-wave, above cutoff in default branch"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 1000000000000000,
+          "note": "near omega_c drives v_g -\u003e 0; large omega drives v_g -\u003e c"
+        },
+        "invalid_conditions": [
+          "omega \u003c= omega_c in default branch (k0 imaginary, evanescent)",
+          "omega outside range invertible by brentq for custom dispersion"
+        ]
+      },
+      "omega_c": {
+        "precise_description": "Cutoff angular frequency w_c in rad/s of the guided mode, w_c = c*k_c set by transverse geometry (e.g. w_c = c*pi/a for TE10). Sets the default dispersion hyperbola; used only in the default (no-callable) branch.",
+        "canonical_names": [
+          "cutoff angular frequency omega_c"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the operating frequency omega",
+          "not the transverse wavenumber k_c (omega_c = c*k_c)",
+          "not used when a custom dispersion callable is supplied",
+          "not a frequency in Hz"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "geometry-set cutoff"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "zero for a TEM/non-cutoff line"
+        },
+        "invalid_conditions": [
+          "omega_c \u003c 0 (unphysical)",
+          "omega_c \u003e= omega (evanescent default mode)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Default-waveguide branch requires omega \u003e omega_c for a real propagating k0; otherwise k0 is imaginary (evanescent).",
+        "binding": "hard",
+        "variables_bound": [
+          "omega",
+          "omega_c"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "omega \u003e omega_c"
+      },
+      {
+        "type": "regime",
+        "constraint": "For the default lossless waveguide v_g \u003c c and obeys v_p*v_g = c^2 (no superluminal energy transport).",
+        "binding": "soft",
+        "variables_bound": [
+          "omega",
+          "omega_c"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the result respect v_g \u003c= c and the identity v_p*v_g = c^2 for the lossless waveguide? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Supplied dispersion callable must be invertible by Brent root-finding over the bracket [1e-12, 1e6] and differentiable near k0.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "dispersion",
+          "omega"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied dispersion w(k) monotonic and invertible to a unique k0 within the solver bracket? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "omega -\u003e omega_c+ (default): k0 -\u003e 0, v_g -\u003e 0 (energy stalls)",
+      "omega \u003e\u003e omega_c: v_g -\u003e c",
+      "linear dispersion w=ck: v_g = c exactly",
+      "dk too small: catastrophic roundoff; too large: truncation bias",
+      "brentq fails if w(k)=omega has no sign change in bracket"
+    ]
+  },
+  {
+    "function_name": "applied_transmission_line_impedance_lossless",
+    "function_context": "Computes the real characteristic impedance Z_0 = sqrt(L'/C') of a lossless uniform two-conductor transmission line from its per-unit-length inductance and capacitance.",
+    "params": {
+      "C_per_length": {
+        "precise_description": "Distributed shunt capacitance per unit length C' between the two conductors, in farads per metre. It is the denominator inside the square root; raising C' lowers Z_0. Must be strictly positive, finite and nonzero.",
+        "canonical_names": [
+          "shunt capacitance per length C'",
+          "distributed capacitance"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a lumped capacitance in farads (this is per-metre, F/m)",
+          "not the series inductance L'",
+          "not the total line capacitance",
+          "not the shunt conductance G'"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1e-9,
+          "note": "typical lines ~50-150 pF/m"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 1e-8,
+          "note": "very high C' for tightly spaced high-permittivity lines"
+        },
+        "invalid_conditions": [
+          "C_per_length \u003c= 0 (division by zero or sqrt of negative)"
+        ]
+      },
+      "L_per_length": {
+        "precise_description": "Distributed series inductance per unit length L' of the line, in henries per metre. It is the numerator inside the square root; raising L' raises Z_0. Must be positive and finite.",
+        "canonical_names": [
+          "series inductance per length L'",
+          "distributed inductance"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a lumped inductance in henries (this is per-metre, H/m)",
+          "not the shunt capacitance C'",
+          "not the series resistance R'",
+          "not the total line inductance"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.000001,
+          "note": "typical lines ~200-400 nH/m"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.00001,
+          "note": "very high L' for highly inductive geometries"
+        },
+        "invalid_conditions": [
+          "L_per_length \u003c 0 (sqrt of negative)",
+          "L_per_length = 0 (Z_0 = 0, degenerate line)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Lossless limit (R'=0, G'=0) with TEM/quasi-TEM propagation on a uniform linear two-conductor line; Z_0 is real and frequency-independent.",
+        "binding": "soft",
+        "variables_bound": [
+          "L_per_length",
+          "C_per_length"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the analysis assume a lossless (R'=G'=0) uniform TEM transmission line giving a real frequency-independent Z_0? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both per-length parameters must be strictly positive for a real positive impedance.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_per_length",
+          "C_per_length"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_per_length \u003e 0 and C_per_length \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "C_per_length -\u003e 0: Z_0 -\u003e +infinity",
+      "L_per_length -\u003e 0: Z_0 -\u003e 0",
+      "negative argument: NaN from sqrt",
+      "equal scaling of L' and C' leaves Z_0 unchanged"
+    ]
+  },
+  {
+    "function_name": "applied_propagation_velocity_tl",
+    "function_context": "Computes the lossless transmission-line phase velocity v_p = 1/sqrt(L'*C') from the per-unit-length inductance and capacitance via the telegrapher equations.",
+    "params": {
+      "C_per_length": {
+        "precise_description": "Distributed shunt capacitance per unit length C' of the line, in farads per metre; a strictly positive electric-field-storage parameter. Increasing it slows the wave (v_p scales as 1/sqrt(C')); for a TEM line L'C' = mu*epsilon.",
+        "canonical_names": [
+          "shunt capacitance per length C'",
+          "distributed capacitance"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a lumped capacitance (per-metre, F/m)",
+          "not the series inductance L'",
+          "not the permittivity epsilon directly",
+          "not the total capacitance"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1e-9,
+          "note": "typical lines ~50-150 pF/m"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 1e-8,
+          "note": "high for high-permittivity dielectric fills"
+        },
+        "invalid_conditions": [
+          "C_per_length \u003c= 0 (sqrt of non-positive / division by zero)"
+        ]
+      },
+      "L_per_length": {
+        "precise_description": "Distributed series inductance per unit length L' of the line, in henries per metre; a strictly positive magnetic-storage parameter. Increasing it lowers v_p (v_p scales as 1/sqrt(L')); for a TEM line L'C' = mu*epsilon.",
+        "canonical_names": [
+          "series inductance per length L'",
+          "distributed inductance"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a lumped inductance (per-metre, H/m)",
+          "not the shunt capacitance C'",
+          "not the permeability mu directly",
+          "not the total inductance"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.000001,
+          "note": "typical lines ~200-400 nH/m"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 0.00001,
+          "note": "high for strongly inductive geometries"
+        },
+        "invalid_conditions": [
+          "L_per_length \u003c= 0 (sqrt of non-positive / division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Lossless/low-loss high-frequency TEM mode on a uniform line with linear non-dispersive dielectric; v_p equals the group velocity and is bounded above by c.",
+        "binding": "soft",
+        "variables_bound": [
+          "L_per_length",
+          "C_per_length"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the analysis assume a lossless dispersionless TEM line so v_p = v_g and v_p \u003c= c? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both per-length parameters must be strictly positive for a real finite velocity.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_per_length",
+          "C_per_length"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_per_length \u003e 0 and C_per_length \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Physical L', C' should satisfy L'C' \u003e= mu0*eps0 so that v_p \u003c= c (cannot exceed light speed in the dielectric).",
+        "binding": "soft",
+        "variables_bound": [
+          "L_per_length",
+          "C_per_length"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the resulting phase velocity at or below the speed of light in the line's dielectric? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "L'*C' -\u003e 0: v_p -\u003e +infinity (would exceed c, signals unphysical inputs)",
+      "large L'*C': very slow wave / large delay",
+      "negative product: NaN from sqrt",
+      "L'C' = mu0*eps0: v_p = c (air/vacuum line)"
+    ]
+  }
+]

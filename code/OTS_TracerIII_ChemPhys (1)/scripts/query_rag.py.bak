@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""
+query_rag.py — CLI semantic search over the TRACER-KB LanceDB store.
+
+Usage:
+    python3 scripts/query_rag.py search "yield to maturity" --table chunks --top-k 5
+    python3 scripts/query_rag.py similar-to bond_price --top-k 10
+    python3 scripts/query_rag.py check "The risk-free rate is the T-bill rate" --threshold 0.6
+    python3 scripts/query_rag.py qa --review-only
+    python3 scripts/query_rag.py function black_scholes
+    python3 scripts/query_rag.py tables
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LANCEDB_DIR = REPO_ROOT / "lancedb"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings"
+EMBED_MODEL = "qwen/qwen3-embedding-8b"
+EMBED_DIM = 4096
+QUERY_PREFIX = "Instruct: Represent this query to find relevant financial knowledge\nQuery: "
+
+
+def _embed(api_key: str, text: str) -> list[float]:
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    body = {"model": EMBED_MODEL, "input": [QUERY_PREFIX + text]}
+    for attempt in range(3):
+        try:
+            with httpx.Client(timeout=60.0) as h:
+                r = h.post(OPENROUTER_URL, headers=headers, json=body)
+                r.raise_for_status()
+            return r.json()["data"][0]["embedding"]
+        except Exception as e:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+    return [0.0] * EMBED_DIM
+
+
+def _db():
+    import lancedb  # noqa: PLC0415
+    return lancedb.connect(str(LANCEDB_DIR))
+
+
+def _list_tables(db) -> list[str]:
+    r = db.list_tables()
+    return r.tables if hasattr(r, "tables") else list(r)
+
+
+def _fmt_score(s: float) -> str:
+    bar = "█" * int(s * 20)
+    return f"{s:.3f} |{bar:<20}|"
+
+
+def cmd_tables() -> None:
+    db = _db()
+    tables = _list_tables(db)
+    print(f"LanceDB at: {LANCEDB_DIR}")
+    print(f"Tables ({len(tables)}):")
+    for t in sorted(tables):
+        try:
+            n = db.open_table(t).count_rows()
+        except Exception:
+            n = "?"
+        print(f"  {t:<30} {n} rows")
+
+
+def cmd_search(query: str, table: str, top_k: int, threshold: float) -> None:
+    api_key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not api_key:
+        print("FATAL: OPENROUTER_API_KEY required", file=sys.stderr)
+        sys.exit(1)
+    db = _db()
+    if table not in _list_tables(db):
+        print(f"Table not found: {table}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Searching '{table}' for: {query!r}", file=sys.stderr)
+    vec = _embed(api_key, query)
+    results = db.open_table(table).search(vec).limit(top_k * 2).to_arrow().to_pylist()
+    shown = 0
+    for row in sorted(results, key=lambda x: x.get("_distance", 1.0)):
+        score = 1.0 - row.get("_distance", 1.0)
+        if score < threshold:
+            continue
+        print(f"\n─── {_fmt_score(score)} ───")
+        for key in ("func_name", "param_name", "chunk_id", "source", "name", "node_type"):
+            if key in row and row[key]:
+                print(f"  {key}: {row[key]}")
+        text = row.get("text") or row.get("description") or row.get("precise_description") or ""
+        if text:
+            print(f"  text: {text[:200]}")
+        shown += 1
+        if shown >= top_k:
+            break
+    if shown == 0:
+        print(f"No results above threshold {threshold}")
+
+
+def cmd_similar_to(func_name: str, top_k: int) -> None:
+    db = _db()
+    if "functions" not in _list_tables(db):
+        print("functions table not found — run build_vector_store.py first", file=sys.stderr)
+        sys.exit(1)
+    rows = db.open_table("functions").search([0] * EMBED_DIM).where(f"func_name = '{func_name}'").limit(1).to_arrow().to_pylist()
+    if not rows or "embedding" not in rows[0]:
+        print(f"Function not found: {func_name}", file=sys.stderr)
+        sys.exit(1)
+    vec = rows[0]["embedding"]
+    results = db.open_table("functions").search(vec).limit(top_k + 2).to_arrow().to_pylist()
+    print(f"Functions similar to '{func_name}':")
+    for row in sorted(results, key=lambda x: x.get("_distance", 1.0)):
+        if row.get("func_name") == func_name:
+            continue
+        score = 1.0 - row.get("_distance", 1.0)
+        desc = (row.get("description") or "")[:100]
+        print(f"  {_fmt_score(score)} {row.get('func_name',''):<40} {desc}")
+        top_k -= 1
+        if top_k == 0:
+            break
+
+
+def cmd_check(text: str, table: str, threshold: float) -> None:
+    api_key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not api_key:
+        print("FATAL: OPENROUTER_API_KEY required", file=sys.stderr)
+        sys.exit(1)
+    db = _db()
+    vec = _embed(api_key, text)
+    results = db.open_table(table).search(vec).limit(5).to_arrow().to_pylist()
+    print(f"RAG-check: {text!r}")
+    found = False
+    for row in sorted(results, key=lambda x: x.get("_distance", 1.0)):
+        score = 1.0 - row.get("_distance", 1.0)
+        if score < threshold:
+            continue
+        found = True
+        print(f"\n  {_fmt_score(score)} [{row.get('source','')}]")
+        print(f"  {(row.get('text',''))[:300]}")
+    if not found:
+        print(f"\n  No textbook support found (threshold={threshold})")
+        print("  ⚠ UNVERIFIABLE — no matching passage retrieved")
+
+
+def cmd_qa(review_only: bool, top_n: int) -> None:
+    db = _db()
+    if "grounding_qa" not in _list_tables(db):
+        print("grounding_qa table not populated yet (run pass 1 of ghost_protocol.py)")
+        return
+    rows = db.open_table("grounding_qa").to_arrow().to_pylist()
+    if review_only:
+        rows = [r for r in rows if r.get("review_flag") == "NEEDS_REVIEW"]
+        print(f"Params needing review ({len(rows)}):")
+    else:
+        rows = sorted(rows, key=lambda x: float(x.get("grounding_score", 0)))
+        print(f"All params by grounding score (lowest first, top {top_n}):")
+        rows = rows[:top_n]
+    for r in rows:
+        score = float(r.get("grounding_score", 0))
+        fn = r.get("func_name", "")
+        pn = r.get("param_name", "")
+        flag = r.get("review_flag", "")
+        print(f"  {_fmt_score(score)}  {fn}.{pn}  {flag}")
+
+
+def cmd_function(func_name: str) -> None:
+    db = _db()
+    tables = _list_tables(db)
+    print(f"=== {func_name} ===\n")
+    if "functions" in tables:
+        rows = db.open_table("functions").search([0] * EMBED_DIM).where(f"func_name = '{func_name}'").limit(1).to_arrow().to_pylist()
+        if rows:
+            r = rows[0]
+            for k in ("domain", "sub_domain", "description", "formula", "function_context", "grounding_score"):
+                if r.get(k):
+                    print(f"{k}: {r[k]}")
+    print()
+    if "params" in tables:
+        rows = db.open_table("params").search([0] * EMBED_DIM).where(f"func_name = '{func_name}'").limit(30).to_arrow().to_pylist()
+        if rows:
+            print(f"Params ({len(rows)}):")
+            for r in rows:
+                pn = r.get("param_name", "")
+                cn = r.get("canonical_name", "")
+                et = r.get("economic_type", "")
+                score = float(r.get("grounding_score", 0))
+                print(f"  {pn:<30} {cn:<35} [{et}] score={score:.3f}")
+    if "panel_content" in tables:
+        try:
+            rows = db.open_table("panel_content").search([0]*EMBED_DIM).where(f"func_name = '{func_name}'").limit(1).to_arrow().to_pylist()
+            if rows:
+                r = rows[0]
+                print(f"\nFormal definition: {r.get('formal_definition','—')[:200]}")
+                print(f"Use case: {r.get('use_case','—')[:150]}")
+        except Exception:
+            pass
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="TRACER-KB RAG CLI")
+    sub = ap.add_subparsers(dest="cmd")
+
+    sub.add_parser("tables", help="List all LanceDB tables")
+
+    p_search = sub.add_parser("search", help="Semantic search over a table")
+    p_search.add_argument("query")
+    p_search.add_argument("--table", default="chunks")
+    p_search.add_argument("--top-k", type=int, default=5)
+    p_search.add_argument("--threshold", type=float, default=0.0)
+
+    p_sim = sub.add_parser("similar-to", help="Find functions similar to a given one")
+    p_sim.add_argument("func_name")
+    p_sim.add_argument("--top-k", type=int, default=10)
+
+    p_check = sub.add_parser("check", help="RAG-check a text claim")
+    p_check.add_argument("text")
+    p_check.add_argument("--table", default="chunks")
+    p_check.add_argument("--threshold", type=float, default=0.5)
+
+    p_qa = sub.add_parser("qa", help="Show grounding QA scores")
+    p_qa.add_argument("--review-only", action="store_true")
+    p_qa.add_argument("--top-n", type=int, default=30)
+
+    p_fn = sub.add_parser("function", help="Get all data for a function")
+    p_fn.add_argument("func_name")
+
+    args = ap.parse_args()
+    if args.cmd == "tables":
+        cmd_tables()
+    elif args.cmd == "search":
+        cmd_search(args.query, args.table, args.top_k, args.threshold)
+    elif args.cmd == "similar-to":
+        cmd_similar_to(args.func_name, args.top_k)
+    elif args.cmd == "check":
+        cmd_check(args.text, args.table, args.threshold)
+    elif args.cmd == "qa":
+        cmd_qa(args.review_only, args.top_n)
+    elif args.cmd == "function":
+        cmd_function(args.func_name)
+    else:
+        ap.print_help()
+
+
+if __name__ == "__main__":
+    main()

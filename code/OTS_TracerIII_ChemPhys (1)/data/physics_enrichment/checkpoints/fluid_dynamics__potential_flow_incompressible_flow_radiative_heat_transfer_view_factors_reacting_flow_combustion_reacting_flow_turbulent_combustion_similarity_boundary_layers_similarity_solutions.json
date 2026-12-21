@@ -1,0 +1,684 @@
+[
+  {
+    "function_name": "stream_function_velocity",
+    "function_context": "Recovers the 2D incompressible velocity vector v=(u,v) at a point by numerically differentiating a scalar stream function psi(x,y) via u=+d(psi)/dy and v=-d(psi)/dx using adaptive central finite differences.",
+    "params": {
+      "h": {
+        "precise_description": "Initial adaptive finite-difference step in metres passed to scipy.differentiate.derivative as initial_step; it seeds the error-controlled central-difference refinement of psi and sets the starting differencing scale, not the final accuracy. Should be small relative to the length over which psi varies.",
+        "canonical_names": [
+          "initial step size h",
+          "finite-difference step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the final achieved numerical accuracy (this is only the seed step)",
+          "not a physical length scale of the flow (it is a numerical differencing parameter)",
+          "not the grid spacing of a mesh (this is a pointwise adaptive seed)",
+          "not the radius of any geometry"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.01,
+          "note": "small positive step in metres relative to psi's variation scale"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "very small risks round-off; large risks truncation error and missing local structure"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (nonpositive step is meaningless)",
+          "h non-finite (NaN/inf)"
+        ]
+      },
+      "point": {
+        "precise_description": "Iterable (x, y) giving the Cartesian evaluation point in metres at which the velocity is sampled; unpacked as x=point[0], y=point[1] and cast to float before differentiating psi. Coordinates are physical lab-frame positions in the 2D plane.",
+        "canonical_names": [
+          "evaluation point (x, y)",
+          "position vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity (it is a spatial coordinate)",
+          "not in nondimensional units (it is metres)",
+          "not a streamline label (it is a physical position)",
+          "not polar/cylindrical coordinates (it is Cartesian x,y)"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any finite (x,y) in metres where psi is twice differentiable"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "very large coordinates valid if psi remains smooth"
+        },
+        "invalid_conditions": [
+          "non-finite coordinates",
+          "point coincident with a singularity (vortex/source/sink) where psi is not differentiable"
+        ]
+      },
+      "psi_func": {
+        "precise_description": "Callable psi(x, y) returning the scalar incompressible stream function in m^2/s (volumetric flux per unit out-of-plane span); its y-derivative yields u and minus its x-derivative yields v. Must be twice differentiable near the evaluation point, and its level sets are the streamlines whose labelling fixes the flux/sign convention.",
+        "canonical_names": [
+          "stream function psi",
+          "Lagrange stream function"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the velocity potential phi (psi is its harmonic conjugate; v = grad psi rotated -90deg, not grad phi)",
+          "not the compressible mass-flux stream function (this is the constant-density special case)",
+          "not the vorticity (omega_z = -Laplacian psi)",
+          "not the complex potential w=phi+i*psi (this is only the imaginary part)",
+          "despite the SI unit m^2/s it is NOT a kinematic viscosity"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any finite real-valued smooth scalar field in m^2/s"
+        },
+        "edge_range": {
+          "min": -1000000000000000000,
+          "max": 1000000000000000000,
+          "note": "large-magnitude fields valid if locally smooth"
+        },
+        "invalid_conditions": [
+          "psi not differentiable at the point (singular vortex/source/sink)",
+          "psi returns non-finite values",
+          "psi not single-valued in the neighbourhood"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Flow is incompressible (constant density, low Mach) and strictly two-dimensional with no through-plane variation; continuity reduces to div v = 0, which the stream-function form enforces identically.",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume incompressible, planar 2D flow with a well-defined stream function? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "psi must be twice continuously differentiable in a neighbourhood of the evaluation point (no singular vortices/sources/sinks at the point).",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the stream function smooth (C2) at the evaluation point, away from flow singularities? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "The returned velocity is divergence-free by construction (du/dx + dv/dy = 0) via symmetry of mixed partials.",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the resulting velocity field divergence-free (mass-conserving for constant density)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "At a singular vortex/source/sink point psi is not differentiable and the finite-difference estimate diverges or returns garbage",
+      "Too-large h smooths over sharp local structure (truncation error); too-small h amplifies round-off",
+      "Where grad(psi)=0 (stagnation point) the returned velocity is zero",
+      "Non-finite psi values propagate NaN/inf into u or v"
+    ]
+  },
+  {
+    "function_name": "radiation_view_factor_parallel_plates",
+    "function_context": "Computes the diffuse-surface radiation view factor F_12 between two coaxial, directly opposed parallel circular disks of equal radius r separated by axial gap L by numerically evaluating the Nusselt double-area integral.",
+    "params": {
+      "L": {
+        "precise_description": "Axial centre-to-centre perpendicular separation between the planes of the two coaxial disks, in metres. It enters the kernel as cos(theta1)=cos(theta2)=L/s and through s^2 = (planar separation)^2 + L^2, controlling how directly the disks view each other.",
+        "canonical_names": [
+          "axial gap L",
+          "plate separation"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the disk radius (that is r)",
+          "not the slant separation s between area elements (s includes the planar offset)",
+          "not a wavelength or any radiative property (view factor is purely geometric)",
+          "not a diameter"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000,
+          "note": "positive axial gap in metres"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "L-\u003e0 gives F_12-\u003e1; L\u003e\u003er gives far-field decay ~r^2/(4L^2)"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0 (zero or negative gap is geometrically undefined / singular kernel)",
+          "L non-finite"
+        ]
+      },
+      "r": {
+        "precise_description": "Common radius of both coaxial circular disks, in metres. It sets the integration domain 0\u003c=r1,r2\u003c=r, the source area A1=pi*r^2 via the prefactor 2/r^2, and the dimensionless aspect ratio R=r/L; only the ratio r/L determines F_12.",
+        "canonical_names": [
+          "disk radius r",
+          "plate radius"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the axial separation L",
+          "not the diameter (it is the radius)",
+          "not the element radial coordinate r1 or r2 (those are integration variables bounded by r)",
+          "not an area (A1=pi*r^2 is derived from it)"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000,
+          "note": "positive disk radius in metres"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "r\u003e\u003eL gives F_12-\u003e1; r\u003c\u003cL gives F_12-\u003e0"
+        },
+        "invalid_conditions": [
+          "r \u003c= 0 (nonpositive radius is unphysical and divides by zero in 2/r^2)",
+          "r non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Surfaces are diffuse (Lambertian, isotropically emitting/reflecting) so the kernel cos(theta1)cos(theta2)/(pi s^2) applies; view factor is independent of temperature, wavelength and emissivity.",
+        "binding": "hard",
+        "variables_bound": [
+          "L",
+          "r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the surfaces as diffuse/Lambertian and the view factor as purely geometric? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Disks are coaxial, parallel, directly opposed and of equal radius (axisymmetric geometry); reciprocity gives F_12=F_21 since A1=A2.",
+        "binding": "hard",
+        "variables_bound": [
+          "L",
+          "r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the geometry two equal-radius coaxial parallel disks on a common normal axis? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Result is bounded 0 \u003c= F_12 \u003c= 1 and obeys the summation rule within an enclosure.",
+        "binding": "hard",
+        "variables_bound": [
+          "L",
+          "r"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L \u003e 0 and r \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "L-\u003e0 (disks nearly touching): F_12-\u003e1",
+      "L\u003e\u003er (far field): F_12 -\u003e r^2/(4L^2) -\u003e 0",
+      "r-\u003e0 with finite L: F_12-\u003e0 and 2/r^2 prefactor times vanishing integral remains finite",
+      "L=0 or r=0: kernel singular / division by zero, undefined",
+      "Very large r/L: integral approaches unity (closed gap limit)"
+    ]
+  },
+  {
+    "function_name": "damkohler_number",
+    "function_context": "Computes the first (convective) Damkohler number Da = (L/U)/tau_chem, the ratio of advective residence time to chemical reaction time in a reacting flow.",
+    "params": {
+      "L": {
+        "precise_description": "Characteristic flow length scale of the reacting system or reaction zone, in metres. Combined with U it forms the advective residence time tau_flow=L/U; larger L lengthens residence time and increases Da.",
+        "canonical_names": [
+          "characteristic length L",
+          "reactor length scale"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a diffusion length (this is the convective Da_I, not diffusive Da_II)",
+          "not the laminar flame thickness specifically (it is a generic system length)",
+          "not a wavelength",
+          "not a Kolmogorov or integral turbulence scale unless chosen as such"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "positive characteristic length in metres"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000000,
+          "note": "microreactors to large industrial reactors"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0 (nonpositive length unphysical)",
+          "L non-finite"
+        ]
+      },
+      "U": {
+        "precise_description": "Characteristic bulk flow (advection) velocity of the fluid, in m/s. It appears in the residence-time denominator tau_flow=L/U, so faster flow shortens residence time and decreases Da, pushing toward the frozen/reaction-limited regime.",
+        "canonical_names": [
+          "bulk flow velocity U",
+          "advection velocity"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the flame speed (it is the bulk convective velocity)",
+          "not a turbulence rms fluctuation u_prime",
+          "not the speed of sound",
+          "not a diffusion velocity"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 10000,
+          "note": "positive bulk velocity in m/s"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 100000,
+          "note": "creeping to supersonic flows"
+        },
+        "invalid_conditions": [
+          "U \u003c= 0 (zero velocity gives infinite residence time/division by zero)",
+          "U non-finite"
+        ]
+      },
+      "tau_chem": {
+        "precise_description": "Intrinsic chemical reaction (or induction/ignition-delay) time scale in seconds, e.g. the inverse of a characteristic Arrhenius reaction rate. It is the reference clock against which transport is compared; smaller tau_chem (faster chemistry) yields larger Da.",
+        "canonical_names": [
+          "chemical time scale tau_chem",
+          "reaction time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the residence/flow time tau_flow=L/U (it is the chemical denominator)",
+          "not the diffusion time L^2/D",
+          "not the turbulent eddy turnover time",
+          "not a thermodynamic relaxation time"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000,
+          "note": "positive chemical time in seconds"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "fast radical chemistry to very slow reactions"
+        },
+        "invalid_conditions": [
+          "tau_chem \u003c= 0 (nonpositive reaction time unphysical / division by zero)",
+          "tau_chem non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "Result is a dimensionless pure ratio; units of (L/U)/tau_chem cancel exactly.",
+        "binding": "hard",
+        "variables_bound": [
+          "L",
+          "U",
+          "tau_chem"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L \u003e 0 and U \u003e 0 and tau_chem \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "This is the FIRST (convective) Damkohler number using residence time L/U, distinct from the diffusive Da_II using L^2/D.",
+        "binding": "soft",
+        "variables_bound": [
+          "L",
+          "U",
+          "tau_chem"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the convective residence time L/U (not a diffusion time) for the Damkohler number? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "U-\u003e0: residence time -\u003e infinity, Da -\u003e +infinity (fully transport-limited)",
+      "tau_chem-\u003e0: Da -\u003e +infinity (infinitely fast chemistry, near-equilibrium)",
+      "tau_chem-\u003einfinity: Da -\u003e 0 (frozen flow)",
+      "L-\u003e0: Da -\u003e 0",
+      "Division by zero if U=0 or tau_chem=0"
+    ]
+  },
+  {
+    "function_name": "turbulent_flame_speed",
+    "function_context": "Computes the Damkohler-type turbulent premixed flame speed S_T = S_L*(1 + C*(u_prime/S_L)^n) in the wrinkled/corrugated flamelet regime.",
+    "params": {
+      "C": {
+        "precise_description": "Empirical dimensionless model prefactor multiplying the turbulence contribution (default 1.0); equals 1 in Damkohler's idealized large-scale limit and is tuned to specific fuels, geometries, and turbulence scales. Larger C means stronger turbulence enhancement of the burning rate.",
+        "canonical_names": [
+          "model prefactor C",
+          "Damkohler constant"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the exponent n (this scales the term, not the power)",
+          "not a speed (it is dimensionless)",
+          "not a turbulence intensity",
+          "not the Damkohler number"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "nonnegative tuning constant, typically O(1)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "large values for strongly enhanced regimes"
+        },
+        "invalid_conditions": [
+          "C \u003c 0 (negative would reduce flame speed below laminar, unphysical for enhancement)",
+          "C non-finite"
+        ]
+      },
+      "S_L": {
+        "precise_description": "Unstretched laminar flame speed (laminar burning velocity) of the premixed mixture, the normal propagation speed of a flat undisturbed flame relative to unburned gas, in m/s. It is both the prefactor baseline and the normalizing scale in u_prime/S_L; depends on fuel, equivalence ratio, pressure and unburned temperature.",
+        "canonical_names": [
+          "laminar flame speed S_L",
+          "laminar burning velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the turbulent flame speed S_T (the output)",
+          "not the turbulence rms fluctuation u_prime",
+          "not a stretched/strained flame speed (it is the unstretched value)",
+          "not the bulk flow velocity"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 5,
+          "note": "typical hydrocarbon/hydrogen laminar flame speeds in m/s"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "near-limit slow flames to fast hydrogen flames"
+        },
+        "invalid_conditions": [
+          "S_L \u003c= 0 (nonpositive flame speed unphysical / division by zero in u_prime/S_L)",
+          "S_L non-finite"
+        ]
+      },
+      "n": {
+        "precise_description": "Empirical dimensionless exponent (default 1.0) applied to the turbulence-to-laminar speed ratio u_prime/S_L; n=1 gives the linear Damkohler scaling S_T=S_L+C*u_prime, while n\u003c1 (often 0.5-0.7) reproduces the experimentally observed bending of turbulent flame speed at high turbulence intensity.",
+        "canonical_names": [
+          "bending exponent n",
+          "Damkohler exponent"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the prefactor C (this is the power)",
+          "not a Reynolds or Karlovitz exponent",
+          "not a speed",
+          "not an integer count"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "typically \u003c=1, with ~0.5-0.7 capturing bending"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "values \u003e1 unusual but mathematically valid"
+        },
+        "invalid_conditions": [
+          "n \u003c 0 (negative exponent would give nonphysical decrease with turbulence)",
+          "n non-finite"
+        ]
+      },
+      "u_prime": {
+        "precise_description": "Turbulence intensity: the root-mean-square velocity fluctuation of the unburned flow, in m/s. It quantifies the strength of turbulent eddies wrinkling the flame; nonnegative, and as u_prime/S_L grows the flame becomes increasingly corrugated, raising S_T until bending/quenching effects (via n) intervene.",
+        "canonical_names": [
+          "turbulence intensity u'",
+          "rms velocity fluctuation"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the mean/bulk flow velocity U (it is the fluctuating part)",
+          "not the laminar flame speed S_L",
+          "not the turbulent flame speed S_T",
+          "not a strain rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "nonnegative rms fluctuation in m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "intense turbulence approaching distributed-reaction regime"
+        },
+        "invalid_conditions": [
+          "u_prime \u003c 0 (rms quantity cannot be negative)",
+          "u_prime non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid only in the corrugated/wrinkled flamelet regime (large Damkohler Da\u003e\u003e1, Karlovitz Ka\u003c1) where the flame is a thin continuously connected sheet; breaks down in the distributed/broken-reaction-zones regime (Ka\u003e1) and near quenching.",
+        "binding": "soft",
+        "variables_bound": [
+          "S_L",
+          "u_prime",
+          "C",
+          "n"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict the correlation to the flamelet regime (Da\u003e\u003e1, Ka\u003c1)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "S_L must be strictly positive (it appears in the normalizing denominator u_prime/S_L).",
+        "binding": "hard",
+        "variables_bound": [
+          "S_L"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "S_L \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Turbulent flame speed must satisfy S_T \u003e= S_L for nonnegative C, u_prime, n.",
+        "binding": "soft",
+        "variables_bound": [
+          "S_L",
+          "u_prime",
+          "C",
+          "n"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the computed turbulent flame speed at least the laminar flame speed? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "u_prime=0: S_T=S_L (no turbulence, laminar limit)",
+      "S_L-\u003e0: division by zero in u_prime/S_L, blows up",
+      "n=1, C=1: linear Damkohler limit S_T=S_L+u_prime",
+      "Very large u_prime/S_L: monotonic growth without bending unless n\u003c1; model becomes unphysical beyond flamelet regime",
+      "C=0: S_T=S_L regardless of turbulence"
+    ]
+  },
+  {
+    "function_name": "froude_similarity_fn",
+    "function_context": "Computes the Froude-similitude velocity-scale ratio v_ratio = sqrt(L_ratio) between a geometrically scaled model and its prototype under matched Froude number and common gravity.",
+    "params": {
+      "L_rat": {
+        "precise_description": "Geometric length-scale ratio lambda_L = L_model / L_prototype (any consistently matched characteristic length such as hull length, draft, or channel depth). Dimensionless and strictly positive; \u003c1 for a downscaled model, \u003e1 for upscaled. It is the single independent scaling parameter inside the velocity-scale square root.",
+        "canonical_names": [
+          "length-scale ratio lambda_L",
+          "geometric scale ratio"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the velocity ratio (that is the output sqrt(L_rat))",
+          "not an absolute length in metres (it is a ratio)",
+          "not the Froude number itself",
+          "not a time or force ratio (those are derived from it)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 10000,
+          "note": "positive dimensionless model-to-prototype length ratio"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "extreme downscale or upscale ratios"
+        },
+        "invalid_conditions": [
+          "L_rat \u003c= 0 (nonpositive ratio is geometrically meaningless; sqrt of negative is complex)",
+          "L_rat non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid for inviscid, gravity-dominated free-surface flow where Froude similarity governs; incomplete when viscous (Reynolds), surface-tension (Weber), or compressibility (Mach) effects also matter (scale effects).",
+        "binding": "soft",
+        "variables_bound": [
+          "L_rat"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume gravity-dominated free-surface flow with Froude similitude (ignoring Reynolds/Weber/Mach scale effects)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Gravity is common between model and prototype (g_model = g_prototype) so equality of Fr reduces to v_ratio = sqrt(L_ratio).",
+        "binding": "hard",
+        "variables_bound": [
+          "L_rat"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume identical gravitational acceleration for model and prototype? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Length ratio must be strictly positive for a real velocity-scale ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_rat"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_rat \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "L_rat=1: v_ratio=1 (full scale, no scaling)",
+      "L_rat-\u003e0: v_ratio-\u003e0 (vanishingly small model)",
+      "L_rat\u003c0: sqrt yields NaN/complex, invalid",
+      "L_rat-\u003einfinity: v_ratio-\u003einfinity (very large upscale)"
+    ]
+  },
+  {
+    "function_name": "falkner_skan_parameter",
+    "function_context": "Computes the Falkner-Skan Hartree pressure-gradient parameter beta = 2*m/(m+1) from the wedge power-law velocity exponent m for self-similar laminar boundary layers.",
+    "params": {
+      "m_wedge": {
+        "precise_description": "Wedge power-law velocity exponent m in the external edge velocity U_e(x)=U_inf*x^m; dimensionless. It sets the streamwise pressure gradient: m=0 is the flat plate (Blasius, zero gradient), m\u003e0 favorable/accelerating (m=1 the 2D stagnation point), m\u003c0 adverse/decelerating. Physically meaningful range m\u003e-1.",
+        "canonical_names": [
+          "wedge exponent m",
+          "power-law velocity exponent"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the pressure-gradient parameter beta (it is the input, related by m=beta/(2-beta))",
+          "not a mass or count",
+          "not the wedge opening angle directly (that is pi*beta)",
+          "not the similarity variable eta"
+        ],
+        "valid_range": {
+          "min": -0.0904,
+          "max": 1000,
+          "note": "retained-flow range; m\u003e=-0.0904 keeps attached laminar flow up to incipient separation"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1000000,
+          "note": "m\u003e-1 keeps beta finite; m-\u003einf gives beta-\u003e2 (sink flow); m\u003c-0.0904 is separated"
+        },
+        "invalid_conditions": [
+          "m = -1 (denominator m+1=0, beta diverges)",
+          "m \u003c -1 (beta becomes the wrong branch / unphysical accelerating-from-adverse)",
+          "m non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Applies to laminar self-similar boundary layers with power-law edge velocity (wedge/Falkner-Skan family); the similarity reduction requires the edge flow U_e=U_inf*x^m.",
+        "binding": "hard",
+        "variables_bound": [
+          "m_wedge"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a laminar self-similar boundary layer with power-law edge velocity (Falkner-Skan/wedge flow)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "m must satisfy m \u003e -1 so that beta=2m/(m+1) is finite (denominator nonzero).",
+        "binding": "hard",
+        "variables_bound": [
+          "m_wedge"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "m_wedge \u003e -1"
+      },
+      {
+        "type": "regime",
+        "constraint": "For attached laminar similarity solutions the gradient parameter should lie above the incipient-separation value beta_sep ~= -0.1988 (m ~= -0.0904); below this no attached similarity solution exists.",
+        "binding": "soft",
+        "variables_bound": [
+          "m_wedge"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect that attached laminar similarity requires beta above the separation value ~ -0.1988? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "m=0: beta=0 (Blasius flat plate)",
+      "m=1: beta=1 (2D stagnation/Hiemenz flow)",
+      "m-\u003einfinity: beta-\u003e2 (sink-flow limit)",
+      "m=-1: division by zero, beta diverges",
+      "m~=-0.0904: beta~=-0.1988, incipient separation (f''(0)=0)",
+      "m\u003c-0.0904: beta in separated-flow range, no attached similarity solution"
+    ]
+  }
+]

@@ -1,0 +1,999 @@
+[
+  {
+    "function_name": "newmark_beta_step",
+    "function_context": "Advances the displacement and velocity of a second-order semidiscrete equation of motion by one Newmark-beta time step given the start-of-step kinematics and the already-solved end-of-step acceleration.",
+    "params": {
+      "a": {
+        "precise_description": "Generalized acceleration a_n at the start of the time step (t_n), the second time derivative of the integrated field. Enters the displacement update weighted by (1/2 - beta_nm) and the velocity update weighted by (1 - gamma_nm). Units m/s^2 (or rad/s^2 for rotational DOFs).",
+        "canonical_names": [
+          "acceleration a_n",
+          "old acceleration"
+        ],
+        "source_type": "derived",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the end-of-step acceleration a_{n+1} (that is a_new)",
+          "not a velocity or displacement",
+          "not the applied force per unit mass before solving the EOM (this is the consistent solved a_n from the previous step)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real value; sign indicates direction"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extreme accelerations in impact/blast"
+        },
+        "invalid_conditions": [
+          "non-finite (NaN/Inf) values"
+        ]
+      },
+      "a_new": {
+        "precise_description": "Generalized acceleration a_{n+1} at the end of the step (t_{n+1}), in the full implicit scheme obtained by enforcing the equation of motion at t_{n+1}; here supplied as input. Enters the displacement update weighted by beta_nm and the velocity update weighted by gamma_nm. Units m/s^2.",
+        "canonical_names": [
+          "acceleration a_{n+1}",
+          "new acceleration"
+        ],
+        "source_type": "derived",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the start-of-step acceleration a_n (that is a)",
+          "not a predictor estimate (this is the implicitly-solved consistent acceleration)",
+          "not a velocity or force"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real value"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extreme transient accelerations"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      },
+      "beta_nm": {
+        "precise_description": "Dimensionless Newmark beta parameter weighting the new acceleration in the displacement update. Typical range 0 to 1/2; 1/4 = average-acceleration (trapezoidal, unconditionally stable), 1/6 = linear-acceleration, 0 = explicit central-difference.",
+        "canonical_names": [
+          "Newmark beta",
+          "beta"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Newmark gamma (that controls velocity weighting)",
+          "not a generalized-alpha dissipation parameter",
+          "not a physical damping coefficient"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "standard stable/usable Newmark range"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "values above 1/2 rarely used"
+        },
+        "invalid_conditions": [
+          "negative beta",
+          "values producing unstable integration outside intended use"
+        ]
+      },
+      "dt": {
+        "precise_description": "Time-step size Delta t = t_{n+1} - t_n for the integration step. Sets accuracy (O(dt^2) for gamma=1/2) and, for conditionally stable choices like beta=0, must satisfy dt \u003c 2/omega_max. Units seconds.",
+        "canonical_names": [
+          "time step Delta t",
+          "dt"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total simulation time",
+          "not a frequency or period",
+          "not a physical relaxation time"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive step size"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000,
+          "note": "very fine or coarse stepping"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "non-finite dt"
+        ]
+      },
+      "gamma_nm": {
+        "precise_description": "Dimensionless Newmark gamma parameter weighting the new acceleration in the velocity update. gamma=1/2 gives second-order accuracy with no algorithmic damping; gamma\u003e1/2 adds numerical damping at the cost of first-order accuracy.",
+        "canonical_names": [
+          "Newmark gamma",
+          "gamma"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Newmark beta (displacement weighting)",
+          "not a physical viscous damping ratio",
+          "not a generalized-alpha parameter"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1,
+          "note": "gamma\u003e=1/2 for stability; 1/2 for second order"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "gamma\u003c1/2 gives negative algorithmic damping (unstable)"
+        },
+        "invalid_conditions": [
+          "gamma \u003c 0 or \u003e 1 (unphysical weighting)"
+        ]
+      },
+      "u": {
+        "precise_description": "Generalized displacement (nodal DOF scalar or vector) u_n at the start of the step. The primary integrated state; its update u_{n+1} is the first output. Units m (or rad for rotational DOFs).",
+        "canonical_names": [
+          "displacement u_n",
+          "old displacement"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the velocity v_n",
+          "not the new displacement u_{n+1} (the output)",
+          "not a strain or force"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real displacement"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "large deformations"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      },
+      "v": {
+        "precise_description": "Generalized velocity v_n = du/dt at the start of the step, carried forward and corrected via the gamma-weighted acceleration blend. Units m/s (or rad/s).",
+        "canonical_names": [
+          "velocity v_n",
+          "old velocity"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the displacement u_n",
+          "not the acceleration",
+          "not the new velocity v_{n+1} (the output)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real value"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "high-rate dynamics"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "a_new must be the acceleration that satisfies the equation of motion at t_{n+1} for the update to be consistent; otherwise it is a free predictor.",
+        "binding": "soft",
+        "variables_bound": [
+          "a_new"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was a_new obtained by enforcing the equation of motion at t_{n+1} (implicit solve)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Time step must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "dt \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Second-order accuracy requires gamma=1/2; for conditionally stable choices (e.g. beta=0) dt must respect the Courant limit dt \u003c 2/omega_max.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "beta_nm",
+          "gamma_nm",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the parameter/step choice consistent with the intended stability/accuracy regime (gamma=1/2 for 2nd order, dt below critical for conditionally stable beta)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dt=0 returns u and v unchanged (no advancement)",
+      "beta=0, gamma=1/2 reduces to explicit central-difference and can become unstable for large dt",
+      "very large dt amplifies the dt^2 acceleration term causing overshoot",
+      "gamma\u003c1/2 introduces negative algorithmic damping (energy growth)"
+    ]
+  },
+  {
+    "function_name": "fe_generalized_alpha",
+    "function_context": "Performs the Newmark-form kinematic update of the generalized-alpha integrator, deriving beta and gamma from the dissipation parameters alpha_m, alpha_f and advancing displacement and velocity given the solved end-of-step acceleration.",
+    "params": {
+      "a": {
+        "precise_description": "Acceleration a_n at the start of the step (t_n), weighted by (1/2 - beta) in displacement and (1 - gamma) in velocity, where beta and gamma are derived from alpha_m, alpha_f. Units m/s^2.",
+        "canonical_names": [
+          "acceleration a_n",
+          "old acceleration"
+        ],
+        "source_type": "derived",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a_new (end-of-step acceleration)",
+          "not a generalized-midpoint acceleration a_{n+1-alpha_m}",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real value"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extreme transients"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      },
+      "a_new": {
+        "precise_description": "End-of-step acceleration a_{n+1} obtained from the generalized-alpha effective-stiffness solve; carries the implicit coupling and stabilizing influence. Weighted by beta in displacement and gamma in velocity. Units m/s^2.",
+        "canonical_names": [
+          "acceleration a_{n+1}",
+          "new acceleration"
+        ],
+        "source_type": "derived",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the generalized-midpoint sampled acceleration",
+          "not a_n",
+          "not a predictor before the Newton-Raphson solve"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real value"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extreme transients"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      },
+      "alpha_f": {
+        "precise_description": "Dimensionless generalized-alpha force/stiffness parameter setting the generalized time point t_{n+1-alpha_f} where stiffness/damping/force terms are sampled. Relates to spectral radius via alpha_f=rho_inf/(rho_inf+1); alpha_f=0 gives WBZ-alpha; default 0.5 with alpha_m=0.5 gives trapezoidal no-dissipation.",
+        "canonical_names": [
+          "alpha_f",
+          "generalized-alpha force parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not alpha_m (mass/inertia parameter)",
+          "not the HHT-alpha parameter alone",
+          "not the spectral radius rho_inf itself",
+          "not Newmark beta or gamma (those are derived from it)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "alpha_m \u003c= alpha_f \u003c= 1/2 for stability+2nd order"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "extended ranges in special variants"
+        },
+        "invalid_conditions": [
+          "alpha_f \u003e 1/2 (loses unconditional stability)"
+        ]
+      },
+      "alpha_m": {
+        "precise_description": "Dimensionless generalized-alpha mass/inertia parameter setting the generalized time point t_{n+1-alpha_m} where the inertial term is sampled. Relates to spectral radius via alpha_m=(2*rho_inf-1)/(rho_inf+1); alpha_m=0 gives HHT-alpha; default 0.5 with alpha_f=0.5 yields beta=1/4, gamma=1/2 (trapezoidal limit).",
+        "canonical_names": [
+          "alpha_m",
+          "generalized-alpha mass parameter"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not alpha_f (force parameter)",
+          "not the spectral radius rho_inf",
+          "not the derived Newmark beta/gamma",
+          "not a physical mass scaling"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 0.5,
+          "note": "alpha_m \u003c= alpha_f \u003c= 1/2"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 0.5,
+          "note": "rho_inf-\u003e0 gives alpha_m=-1"
+        },
+        "invalid_conditions": [
+          "alpha_m \u003e alpha_f (violates stability ordering)"
+        ]
+      },
+      "dt": {
+        "precise_description": "Time step Delta t = t_{n+1} - t_n; the method is unconditionally stable so dt is limited by accuracy not stability, but error grows with dt*omega for the highest resolved mode. Units seconds.",
+        "canonical_names": [
+          "time step Delta t",
+          "dt"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total simulation time",
+          "not a frequency",
+          "not a sampling interval for output"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive step size"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000,
+          "note": "fine to coarse"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "non-finite dt"
+        ]
+      },
+      "u": {
+        "precise_description": "Displacement (scalar DOF or vector) u_n at the start of the step; primary advanced state appearing as the leading term of the displacement update. Units m.",
+        "canonical_names": [
+          "displacement u_n"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not velocity v_n",
+          "not the output u_{n+1}",
+          "not a strain"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real displacement"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "large deformations"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      },
+      "v": {
+        "precise_description": "Velocity v_n = du/dt at t_n, advanced by the velocity update and used in the dt*v_n predictor term of the displacement. Units m/s.",
+        "canonical_names": [
+          "velocity v_n"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not displacement u_n",
+          "not acceleration",
+          "not the output v_{n+1}"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real value"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "high-rate motion"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Unconditional stability with second-order accuracy requires alpha_m \u003c= alpha_f \u003c= 1/2.",
+        "binding": "soft",
+        "variables_bound": [
+          "alpha_m",
+          "alpha_f"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "alpha_m \u003c= alpha_f \u003c= 0.5"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Time step must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "dt \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "a_new must be the consistent end-of-step acceleration from the generalized-alpha effective-stiffness solve.",
+        "binding": "soft",
+        "variables_bound": [
+          "a_new"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was a_new obtained from solving the generalized-alpha equation of motion at the generalized midpoint? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "alpha_m=alpha_f=0.5 yields beta=1/4, gamma=1/2 (trapezoidal, no dissipation)",
+      "rho_inf=0 (alpha_m=-1, alpha_f=0) gives maximal high-frequency annihilation",
+      "dt=0 returns inputs unchanged",
+      "alpha_m \u003e alpha_f violates ordering and yields gamma\u003c1/2 (instability)"
+    ]
+  },
+  {
+    "function_name": "variational_monte_carlo_energy",
+    "function_context": "Computes the variational Monte Carlo energy estimate as the arithmetic mean of the local energy E_L = (H psi_T)/psi_T over configurations sampled from |psi_T|^2.",
+    "params": {
+      "H_psi_values": {
+        "precise_description": "Array of the Hamiltonian acting on the trial wavefunction, (H psi_T)(R_i), evaluated at the same sample configurations R_i and in the same order as psi_trial_values. Carries dimensions of energy times wavefunction; forms the numerator of the local energy E_L = (H psi_T)/psi_T.",
+        "canonical_names": [
+          "H psi_T",
+          "Hamiltonian-applied wavefunction values"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the local energy itself (that is the ratio H_psi/psi_T)",
+          "not the wavefunction psi_T values (those are the denominator)",
+          "not the potential energy alone (H includes kinetic too)",
+          "not the squared amplitude |psi_T|^2"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "real or complex; magnitude scales with psi amplitude"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "large near nodes where psi_T small"
+        },
+        "invalid_conditions": [
+          "non-finite values",
+          "misaligned ordering with psi_trial_values"
+        ]
+      },
+      "psi_trial_values": {
+        "precise_description": "Array of trial wavefunction amplitudes psi_T(R_i) at the Monte Carlo sample configurations R_i, which must be drawn from the density |psi_T|^2 for the plain mean to be the correct estimator. Enters the denominator of the local energy, so values must be nonzero.",
+        "canonical_names": [
+          "psi_T(R_i)",
+          "trial wavefunction amplitudes"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the probability density |psi_T|^2",
+          "not H psi_T (numerator)",
+          "not the local energy",
+          "not the normalized wavefunction overlap"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any nonzero real/complex amplitude"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "small magnitudes near nodal surface"
+        },
+        "invalid_conditions": [
+          "zero values (division by zero at nodes)",
+          "non-finite values",
+          "configurations not sampled from |psi_T|^2"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Configurations R_i must be sampled from the normalized density |psi_T|^2 for the unweighted mean to estimate E_var.",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_trial_values",
+          "H_psi_values"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were the sample configurations drawn from the |psi_T|^2 probability density (e.g. Metropolis)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "H_psi_values and psi_trial_values must be evaluated at identical configurations in identical order and have equal length.",
+        "binding": "hard",
+        "variables_bound": [
+          "H_psi_values",
+          "psi_trial_values"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(H_psi_values) == len(psi_trial_values)"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "By the Rayleigh-Ritz variational principle the returned energy is an upper bound on the true ground-state energy E_0.",
+        "binding": "soft",
+        "variables_bound": [
+          "H_psi_values",
+          "psi_trial_values"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the result interpreted as an upper bound (E_var \u003e= E_0) rather than the exact ground-state energy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "psi_trial_values containing zeros yields infinite/NaN local energy",
+      "exact eigenstate gives constant E_L and zero variance (zero-variance property)",
+      "single sample gives a noisy estimate with undefined statistical error",
+      "statistical error scales as 1/sqrt(N_eff) after autocorrelation correction"
+    ]
+  },
+  {
+    "function_name": "path_integral_mc_action",
+    "function_context": "Computes the discretized Euclidean (imaginary-time) action of an open-chain path of beads for a 1D quantum harmonic oscillator, summing the spring kinetic term and the trapezoidal potential term.",
+    "params": {
+      "N_beads": {
+        "precise_description": "Number of imaginary-time slices (Trotter beads / ring-polymer monomers); a positive integer setting tau = beta/N_beads. Increasing it refines the path, stiffens springs (k_spring = m*N/beta) and reduces Trotter error O(tau^2). Should equal len(positions).",
+        "canonical_names": [
+          "number of beads N",
+          "Trotter slices"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of MC sweeps",
+          "not the time step tau (which is beta/N)",
+          "not the number of particles (this is a single particle)",
+          "not the inverse temperature"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "positive integer; should match len(positions)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "very fine discretization"
+        },
+        "invalid_conditions": [
+          "N_beads \u003c= 0",
+          "non-integer",
+          "mismatch with len(positions)"
+        ]
+      },
+      "beta_inv": {
+        "precise_description": "Inverse temperature beta = 1/(k_B T) in units 1/J; despite the name, the value passed IS beta itself (not 1/beta), confirmed by tau = beta/N. Sets total imaginary-time extent beta and Trotter step tau = beta/N_beads. Larger beta = lower temperature.",
+        "canonical_names": [
+          "inverse temperature beta",
+          "beta = 1/(k_B T)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the temperature T (this is its reciprocal times 1/k_B)",
+          "not 1/beta despite the variable name",
+          "not the Trotter time step tau",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "positive inverse energy"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "very cold (large) or hot (small)"
+        },
+        "invalid_conditions": [
+          "beta \u003c= 0 (nonpositive temperature)",
+          "non-finite values"
+        ]
+      },
+      "m": {
+        "precise_description": "Particle mass in kg; sets the kinetic spring stiffness k_spring = m/tau in the displacement term and scales the harmonic potential (1/2) m omega^2 x^2. Larger m gives stiffer springs and a more localized, classical path.",
+        "canonical_names": [
+          "particle mass m"
+        ],
+        "source_type": "defined",
+        "economic_type": "mass",
+        "is_not": [
+          "not the spring constant k_spring (which is m/tau)",
+          "not a number of beads",
+          "not a reduced mass of two particles (single particle here)"
+        ],
+        "valid_range": {
+          "min": 1e-35,
+          "max": 10000000000,
+          "note": "strictly positive mass"
+        },
+        "edge_range": {
+          "min": 1e-35,
+          "max": 10000000000,
+          "note": "subatomic to macroscopic"
+        },
+        "invalid_conditions": [
+          "m \u003c= 0",
+          "non-finite values"
+        ]
+      },
+      "omega": {
+        "precise_description": "Angular frequency of the harmonic oscillator in rad/s, defining V(x) = (1/2) m omega^2 x^2, the trap curvature, and level spacing hbar*omega. Appears squared so only its magnitude matters.",
+        "canonical_names": [
+          "angular frequency omega"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the linear frequency f = omega/2pi",
+          "not the zero-point energy hbar*omega/2",
+          "not the de Broglie or any spatial frequency"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "strictly positive angular frequency"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "omega-\u003e0 gives free particle (no confinement)"
+        },
+        "invalid_conditions": [
+          "non-finite values"
+        ]
+      },
+      "positions": {
+        "precise_description": "One-dimensional array of N_beads imaginary-time bead coordinates x_0..x_{N-1} of the discretized worldline, ordered along imaginary time, in meters. Consecutive differences enter the spring term (open chain via np.diff); bead values enter the potential term.",
+        "canonical_names": [
+          "bead positions x_i",
+          "path coordinates"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not particle velocities",
+          "not real-time trajectory positions (these are imaginary-time beads)",
+          "not momenta",
+          "not normal-mode/staging coordinates"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real coordinates"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "far-out beads sampling tails"
+        },
+        "invalid_conditions": [
+          "len(positions) != N_beads",
+          "non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "Length of positions array must equal N_beads for tau and the sums to be consistent.",
+        "binding": "hard",
+        "variables_bound": [
+          "positions",
+          "N_beads"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(positions) == N_beads"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mass, omega, beta, and N_beads must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "m",
+          "omega",
+          "beta_inv",
+          "N_beads"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "m \u003e 0 and omega \u003e 0 and beta_inv \u003e 0 and N_beads \u003e 0"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Implementation uses np.diff giving an open chain (N-1 links); the periodic ring/trace term (m/(2tau))*(x_0-x_{N-1})^2 is NOT included.",
+        "binding": "soft",
+        "variables_bound": [
+          "positions"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for the open-chain (non-periodic) form lacking the wrap-around spring term? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Continuum action recovered as N_beads -\u003e infinity with Trotter error O(tau^2).",
+        "binding": "soft",
+        "variables_bound": [
+          "N_beads",
+          "beta_inv"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the finite Trotter (discretization) error from finite N_beads acknowledged? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N_beads=1 gives no diff links (zero kinetic term)",
+      "omega=0 removes confinement (free-particle action)",
+      "very large N_beads stiffens springs and penalizes bead jumps strongly",
+      "tau-\u003e0 (large N) makes the spring term dominate; tau large makes potential dominate",
+      "constant positions give zero kinetic term"
+    ]
+  },
+  {
+    "function_name": "bootstrap_fn",
+    "function_context": "Computes the nonparametric bootstrap standard error of the sample mean as the (ddof=0) standard deviation of B with-replacement resample means.",
+    "params": {
+      "data": {
+        "precise_description": "One-dimensional array of n independent measured/simulated samples treated as the empirical distribution, each carrying plug-in weight 1/n. Resamples of size n are drawn with replacement; n=len(data) sets the resample size and the 1/sqrt(n) scaling. Units arbitrary and carried through to the returned SE.",
+        "canonical_names": [
+          "data sample",
+          "observation array"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the resample means themselves",
+          "not a probability distribution object (this is raw samples)",
+          "not pre-computed statistics",
+          "not autocorrelation-corrected blocks (raw correlated data underestimates SE)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real-valued samples; need \u003e= a few points"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "very small n gives unstable estimates"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "single point (zero variance trivial)",
+          "non-finite values"
+        ]
+      },
+      "n_bs": {
+        "precise_description": "Number B of bootstrap resamples (Monte-Carlo replicates), default 1000. Larger B reduces Monte-Carlo noise on the SE estimate (precision ~1/sqrt(B)) at linear cost; the estimator is unbiased in B. Dimensionless positive integer.",
+        "canonical_names": [
+          "number of bootstrap resamples B",
+          "n_bs"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the sample size n (that is len(data))",
+          "not the number of data points",
+          "not a confidence level",
+          "not a block length"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "positive integer; 1000+ typical"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "very high B for tail CIs"
+        },
+        "invalid_conditions": [
+          "n_bs \u003c= 0",
+          "non-integer"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Data samples should be independent (i.i.d.); strongly autocorrelated data must be block-resampled or pre-binned, else the bootstrap underestimates the SE.",
+        "binding": "soft",
+        "variables_bound": [
+          "data"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were the data treated as approximately independent (or block-resampled if correlated) so the bootstrap SE is valid? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Sample size should be at least a few points for a stable bootstrap estimate.",
+        "binding": "soft",
+        "variables_bound": [
+          "data"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(data) \u003e= 3"
+      },
+      {
+        "type": "regime",
+        "constraint": "Converges to the analytic SE = sigma/sqrt(n) for large n by the plug-in principle; returns ddof=0 std differing from textbook ddof=1 by sqrt((B-1)/B).",
+        "binding": "soft",
+        "variables_bound": [
+          "data",
+          "n_bs"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the result interpreted as approximating sigma/sqrt(n) (the SE of the mean), not the data standard deviation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "single data point gives zero SE (all resamples identical)",
+      "n_bs=1 gives undefined/zero spread",
+      "large B reduces Monte-Carlo noise but not statistical floor set by n",
+      "all-identical data gives zero SE"
+    ]
+  },
+  {
+    "function_name": "autocorrelation_time_fn",
+    "function_context": "Computes the integrated autocorrelation time tau_int = (1/2 + sum of normalized ACF up to the first negative lag) times the sampling interval dt.",
+    "params": {
+      "acf": {
+        "precise_description": "Discrete one-sided autocorrelation function array, acf[t] = C(t) at integer lags t=0,1,2,...; acf[0]=C(0)=variance used as normalizer. Only ratios acf[t]/acf[0] enter, so overall scale cancels. Summation truncates at the first lag where the ratio goes negative.",
+        "canonical_names": [
+          "autocovariance function C(t)",
+          "ACF array"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the normalized ACF rho(t) (this is unnormalized C(t), normalized internally)",
+          "not the power spectrum",
+          "not the integrated autocorrelation time itself (the output)",
+          "not the time series itself"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "acf[0]\u003e0; later lags decay from C(0)"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "noisy negative tail at long lags"
+        },
+        "invalid_conditions": [
+          "acf[0] = 0 (zero variance, division by zero)",
+          "empty array",
+          "non-stationary/non-equilibrated source series"
+        ]
+      },
+      "dt": {
+        "precise_description": "Sampling interval between successive entries of the time series (physical time, or number of update steps/sweeps per stored sample), i.e. the lag spacing of acf. Positive scalar; converts the dimensionless integrated lag count into a time. Set dt=1 to get tau in units of samples/sweeps.",
+        "canonical_names": [
+          "sampling interval dt",
+          "lag spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the integration time step of a separate ODE/dynamics solver (unless that is the sampling stride)",
+          "not the total run length",
+          "not the autocorrelation time (the output)",
+          "not the lag index"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "positive sampling interval"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1e+30,
+          "note": "dt=1 gives tau in sweeps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "acf must be estimated from a stationary, equilibrated time series for tau_int to be meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the ACF computed from an equilibrated, stationary series (post-burn-in)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "acf[0] (variance normalizer) must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "acf"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "acf[0] \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Sampling interval must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "dt \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Uses the simplest self-consistent windowing (truncate at first negative lag), a coarse version of Sokal/Madras automatic windowing; tau_int \u003c= tau_exp in general.",
+        "binding": "soft",
+        "variables_bound": [
+          "acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the integrated (not exponential) autocorrelation time with first-negative-lag windowing the intended quantity? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "perfectly uncorrelated series (acf[t]=0 for t\u003e=1) gives tau_int = 0.5*dt",
+      "first lag already negative gives tau_int = 0.5*dt",
+      "acf[0]=0 causes division by zero",
+      "very long correlated tails inflate tau before the truncation triggers",
+      "single-element acf returns 0.5*dt (loop does not execute)"
+    ]
+  }
+]

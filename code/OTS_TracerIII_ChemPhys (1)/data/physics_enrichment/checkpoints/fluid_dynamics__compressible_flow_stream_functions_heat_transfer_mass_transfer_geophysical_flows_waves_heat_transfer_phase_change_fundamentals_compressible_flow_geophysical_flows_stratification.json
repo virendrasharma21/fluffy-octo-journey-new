@@ -1,0 +1,1065 @@
+[
+  {
+    "function_name": "stream_functions_mass_flux",
+    "function_context": "Computes the steady, compressible, fully-3D Clebsch/Euler two-stream-function mass flux j = norm*(grad(lambda1) x grad(lambda2)) (and optionally velocity j/rho) at a point via adaptive central differencing of two scalar stream-function callables.",
+    "params": {
+      "density": {
+        "precise_description": "Optional local mass density rho at the evaluation point, in kg/m^3; when supplied the physical velocity v = mass_flux/rho is also returned. It is the in-situ fluid density permitting arbitrary spatial stratification, not a constant reference density.",
+        "canonical_names": [
+          "mass density rho",
+          "rho"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the reference density rho_breve folded into the norm constant (this is the local in-situ rho)",
+          "not a number density (this is mass per volume)",
+          "not a column/areal density",
+          "not the normalization rho_breve*v_breve"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 100000,
+          "note": "positive fluid density in kg/m^3 (gas ~1, water ~1000)"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 100000000000000000000,
+          "note": "near-vacuum astrophysical winds to dense stellar interiors"
+        },
+        "invalid_conditions": [
+          "density \u003c= 0 (unphysical and yields divergent velocity)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step in metres seeding the adaptive, error-controlled central-difference derivative of the stream functions (default 1e-6). It is a numerical step scale, not a physical length of the flow.",
+        "canonical_names": [
+          "finite-difference step h",
+          "differentiation step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale of the flow",
+          "not the grid spacing of a mesh",
+          "not a boundary-layer thickness",
+          "not the wavelength of any field"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.01,
+          "note": "small relative to spatial scale of lambda variation"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "very small risks round-off, very large risks truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "lambda1_func": {
+        "precise_description": "Callable lambda1(x,y,z) returning the first scalar Clebsch/Euler stream-function (stream-function label) whose constant-value surfaces are one family of Lamb surfaces; its gradient is the first vector in the cross product. It is a streamline invariant (v.grad(lambda1)=0), advected with the flow.",
+        "canonical_names": [
+          "first stream function lambda1",
+          "Clebsch potential lambda1",
+          "Euler potential"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the velocity potential Phi (this is a stream-function label, not a potential whose gradient is velocity)",
+          "not the second stream function lambda2",
+          "not a pressure or Bernoulli function",
+          "not the magnitude of velocity"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any smooth scalar field; units arbitrary (often length when normalized)"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any differentiable label"
+        },
+        "invalid_conditions": [
+          "non-differentiable at the point",
+          "returns non-finite values"
+        ]
+      },
+      "lambda2_func": {
+        "precise_description": "Callable lambda2(x,y,z) returning the second scalar Clebsch/Euler stream-function whose constant-value surfaces intersect the lambda1=const surfaces along streamlines; its gradient is the second vector crossed to form the flux. Also a streamline invariant (v.grad(lambda2)=0).",
+        "canonical_names": [
+          "second stream function lambda2",
+          "Clebsch potential lambda2",
+          "azimuth/Stokes label"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the first stream function lambda1",
+          "not the velocity potential",
+          "not an azimuthal coordinate per se (it may equal phi in the Stokes limit)",
+          "not a thermodynamic state variable"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any smooth scalar field"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any differentiable label"
+        },
+        "invalid_conditions": [
+          "non-differentiable at the point",
+          "returns non-finite values",
+          "grad parallel to grad(lambda1) (degenerate cross product)"
+        ]
+      },
+      "norm": {
+        "precise_description": "Overall normalization constant rho_breve*v_breve (reference density times reference speed) in kg/(m^2 s) that sets the magnitude and units of the mass flux (default 1.0). It scales the cross product so the returned flux has units of momentum density.",
+        "canonical_names": [
+          "normalization rho_breve*v_breve",
+          "flux normalization"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the local density rho (this is rho_breve*v_breve a reference product)",
+          "not a velocity alone (it has mass-flux units)",
+          "not dimensionless",
+          "not the mass-flux magnitude itself"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "positive mass-flux normalization in kg/(m^2 s)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000000000000,
+          "note": "extreme astrophysical wind fluxes"
+        },
+        "invalid_conditions": [
+          "norm negative if conventionally positive flux expected (sign acceptable as orientation)"
+        ]
+      },
+      "point": {
+        "precise_description": "Iterable (x,y,z) giving the spatial evaluation point in metres at which both stream-function gradients (and hence the local mass flux) are computed. It is a Cartesian position vector in physical space.",
+        "canonical_names": [
+          "evaluation point (x,y,z)",
+          "position vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a wavenumber or spectral coordinate",
+          "not a velocity",
+          "not curvilinear coordinates by default (Cartesian assumed)",
+          "not a time"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any 3D Cartesian point in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "anywhere the lambda fields are smooth"
+        },
+        "invalid_conditions": [
+          "fewer/more than 3 components",
+          "point on a singularity of lambda fields"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Steady continuity div(rho*v)=0 is satisfied identically because the divergence of a cross product of gradients vanishes.",
+        "binding": "hard",
+        "variables_bound": [
+          "lambda1_func",
+          "lambda2_func",
+          "norm"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the flux constructed as a cross product of two scalar-field gradients so that mass conservation (divergence-free) is built in? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The flow is steady (time-independent); the representation does not capture unsteady mass flux.",
+        "binding": "hard",
+        "variables_bound": [
+          "lambda1_func",
+          "lambda2_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a steady (time-independent) flow? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The two stream functions must be functionally independent (non-parallel gradients) for a nonzero, well-defined flux.",
+        "binding": "soft",
+        "variables_bound": [
+          "lambda1_func",
+          "lambda2_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are grad(lambda1) and grad(lambda2) non-parallel at the point so the cross product is nonzero? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If grad(lambda1) parallel to grad(lambda2), the cross product is zero -\u003e zero mass flux.",
+      "density-\u003e0 yields divergent (infinite) velocity.",
+      "density=None returns velocity=None.",
+      "Non-finite derivatives trigger a fixed-step fallback differencing."
+    ]
+  },
+  {
+    "function_name": "lewis_number",
+    "function_context": "Computes the dimensionless Lewis number Le = thermal diffusivity / species mass diffusivity, the heat-vs-mass transport ratio for coupled heat and mass transfer.",
+    "params": {
+      "D_mass": {
+        "precise_description": "Binary species (mass) diffusivity D_AB of the diffusing component in the carrier medium, in m^2/s, quantifying how fast a concentration disturbance spreads by molecular diffusion. It is the denominator of Le and the same quantity in Schmidt number Sc = nu/D; it is NOT a kinematic viscosity despite sharing m^2/s units.",
+        "canonical_names": [
+          "mass diffusivity D_AB",
+          "species diffusion coefficient"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu (despite identical units)",
+          "not the thermal diffusivity alpha",
+          "not a self-diffusion coefficient unless A=B",
+          "not a mass-transfer coefficient h_m"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.001,
+          "note": "molecular diffusivities ~1e-9 (liquids) to ~1e-5 (gases) m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 0.01,
+          "note": "solids/membranes very small; rarefied gases large"
+        },
+        "invalid_conditions": [
+          "D_mass \u003c= 0 (division by zero, unphysical)"
+        ]
+      },
+      "alpha_thermal": {
+        "precise_description": "Thermal diffusivity alpha = k/(rho*cp) of the medium, in m^2/s, quantifying how rapidly a temperature disturbance diffuses. It is the numerator of Le and the same quantity in Prandtl number Pr = nu/alpha; it is NOT thermal conductivity k.",
+        "canonical_names": [
+          "thermal diffusivity alpha",
+          "alpha = k/(rho cp)"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the thermal conductivity k (W/m/K)",
+          "not the kinematic viscosity nu",
+          "not the mass diffusivity D_AB",
+          "not the specific heat cp"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.001,
+          "note": "alpha ~1e-7 (water) to ~2e-5 (air) m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.001,
+          "note": "insulators small; metals up to ~1e-4 m^2/s"
+        },
+        "invalid_conditions": [
+          "alpha_thermal \u003c 0 (unphysical negative diffusivity)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Both diffusivities refer to the same medium and the same temperature/pressure conditions.",
+        "binding": "soft",
+        "variables_bound": [
+          "alpha_thermal",
+          "D_mass"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are alpha and D_AB evaluated for the same fluid at the same state? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Species mass diffusivity must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "D_mass"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "D_mass \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "D_mass -\u003e 0 gives Le -\u003e infinity (heat diffuses infinitely faster).",
+      "alpha = D_mass gives Le = 1 (analogous-transport / heat-mass analogy limit).",
+      "alpha_thermal = 0 gives Le = 0."
+    ]
+  },
+  {
+    "function_name": "rossby_wave_phase_speed",
+    "function_context": "Computes the zonal phase speed c_x = -beta/(k_x^2 + k_y^2) of a non-divergent barotropic Rossby wave on a beta-plane (rigid-lid, infinite deformation radius limit).",
+    "params": {
+      "beta_rossby": {
+        "precise_description": "Rossby parameter beta = df/dy = (2*Omega/R)*cos(phi), the northward gradient of the Coriolis parameter f, in m^-1 s^-1, positive in the standard convention (poleward increase of f). It sets the planetary-vorticity restoring strength and fixes the westward sign of the phase speed.",
+        "canonical_names": [
+          "Rossby parameter beta",
+          "beta = df/dy"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the Coriolis parameter f itself (this is its meridional gradient)",
+          "not the angular rotation rate Omega",
+          "not a frequency",
+          "not a wavenumber"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2.5e-11,
+          "note": "Earth midlatitude beta ~1.6e-11 to 2.3e-11 m^-1 s^-1; equator max"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e-9,
+          "note": "fast-rotating or small planets give larger beta"
+        },
+        "invalid_conditions": [
+          "beta \u003c 0 inverts the physical westward convention"
+        ]
+      },
+      "k_x": {
+        "precise_description": "Zonal (east-west) wavenumber in m^-1 (k_x = 2*pi/lambda_x), the direction along which the phase speed is defined (c_x = omega/k_x) and also entering through k_x^2 in the total wavenumber. Must be nonzero for a finite zonal phase speed.",
+        "canonical_names": [
+          "zonal wavenumber k_x",
+          "k_x"
+        ],
+        "source_type": "defined",
+        "economic_type": "wavenumber",
+        "is_not": [
+          "not the meridional wavenumber k_y",
+          "not the total wavenumber K",
+          "not the wavelength lambda_x",
+          "not an angular frequency"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.01,
+          "note": "planetary to synoptic scales ~1e-7 to 1e-5 m^-1"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "short waves nearly stationary"
+        },
+        "invalid_conditions": [
+          "k_x = 0 with k_y = 0 (zero total wavenumber, division by zero)"
+        ]
+      },
+      "k_y": {
+        "precise_description": "Meridional (north-south) wavenumber in m^-1 (k_y = 2*pi/lambda_y), entering only through k_y^2 in the denominator, increasing total wavenumber K^2 and slowing the westward phase speed. It controls the cross-stream wave structure.",
+        "canonical_names": [
+          "meridional wavenumber k_y",
+          "k_y"
+        ],
+        "source_type": "defined",
+        "economic_type": "wavenumber",
+        "is_not": [
+          "not the zonal wavenumber k_x",
+          "not the total wavenumber",
+          "not the wavelength",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.01,
+          "note": "planetary to synoptic scales"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "fine cross-stream structure"
+        },
+        "invalid_conditions": [
+          "k_x = 0 and k_y = 0 simultaneously (division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Beta-plane, non-divergent barotropic limit with infinite Rossby deformation radius (rigid lid) and no mean zonal flow.",
+        "binding": "hard",
+        "variables_bound": [
+          "beta_rossby",
+          "k_x",
+          "k_y"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the rigid-lid non-divergent barotropic Rossby dispersion (no 1/L_d^2 term, no mean flow U)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Total horizontal wavenumber squared must be nonzero.",
+        "binding": "hard",
+        "variables_bound": [
+          "k_x",
+          "k_y"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(k_x**2 + k_y**2) \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "k_x^2 + k_y^2 -\u003e 0 (long-wave limit) gives c_x -\u003e -infinity (formula divergence).",
+      "Large total wavenumber gives c_x -\u003e 0 (short waves nearly stationary).",
+      "beta = 0 gives zero phase speed (no planetary restoring)."
+    ]
+  },
+  {
+    "function_name": "hertz_knudsen_evaporation",
+    "function_context": "Computes the net molecular evaporation/condensation flux across a liquid-vapor interface from kinetic theory: J = (P_sat - P_vapor)/sqrt(2*pi*m*k_B*T), with unity accommodation coefficients.",
+    "params": {
+      "P_sat": {
+        "precise_description": "Equilibrium saturation (vapor) pressure of the evaporating species at interface temperature T, in pascals (Pa), set by Clausius-Clapeyron/Antoine relations. It fixes the maximum outgoing molecular flux; larger P_sat drives faster net evaporation.",
+        "canonical_names": [
+          "saturation pressure P_sat",
+          "equilibrium vapor pressure"
+        ],
+        "source_type": "derived",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the actual gas-phase partial pressure P_vapor (this is the equilibrium value)",
+          "not the total ambient pressure",
+          "not a stress",
+          "not a partial pressure of a non-condensing gas"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "0 to high vapor pressures near critical point, Pa"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "near-critical or superheated conditions"
+        },
+        "invalid_conditions": [
+          "P_sat \u003c 0 (unphysical)"
+        ]
+      },
+      "P_vapor": {
+        "precise_description": "Actual partial pressure of the species in the gas just above the interface, in pascals (Pa), fixing the back-condensation flux. P_vapor \u003c P_sat gives net evaporation, P_vapor \u003e P_sat gives net condensation, equal gives equilibrium.",
+        "canonical_names": [
+          "vapor partial pressure P_vapor",
+          "ambient partial pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the saturation pressure P_sat (this is the actual local value)",
+          "not the total gas pressure",
+          "not the pressure of inert carrier gas",
+          "not a hydrostatic pressure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "0 (dry) to above-saturation (supersaturated) Pa"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "high supersaturation drives condensation"
+        },
+        "invalid_conditions": [
+          "P_vapor \u003c 0 (unphysical)"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute interface temperature in kelvin (K), strictly positive, setting the kinetic mean-speed normalization sqrt(2*pi*m*k_B*T) (as T^-1/2). It is the interfacial temperature governing both the impingement-rate prefactor and (externally) P_sat.",
+        "canonical_names": [
+          "interface temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a temperature difference",
+          "not the wet-bulb or bulk-gas temperature (this is the interface temperature)",
+          "not in Celsius",
+          "not a potential temperature"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 2000,
+          "note": "physical liquid-vapor interface temperatures in K"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 5000,
+          "note": "cryogenic to high-temperature processes"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (absolute zero or negative is unphysical; gives division by zero/NaN)"
+        ]
+      },
+      "m_molecule": {
+        "precise_description": "Mass of a single molecule of the volatile species in kilograms (kg), equal to molar mass M divided by Avogadro's number. It sets the mean thermal speed (heavier molecules slower), so flux scales as m^-1/2; must be positive.",
+        "canonical_names": [
+          "molecular mass m",
+          "single-molecule mass"
+        ],
+        "source_type": "defined",
+        "economic_type": "mass",
+        "is_not": [
+          "not the molar mass M (kg/mol)",
+          "not the total mass of liquid",
+          "not the mass flux m_dot",
+          "not a reduced mass"
+        ],
+        "valid_range": {
+          "min": 1e-27,
+          "max": 1e-24,
+          "note": "atomic to large-molecule masses, ~3e-26 for water"
+        },
+        "edge_range": {
+          "min": 1e-28,
+          "max": 1e-22,
+          "note": "light H to heavy polymer molecules"
+        },
+        "invalid_conditions": [
+          "m_molecule \u003c= 0 (unphysical, division by zero/NaN)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Unity evaporation/condensation accommodation coefficients (alpha_e = alpha_c = 1), giving the upper-limit Langmuir/Knudsen flux without Schrage correction.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_sat",
+          "P_vapor"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume unity accommodation coefficient (ideal Hertz-Knudsen limit, no sticking-coefficient or Schrage correction)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Knudsen layer thin compared to gradients; near-equilibrium one-sided Maxwell-Boltzmann impingement kinetics applies.",
+        "binding": "soft",
+        "variables_bound": [
+          "P_sat",
+          "P_vapor",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a thin Knudsen layer and kinetic-theory impingement (continuum gradients outside)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature, molecular mass, and pressures must be physically valid (T\u003e0, m\u003e0, P\u003e=0).",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "m_molecule",
+          "P_sat",
+          "P_vapor"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0 and m_molecule \u003e 0 and P_sat \u003e= 0 and P_vapor \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "P_sat = P_vapor gives J = 0 (interfacial equilibrium).",
+      "P_sat \u003e P_vapor gives positive J (net evaporation); reverse gives net condensation.",
+      "T -\u003e 0 or m -\u003e 0 makes the denominator -\u003e 0 giving divergent/NaN flux.",
+      "P_vapor = 0 gives the maximum (free) evaporation flux into vacuum."
+    ]
+  },
+  {
+    "function_name": "navier_stokes_compressible",
+    "function_context": "Numerically evaluates every term of the 3D compressible Navier-Stokes momentum balance (material acceleration, convective, pressure, viscous stress divergence, divergence) at a point via central finite differences of supplied velocity and pressure fields.",
+    "params": {
+      "body_force": {
+        "precise_description": "Body force per unit mass f = (fx,fy,fz) in m/s^2 (e.g. gravity g or electromagnetic Lorentz acceleration), added directly to the material acceleration. It is an acceleration (force per unit mass), not a force per volume.",
+        "canonical_names": [
+          "body force per unit mass f",
+          "specific body force"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a body force per unit volume (N/m^3)",
+          "not a total force (N)",
+          "not the pressure gradient term",
+          "not the gravitational potential"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "each component typically ~g=9.81 m/s^2"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "strong electromagnetic/centrifugal accelerations"
+        },
+        "invalid_conditions": [
+          "non-3-component input"
+        ]
+      },
+      "h": {
+        "precise_description": "Central-difference step in metres (default 1e-4) used for all first and second numerical derivatives. It trades O(h^2) truncation error against round-off and must be small relative to the field's spatial scale; it is a numerical parameter, not a physical length.",
+        "canonical_names": [
+          "finite-difference step h",
+          "differentiation step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a grid spacing of a CFD mesh",
+          "not a boundary-layer or viscous length",
+          "not the mean free path",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.01,
+          "note": "small vs field spatial scale, default 1e-4"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 1,
+          "note": "too small -\u003e round-off, too large -\u003e truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "mu": {
+        "precise_description": "Dynamic (shear) viscosity in Pa.s (default 0 -\u003e inviscid shear), multiplying the vector Laplacian and traceless rate-of-strain; it governs momentum diffusion and the Reynolds number. It is the first (shear) viscosity coefficient.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the bulk/second viscosity zeta",
+          "not the kinematic viscosity nu = mu/rho",
+          "not a stress",
+          "not the thermal conductivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "air ~1.8e-5, water ~1e-3 Pa.s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "highly viscous fluids; 0 = inviscid (Euler) limit"
+        },
+        "invalid_conditions": [
+          "mu \u003c 0 (unphysical negative viscosity)"
+        ]
+      },
+      "p_field": {
+        "precise_description": "Callable p(x,y,z) returning thermodynamic pressure in Pa; its central-difference gradient supplies the -grad(p)/rho acceleration. It is the scalar thermodynamic pressure field, not a stress tensor.",
+        "canonical_names": [
+          "pressure field p(x,y,z)",
+          "thermodynamic pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not a dynamic/stagnation pressure",
+          "not the viscous stress tensor tau",
+          "not a gauge/relative pressure necessarily",
+          "not a partial pressure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "atmospheric ~1e5 Pa to high-pressure flows"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "near-vacuum to extreme combustion/shock pressures"
+        },
+        "invalid_conditions": [
+          "returns non-finite values",
+          "negative absolute pressure"
+        ]
+      },
+      "point": {
+        "precise_description": "Iterable (x,y,z) giving the spatial evaluation point in metres at which all derivatives and the local momentum balance are computed. It is a Cartesian position vector.",
+        "canonical_names": [
+          "evaluation point (x,y,z)",
+          "position vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity",
+          "not a time",
+          "not curvilinear coordinates by default",
+          "not a wavenumber"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any Cartesian point in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "anywhere fields are smooth"
+        },
+        "invalid_conditions": [
+          "not 3 components",
+          "point near a field singularity"
+        ]
+      },
+      "rho": {
+        "precise_description": "Mass density at the point in kg/m^3, supplied as a scalar or callable rho(x,y,z); it divides the force terms to convert stress-divergence and pressure-gradient (N/m^3) into accelerations (m/s^2). It is the in-situ fluid density.",
+        "canonical_names": [
+          "mass density rho",
+          "rho"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not a number density",
+          "not a reference/constant density (may vary spatially)",
+          "not a column density",
+          "not the dynamic viscosity"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 100000,
+          "note": "gas ~1 to liquid ~1000 kg/m^3"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 100000000000000000000,
+          "note": "near-vacuum to compressed/astrophysical densities"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (division by zero, unphysical)"
+        ]
+      },
+      "v_field": {
+        "precise_description": "Callable v(x,y,z) returning the Eulerian velocity vector (vx,vy,vz) in m/s, finite-differenced to build the rate-of-strain, convective term, Laplacian, and dilatation. It is the lab-frame Eulerian velocity field.",
+        "canonical_names": [
+          "velocity field v(x,y,z)",
+          "Eulerian velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a Lagrangian particle trajectory",
+          "not the material acceleration",
+          "not a momentum density (no rho factor)",
+          "not the speed of sound field"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "each component subsonic to supersonic m/s"
+        },
+        "edge_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "hypersonic/astrophysical speeds (still \u003c\u003c c)"
+        },
+        "invalid_conditions": [
+          "returns non-3-component or non-finite output"
+        ]
+      },
+      "zeta": {
+        "precise_description": "Bulk (second/volume) viscosity in Pa.s (default 0), coupling only to the dilatation div(v) and combining with mu in the longitudinal (4mu/3+zeta) coefficient that dissipates compression, sound, and shocks. Distinct from shear viscosity mu.",
+        "canonical_names": [
+          "bulk viscosity zeta",
+          "second/volume viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the dynamic shear viscosity mu",
+          "not the kinematic viscosity",
+          "not a relaxation time",
+          "not a stress"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "comparable to mu; 0 under the Stokes hypothesis"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "polyatomic gases, near-critical fluids large zeta"
+        },
+        "invalid_conditions": [
+          "zeta \u003c 0 (unphysical, violates entropy positivity)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Continuum Newtonian (linear isotropic) viscous stress closure valid (low Knudsen number); Stokes decomposition with (2/3) trace removal assumed.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu",
+          "zeta",
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a continuum Newtonian fluid with the standard isotropic viscous stress tensor (valid at low Knudsen number)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Setting mu=zeta=0 recovers the inviscid compressible Euler equation; imposing div(v)=0 recovers the incompressible Navier-Stokes viscous term.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "mu",
+          "zeta",
+          "v_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the inviscid (mu=zeta=0) and incompressible (div v=0) limits correctly identified? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The momentum equation is closed only together with continuity and an energy/equation-of-state relation; spatially constant mu, zeta assumed in the Lame form used here.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu",
+          "zeta",
+          "rho",
+          "p_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat mu and zeta as spatially constant (Lame form) and note closure requires continuity plus an equation of state? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho -\u003e 0 gives divergent accelerations.",
+      "mu=zeta=0 reduces to Euler: material = -grad(p)/rho + f.",
+      "div(v)=0 zeroes the grad(div v) contribution -\u003e incompressible viscous term mu*laplacian(v).",
+      "Finite-difference step h too small introduces round-off, too large introduces truncation error."
+    ]
+  },
+  {
+    "function_name": "internal_wave_buoyancy_frequency",
+    "function_context": "Computes the Brunt-Vaisala (buoyancy) frequency N = sqrt(-(g/rho_0)*drho/dz) at height z, numerically differentiating a supplied density profile rho(z); returns NaN for unstable (top-heavy) stratification.",
+    "params": {
+      "g_accel": {
+        "precise_description": "Gravitational acceleration g in m/s^2 (about 9.81 at Earth's surface), the source of the buoyancy restoring force; it appears linearly inside the square root so N scales as sqrt(g). It is the magnitude of local gravity.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "g"
+        ],
+        "source_type": "measured",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the buoyancy frequency itself",
+          "not a body force per volume",
+          "not the gravitational potential",
+          "not a gravitational constant G"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 30,
+          "note": "planetary surface gravities; Earth ~9.81 m/s^2"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 300,
+          "note": "low-gravity bodies to giant planets/stars"
+        },
+        "invalid_conditions": [
+          "g_accel \u003c 0 (unphysical for restoring buoyancy)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step in metres (default 1e-3) seeding the adaptive error-controlled derivative of rho(z); it sets the starting stencil scale and is automatically refined, not the final accuracy. It is a numerical parameter, not a physical length.",
+        "canonical_names": [
+          "finite-difference step h",
+          "differentiation step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical vertical scale of stratification",
+          "not the buoyancy length scale",
+          "not a mixing-layer thickness",
+          "not the displacement of a parcel"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1,
+          "note": "small vs vertical density-variation scale"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 100,
+          "note": "very fine to coarse seeding step"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      },
+      "rho_0": {
+        "precise_description": "Reference (background) density rho_0 in kg/m^3 at the evaluation level (~1025 for seawater, ~1.2 for air), normalizing the density gradient in the Boussinesq expression -(g/rho_0)*drho/dz so N depends on the fractional gradient. It is the local reference density.",
+        "canonical_names": [
+          "reference density rho_0",
+          "background density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the density gradient drho/dz",
+          "not the in-situ point density necessarily (a reference value)",
+          "not a potential density gradient",
+          "not a number density"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 100000,
+          "note": "air ~1.2 to seawater ~1030 kg/m^3"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 100000000000000000000,
+          "note": "tenuous atmospheres to dense astrophysical media"
+        },
+        "invalid_conditions": [
+          "rho_0 \u003c= 0 (division by zero, unphysical)"
+        ]
+      },
+      "rho_func": {
+        "precise_description": "Callable rho(z) returning the ambient density (kg/m^3) as a function of height/depth z in metres; must be differentiable and, for stable stratification with z positive upward, decreasing with height (drho/dz \u003c 0). For full compressible accuracy it should be the potential-density profile.",
+        "canonical_names": [
+          "density profile rho(z)",
+          "ambient/potential density profile"
+        ],
+        "source_type": "defined",
+        "economic_type": "density",
+        "is_not": [
+          "not the reference density rho_0 (this is the full profile)",
+          "not the velocity profile",
+          "not the pressure profile",
+          "not the temperature profile"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 100000,
+          "note": "physical density profile in kg/m^3"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 100000000000000000000,
+          "note": "any smooth positive density profile"
+        },
+        "invalid_conditions": [
+          "non-differentiable",
+          "returns non-positive density",
+          "returns non-finite values"
+        ]
+      },
+      "z": {
+        "precise_description": "Height (or depth) coordinate in metres at which N is evaluated; z is positive upward in the convention that makes a stable profile have drho/dz \u003c 0 and real N. The function differentiates rho(z) about this point.",
+        "canonical_names": [
+          "vertical coordinate z",
+          "height/depth"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a horizontal coordinate",
+          "not a wavenumber",
+          "not the buoyancy length scale",
+          "not a time"
+        ],
+        "valid_range": {
+          "min": -11000,
+          "max": 100000,
+          "note": "ocean depths to atmospheric heights, m"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 100000000,
+          "note": "deep planetary interiors to high atmosphere"
+        },
+        "invalid_conditions": [
+          "z outside the domain where rho_func is defined/differentiable"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Boussinesq/incompressible form using in-situ density gradient; for compressible accuracy rho_func should be the potential-density profile (adiabatic lapse rate removed).",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_func",
+          "rho_0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the Boussinesq form with potential-density (or in-situ) gradient and not omit the adiabatic correction where required? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Stable stratification requires drho/dz \u003c 0 (z upward) for real N; N^2 \u003c 0 signals convective (Rayleigh-Taylor/Schwarzschild) instability.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "rho_func",
+          "z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the density profile decreasing upward (stable, drho/dz\u003c0) giving a real buoyancy frequency? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Reference density and gravity must be positive for a physical buoyancy frequency.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_0",
+          "g_accel"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho_0 \u003e 0 and g_accel \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "drho/dz = 0 (neutral) gives N = 0.",
+      "drho/dz \u003e 0 (top-heavy, unstable) makes the radicand negative -\u003e sqrt returns NaN flagging instability.",
+      "rho_0 -\u003e 0 gives divergent N.",
+      "Adaptive differentiation may fail on non-smooth profiles."
+    ]
+  }
+]

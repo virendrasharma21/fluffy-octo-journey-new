@@ -1,0 +1,758 @@
+[
+  {
+    "function_name": "fx_forward_points_annualized",
+    "function_context": "Computes the annualized forward premium or discount as a decimal percentage by dividing the percentage difference between the forward rate and spot rate by the time to maturity, consistent with the CFA curriculum's method of expressing forward points as a percentage of the spot rate and then annualizing.",
+    "params": {
+      "T": {
+        "precise_description": "Time to maturity of the forward contract expressed in years. This is the horizon over which the forward rate applies, used to annualize the forward premium/discount. For example, a 90-day forward with Actual/360 convention would be T = 90/360 = 0.25.",
+        "canonical_names": [
+          "time to maturity",
+          "forward contract horizon",
+          "τ"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the day count fraction itself before division by the day count basis (it is already expressed in years)",
+          "not the number of days (it must be converted to a year fraction)",
+          "not the tenor of the underlying interest rate instruments"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "From overnight (~1/365) to very long-dated forwards up to 30 years"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 50,
+          "note": "Extremely short-dated (intraday) or very long-dated exotic forwards"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (division by zero or negative time is meaningless)",
+          "T is NaN or infinite"
+        ]
+      },
+      "forward_rate_val": {
+        "precise_description": "The outright forward exchange rate for the currency pair, quoted in the same convention (f/d or price/base) as the spot rate. This is the all-in forward rate F_{f/d}, not the forward points alone. Per the CFA curriculum, F_{f/d} = S_{f/d} × (1 + r_f × τ) / (1 + r_d × τ).",
+        "canonical_names": [
+          "forward exchange rate",
+          "outright forward rate",
+          "F_{f/d}"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward points (which are F - S, the difference)",
+          "not the forward premium/discount expressed as a percentage",
+          "not the spot exchange rate",
+          "not a forward interest rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Covers all major and minor currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Hyperinflationary currencies may have extreme rates"
+        },
+        "invalid_conditions": [
+          "forward_rate_val \u003c= 0 (exchange rates must be positive)",
+          "forward_rate_val is NaN"
+        ]
+      },
+      "spot_rate": {
+        "precise_description": "The current spot exchange rate for the currency pair, quoted in the same convention (f/d or price/base) as the forward rate. This is S_{f/d}, the number of units of the price (foreign) currency per one unit of the base (domestic) currency, as defined in the CFA curriculum's arbitrage framework.",
+        "canonical_names": [
+          "spot exchange rate",
+          "spot FX rate",
+          "S_{f/d}"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward exchange rate",
+          "not the inverse (d/f) quote unless both rates use the same convention",
+          "not a cross rate involving a third currency",
+          "not a mid-rate if bid-ask spread matters"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Covers all major and minor currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "spot_rate \u003c= 0 (exchange rates must be positive)",
+          "spot_rate is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both forward_rate_val and spot_rate must be quoted in the same currency convention (both f/d or both d/f). Mixing conventions produces meaningless results.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The formula (F/S - 1)/T annualizes a simple (non-compounded) percentage premium/discount. This is not a continuously compounded annualization (which would be ln(F/S)/T).",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate",
+          "T"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Per the CFA curriculum, forward points are proportional to the interest rate differential (r_f - r_d) scaled by time. The annualized version approximately equals (r_f - r_d)/(1 + r_d × τ), which for small rates approximates r_f - r_d.",
+        "binding": "soft",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate",
+          "T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T approaches 0, the result approaches infinity or negative infinity if forward_rate_val ≠ spot_rate, reflecting division by near-zero time.",
+      "When forward_rate_val equals spot_rate, the result is exactly 0 regardless of T (zero forward premium).",
+      "When T = 1, the result equals the simple percentage forward premium/discount (F/S - 1)."
+    ]
+  },
+  {
+    "function_name": "triangular_arbitrage_condition",
+    "function_context": "Checks the no-arbitrage consistency condition for three exchange rates involving three currencies by computing the product S_{A/B} × S_{B/C} × S_{C/A}, which must equal 1.0 under no-arbitrage; any deviation from 1.0 indicates a triangular arbitrage opportunity as described in the CFA curriculum's cross-rate framework.",
+    "params": {
+      "S_AB": {
+        "precise_description": "The spot exchange rate quoting currency A per unit of currency B (i.e., how many units of currency A are needed to buy one unit of currency B). This is the first leg of the triangular chain A/B → B/C → C/A.",
+        "canonical_names": [
+          "spot exchange rate A/B",
+          "S_{A/B}",
+          "cross rate A per B"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not S_{B/A} (the inverse rate, which is 1/S_{A/B})",
+          "not a forward exchange rate",
+          "not a bid or ask rate specifically (assumed mid-rate for theoretical arbitrage check)",
+          "not a rate involving a fourth currency"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Covers all currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Extreme rates for hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "S_AB \u003c= 0",
+          "S_AB is NaN or infinite"
+        ]
+      },
+      "S_BC": {
+        "precise_description": "The spot exchange rate quoting currency B per unit of currency C (i.e., how many units of currency B are needed to buy one unit of currency C). This is the second leg of the triangular chain, and the numerator currency B must match the denominator currency of S_AB.",
+        "canonical_names": [
+          "spot exchange rate B/C",
+          "S_{B/C}",
+          "cross rate B per C"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not S_{C/B} (the inverse rate)",
+          "not a forward exchange rate",
+          "not a rate where B is the base currency in a different pairing"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Covers all currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Extreme rates for hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "S_BC \u003c= 0",
+          "S_BC is NaN or infinite"
+        ]
+      },
+      "S_CA": {
+        "precise_description": "The spot exchange rate quoting currency C per unit of currency A (i.e., how many units of currency C are needed to buy one unit of currency A). This is the third and closing leg of the triangular chain, completing the round-trip back to currency A. The numerator currency C must match the denominator currency of S_BC.",
+        "canonical_names": [
+          "spot exchange rate C/A",
+          "S_{C/A}",
+          "cross rate C per A"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not S_{A/C} (the inverse rate)",
+          "not a forward exchange rate",
+          "not a rate where C is the base currency in a different pairing"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Covers all currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Extreme rates for hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "S_CA \u003c= 0",
+          "S_CA is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Under no-arbitrage, S_{A/B} × S_{B/C} × S_{C/A} = 1.0 exactly. The product forms a closed chain where starting with one unit of currency A, converting through B and C, and back to A yields exactly one unit of A.",
+        "binding": "hard",
+        "variables_bound": [
+          "S_AB",
+          "S_BC",
+          "S_CA"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The three rates must form a consistent directional chain: the price currency of one rate must be the base currency of the next. If S_AB is A-per-B, then S_BC must be B-per-C, and S_CA must be C-per-A. Reversing any one rate (using the inverse) will break the condition.",
+        "binding": "hard",
+        "variables_bound": [
+          "S_AB",
+          "S_BC",
+          "S_CA"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This condition applies to spot rates only. If forward rates are used, the condition must incorporate interest rate differentials for each currency pair and the result will generally not equal 1.0 even under no-arbitrage.",
+        "binding": "hard",
+        "variables_bound": [
+          "S_AB",
+          "S_BC",
+          "S_CA"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In practice, bid-ask spreads mean the product may deviate slightly from 1.0 without a profitable arbitrage opportunity. The theoretical condition assumes mid-rates or zero transaction costs.",
+        "binding": "soft",
+        "variables_bound": [
+          "S_AB",
+          "S_BC",
+          "S_CA"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all three rates are perfectly consistent, the product is exactly 1.0.",
+      "If any one rate is the inverse of what it should be (e.g., S_{B/A} instead of S_{A/B}), the product will be 1/S_{A/B}^2 × S_{B/C} × S_{C/A}, which will generally not equal 1.0.",
+      "If any rate approaches 0, the product approaches 0, indicating an extreme mispricing or data error.",
+      "If any rate approaches infinity, the product approaches infinity."
+    ]
+  },
+  {
+    "function_name": "fx_forward_points",
+    "function_context": "Computes the raw forward points (also called swap points or pips) as the simple arithmetic difference between the outright forward exchange rate and the spot exchange rate, consistent with the CFA curriculum definition where forward points = F_{f/d} − S_{f/d}.",
+    "params": {
+      "forward_rate_val": {
+        "precise_description": "The outright forward exchange rate for the currency pair, quoted in the same price/base convention as the spot rate. Per the CFA curriculum, F_{f/d} = S_{f/d} × (1 + r_f × τ)/(1 + r_d × τ). This is the all-in forward rate, not the points themselves.",
+        "canonical_names": [
+          "forward exchange rate",
+          "outright forward rate",
+          "F_{f/d}"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward points (which is the output of this function)",
+          "not the spot exchange rate",
+          "not a forward interest rate",
+          "not the forward premium expressed as a percentage"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Covers all major and minor currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "forward_rate_val \u003c= 0",
+          "forward_rate_val is NaN"
+        ]
+      },
+      "spot_rate": {
+        "precise_description": "The current spot exchange rate for the currency pair, quoted in the same convention (f/d or price/base) as the forward rate. This is S_{f/d} as defined in the CFA curriculum's covered interest rate parity framework. The result (F - S) is typically scaled by 10,000 (or 100 for JPY pairs) to express in market-standard pip notation.",
+        "canonical_names": [
+          "spot exchange rate",
+          "spot FX rate",
+          "S_{f/d}"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward exchange rate",
+          "not the inverse quote (d/f) unless both rates use the same convention",
+          "not a cross rate involving a third currency"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Covers all major and minor currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Hyperinflationary currencies"
+        },
+        "invalid_conditions": [
+          "spot_rate \u003c= 0",
+          "spot_rate is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both forward_rate_val and spot_rate must use the same quoting convention (both f/d or both d/f). The output is in the same units as the exchange rates (not scaled to pips). Per market convention, the result would typically be multiplied by 10,000 (or 100 for JPY) to express as forward points/pips.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Per the CFA curriculum, positive forward points mean the base currency trades at a forward premium (forward rate \u003e spot rate), implying the price currency has a higher interest rate than the base currency. Negative points mean a forward discount on the base currency.",
+        "binding": "soft",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Forward points are approximately proportional to S_{f/d} × (r_f - r_d) × τ / (1 + r_d × τ), per the CFA curriculum's swap points formula.",
+        "binding": "soft",
+        "variables_bound": [
+          "forward_rate_val",
+          "spot_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When forward_rate_val equals spot_rate, the result is exactly 0 (flat forward, no premium or discount).",
+      "The result can be positive (forward premium on base currency) or negative (forward discount on base currency).",
+      "For very large spot rates (e.g., JPY pairs), the absolute forward points will be larger in magnitude, which is why market convention uses different scaling factors."
+    ]
+  },
+  {
+    "function_name": "currency_carry_return",
+    "function_context": "Computes the total return from a currency carry trade strategy where the investor borrows in a low-yield funding currency and invests in a high-yield investment currency, with the total return being the interest rate differential plus the exchange rate movement of the investment currency, as described in the CFA Level III curriculum on carry trades.",
+    "params": {
+      "fx_change": {
+        "precise_description": "The percentage change in the exchange rate over the holding period, expressed as a decimal, where a positive value means the high-yield (investment) currency has appreciated relative to the low-yield (funding) currency. This is %ΔS where S is quoted as units of funding currency per unit of investment currency.",
+        "canonical_names": [
+          "exchange rate change",
+          "FX return",
+          "%ΔS",
+          "spot rate movement"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the forward premium or discount (which is the expected FX change under covered interest parity)",
+          "not the absolute change in the exchange rate (it is a percentage/decimal)",
+          "not the change in the funding currency's value (sign convention assumes positive = investment currency appreciation)",
+          "not the interest rate differential"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical single-period FX moves for major currencies"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme moves in emerging market or crisis currencies; hyperinflation scenarios"
+        },
+        "invalid_conditions": [
+          "fx_change is NaN"
+        ]
+      },
+      "i_high": {
+        "precise_description": "The interest rate (annualized or period-matched) on the high-yield investment currency, expressed as a decimal. This is the rate earned on the invested funds in the carry trade. Per the CFA curriculum, this is the rate on the currency that trades at a forward discount.",
+        "canonical_names": [
+          "investment currency interest rate",
+          "high-yield rate",
+          "deposit rate (investment currency)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the borrowing rate in the funding currency (that is i_low)",
+          "not the forward rate or forward points",
+          "not a continuously compounded rate (the formula uses simple addition)",
+          "not the carry trade return itself"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.5,
+          "note": "From slightly negative rates to high EM rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 2,
+          "note": "Deeply negative rates or hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "i_high is NaN",
+          "i_high \u003c i_low would contradict the labeling convention"
+        ]
+      },
+      "i_low": {
+        "precise_description": "The interest rate (annualized or period-matched) on the low-yield funding currency, expressed as a decimal. This is the borrowing cost in the carry trade. Per the CFA curriculum, this is the rate on the currency that trades at a forward premium (the safe-haven or low-rate currency such as JPY, CHF, or EUR).",
+        "canonical_names": [
+          "funding currency interest rate",
+          "low-yield rate",
+          "borrowing rate (funding currency)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the investment currency rate (that is i_high)",
+          "not the interest rate differential (which is i_high - i_low)",
+          "not a risk-free rate in a specific theoretical model (it is the actual deposit/borrowing rate)"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.3,
+          "note": "From negative rates to moderate positive rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.5,
+          "note": "Deeply negative rates or unusual funding environments"
+        },
+        "invalid_conditions": [
+          "i_low is NaN",
+          "i_low \u003e i_high would contradict the labeling convention"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The carry trade return is decomposed into the carry component (i_high - i_low, always positive by construction) and the FX component (fx_change, which can be positive or negative). The CFA curriculum notes that carry trades have negative skew because the high-yield currency can depreciate sharply during crises.",
+        "binding": "soft",
+        "variables_bound": [
+          "i_high",
+          "i_low",
+          "fx_change"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "i_high \u003e= i_low by definition of the carry trade setup. If i_high \u003c i_low, the labels are reversed and the trade direction is wrong.",
+        "binding": "hard",
+        "variables_bound": [
+          "i_high",
+          "i_low"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is an approximate (linearized) return formula. The exact unhedged return would be (1 + i_high)(1 + fx_change) - (1 + i_low), but the cross-product term i_high × fx_change is omitted. This approximation is standard for small rates and FX changes.",
+        "binding": "soft",
+        "variables_bound": [
+          "i_high",
+          "i_low",
+          "fx_change"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Per the CFA curriculum, carry trades are profitable during periods of low volatility and stable markets but suffer large losses during risk-off episodes and financial crises due to flight-to-safety flows into funding currencies.",
+        "binding": "soft",
+        "variables_bound": [
+          "fx_change"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When fx_change = -(i_high - i_low), the carry trade return is exactly zero; the FX depreciation of the investment currency exactly offsets the interest rate differential.",
+      "When fx_change = 0, the return equals the pure carry (i_high - i_low), which is the scenario under uncovered interest rate parity violation.",
+      "Large negative fx_change can make the total return deeply negative despite a positive carry, reflecting the 'picking up nickels in front of a steamroller' risk described in the CFA curriculum.",
+      "If i_high = i_low, the return is purely the FX change with no carry component."
+    ]
+  },
+  {
+    "function_name": "fx_option_garman_kohlhagen_d1",
+    "function_context": "Computes the d1 parameter in the Garman-Kohlhagen (1983) model for pricing European FX options, which extends Black-Scholes by replacing the dividend yield with the foreign risk-free interest rate, reflecting the continuous yield earned on holding the foreign currency.",
+    "params": {
+      "K": {
+        "precise_description": "The strike price (exercise price) of the FX option, expressed in units of domestic currency per unit of foreign currency. This is the pre-agreed exchange rate at which the option holder can buy (call) or sell (put) the foreign currency at expiration.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current spot exchange rate S (which is the market price of the underlying)",
+          "not the forward exchange rate",
+          "not a barrier level in exotic options"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Must be positive; covers all currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Deep OTM/ITM options on extreme currency pairs"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0 (strike must be positive)",
+          "K is NaN"
+        ]
+      },
+      "S": {
+        "precise_description": "The current spot exchange rate, expressed in units of domestic currency per unit of foreign currency. In the Garman-Kohlhagen model, this is the price of the underlying asset (one unit of foreign currency). It enters the d1 formula via ln(S/K).",
+        "canonical_names": [
+          "spot exchange rate",
+          "spot FX rate",
+          "S",
+          "underlying price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the strike price K",
+          "not the forward exchange rate",
+          "not the spot rate in a different quoting convention (d/f vs f/d) — must be domestic-per-foreign to match K"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000,
+          "note": "Must be positive; covers all currency pairs"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 1000000,
+          "note": "Extreme currency pairs"
+        },
+        "invalid_conditions": [
+          "S \u003c= 0 (spot rate must be positive)",
+          "S is NaN"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to expiration (maturity) of the FX option, expressed in years. This is the remaining life of the option from the valuation date to the expiry date. It appears in the drift term (r_d - r_f + 0.5σ²)T and the diffusion term σ√T.",
+        "canonical_names": [
+          "time to expiration",
+          "time to maturity",
+          "T",
+          "option tenor"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the time elapsed since option inception",
+          "not the settlement lag (e.g., T+2 for FX spot)",
+          "not the forward contract tenor (though related)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "From very short-dated (1 day ≈ 0.003) to long-dated FX options up to 10 years"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 30,
+          "note": "Intraday options or very long-dated structured products"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (at or past expiry, d1 is undefined due to division by σ√T = 0)",
+          "T is NaN"
+        ]
+      },
+      "r_d": {
+        "precise_description": "The domestic continuously compounded risk-free interest rate, expressed as a decimal per annum. In the Garman-Kohlhagen model, this plays the role of the risk-free rate in Black-Scholes, used for discounting the strike price. It enters d1 in the drift term (r_d - r_f + 0.5σ²)T.",
+        "canonical_names": [
+          "domestic risk-free rate",
+          "domestic interest rate",
+          "r_d",
+          "domestic continuously compounded rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the foreign risk-free rate r_f (which is the yield on the foreign currency)",
+          "not a simple (discrete) interest rate — the Garman-Kohlhagen model uses continuous compounding as evidenced by np.exp() in the full pricing formula",
+          "not the interest rate differential (r_d - r_f)",
+          "not a LIBOR rate quoted on Actual/360 basis without conversion"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "From negative rate environments to high-rate regimes"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Extreme negative rates or hyperinflationary domestic currencies"
+        },
+        "invalid_conditions": [
+          "r_d is NaN"
+        ]
+      },
+      "r_f": {
+        "precise_description": "The foreign continuously compounded risk-free interest rate, expressed as a decimal per annum. In the Garman-Kohlhagen model, this replaces the continuous dividend yield in the standard Black-Scholes model, reflecting the opportunity cost of holding foreign currency (which earns the foreign risk-free rate). It enters d1 as a negative term in (r_d - r_f + 0.5σ²)T.",
+        "canonical_names": [
+          "foreign risk-free rate",
+          "foreign interest rate",
+          "r_f",
+          "foreign continuously compounded rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the domestic risk-free rate r_d",
+          "not a discrete/simple interest rate — must be continuously compounded for the GK model",
+          "not the dividend yield on an equity (though it plays an analogous role)",
+          "not the carry trade funding rate (which may be discrete)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "From negative rate environments to high-rate regimes"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Extreme negative rates or hyperinflationary foreign currencies"
+        },
+        "invalid_conditions": [
+          "r_f is NaN"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The annualized volatility of the logarithmic returns of the spot exchange rate, expressed as a decimal. This is the implied volatility parameter in the Garman-Kohlhagen model, representing the standard deviation of the continuously compounded FX rate changes per year. It appears in both the drift (0.5σ²T) and diffusion (σ√T) terms of d1.",
+        "canonical_names": [
+          "FX volatility",
+          "implied volatility",
+          "σ",
+          "sigma"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not realized/historical volatility (though related; this is the implied vol used in pricing)",
+          "not variance (σ²)",
+          "not the vega of the option (which is the sensitivity to changes in sigma)",
+          "not a percentage volatility quoted in basis points"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "From 1% vol (very stable pegged currencies) to 100% vol (crisis/EM currencies)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3,
+          "note": "Near-zero vol for pegged currencies or extreme vol in hyperinflationary scenarios"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (volatility must be strictly positive; zero causes division by zero in σ√T)",
+          "sigma is NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "d1 = [ln(S/K) + (r_d - r_f + 0.5σ²)T] / (σ√T). The denominator σ√T must be strictly positive, requiring both σ \u003e 0 and T \u003e 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "T"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Garman-Kohlhagen model assumes continuously compounded interest rates for both r_d and r_f. If market rates are quoted as simple rates (e.g., LIBOR on Actual/360), they must be converted to continuous compounding via r_continuous = ln(1 + r_simple × τ) / τ before use.",
+        "binding": "hard",
+        "variables_bound": [
+          "r_d",
+          "r_f"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The model assumes geometric Brownian motion for the spot exchange rate with constant volatility, constant interest rates, and no jumps. It prices European-style options only.",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "sigma",
+          "r_d",
+          "r_f",
+          "T"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The term (r_d - r_f) in the drift reflects covered interest rate parity: the forward rate F = S × exp((r_d - r_f)T) under continuous compounding. When r_d \u003e r_f, the foreign currency trades at a forward premium (in d/f terms).",
+        "binding": "hard",
+        "variables_bound": [
+          "r_d",
+          "r_f",
+          "S"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "S and K must be quoted in the same currency convention (both as domestic per foreign). The moneyness ln(S/K) determines whether the option is ITM (\u003e0 for calls), ATM (≈0), or OTM (\u003c0 for calls).",
+        "binding": "hard",
+        "variables_bound": [
+          "S",
+          "K"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "As T → 0, d1 → +∞ if S \u003e K (deep ITM call), d1 → -∞ if S \u003c K (deep OTM call), and d1 is indeterminate if S = K (depends on the rate of approach).",
+      "As σ → 0, d1 → +∞ if ln(S/K) + (r_d - r_f)T \u003e 0, and d1 → -∞ otherwise, reflecting deterministic option value.",
+      "As σ → ∞, d1 → +∞ because the 0.5σ²T term dominates.",
+      "When S = K and r_d = r_f, d1 = 0.5σ√T, which is always positive.",
+      "When r_d = r_f, the model reduces to a form analogous to Black-Scholes with zero dividend yield, and d1 = [ln(S/K) + 0.5σ²T] / (σ√T)."
+    ]
+  }
+]

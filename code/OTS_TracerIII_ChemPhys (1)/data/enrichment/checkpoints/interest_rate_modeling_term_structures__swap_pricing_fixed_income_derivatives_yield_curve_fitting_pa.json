@@ -1,0 +1,1570 @@
+[
+  {
+    "function_name": "swap_fixed_leg_pv",
+    "function_context": "Computes the present value of the fixed leg of a plain vanilla interest rate swap by summing the discounted fixed coupon payments across all payment dates, consistent with the fixed-rate bond valuation approach described in Fabozzi/Brooks-Chance where PV_fixed = sum of RS₀(q/360) × DF_j plus notional repayment, but here excluding the notional repayment component.",
+    "params": {
+      "discount_factors": {
+        "precise_description": "Array of zero-coupon bond prices (discount factors) P(0, t_i) corresponding to each fixed-leg payment date t_i. Each element represents the present value today of $1 to be received at payment date i. These are derived from the current term structure of interest rates, as in Fabozzi's DF_j = 1/(1 + L₀(t_j)(t_j/360)).",
+        "canonical_names": [
+          "discount factor",
+          "zero-coupon bond price",
+          "DF(t_i)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not forward rates for future periods",
+          "not year fractions or accrual periods",
+          "not continuously compounded discount factors (these are price-based, though the compounding convention depends on how they were derived)",
+          "not survival probabilities from credit models"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Discount factors are between 0 and 1 for positive interest rates; exactly 1 at t=0"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Very long maturities or very high rates could produce very small discount factors"
+        },
+        "invalid_conditions": [
+          "Any discount factor \u003c= 0",
+          "Any discount factor \u003e 1 (implies negative rates, unusual but possible)",
+          "Array length mismatch with year_fractions"
+        ]
+      },
+      "fixed_rate": {
+        "precise_description": "The fixed coupon rate K of the interest rate swap, expressed as a decimal annual rate. This is the rate agreed upon at swap inception that the fixed-leg payer pays periodically. In Fabozzi/Brooks-Chance notation, this corresponds to RS₀(J,q), the equilibrium swap rate that equates fixed and floating leg values at inception, or an off-market rate for seasoned swaps.",
+        "canonical_names": [
+          "swap fixed rate",
+          "swap rate",
+          "RS₀(J,q)",
+          "fixed coupon rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the floating rate or LIBOR rate for any period",
+          "not the par swap rate of a new swap (unless valuing at inception)",
+          "not a continuously compounded rate",
+          "not a periodic rate (it is annualized; year_fractions handle periodicity)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Typically positive; negative rates possible in some regimes"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 0.5,
+          "note": "Extreme rate environments or emerging markets"
+        },
+        "invalid_conditions": [
+          "Not a finite number"
+        ]
+      },
+      "notional": {
+        "precise_description": "The notional principal amount N of the interest rate swap, used to scale all cash flows. In standard swap conventions, the notional is not exchanged but serves as the reference amount for computing periodic fixed and floating payments. Fabozzi normalizes to 1.0 notional in textbook examples.",
+        "canonical_names": [
+          "notional principal",
+          "notional amount",
+          "face value of swap"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the par value of a bond (though analogous)",
+          "not the market value of the swap",
+          "not the present value of any leg"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Must be positive for a meaningful swap"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000000000,
+          "note": "Very large notionals exist in interbank markets"
+        },
+        "invalid_conditions": [
+          "Notional \u003c= 0",
+          "Not a finite number"
+        ]
+      },
+      "year_fractions": {
+        "precise_description": "Array of accrual period fractions α_i for each fixed-leg payment period, representing the fraction of a year over which interest accrues for each payment. Computed according to the applicable day count convention (e.g., 30/360, ACT/360, ACT/365). In Fabozzi's notation, this is q/360 for equal periods, but in practice each α_i may differ due to actual calendar days. Corresponds to AP_Fix,j in Equation (26.16).",
+        "canonical_names": [
+          "accrual period",
+          "day count fraction",
+          "year fraction",
+          "alpha_i",
+          "AP_Fix,j"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "array",
+        "is_not": [
+          "not the time to maturity of the swap",
+          "not the discount factors",
+          "not the payment dates themselves (these are fractions of a year, not dates)",
+          "not forward rates"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Typically 0.25 (quarterly) to 1.0 (annual); rarely exceeds 1 year per period"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 2,
+          "note": "Very short stub periods possible"
+        },
+        "invalid_conditions": [
+          "Any year fraction \u003c= 0",
+          "Array length mismatch with discount_factors"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "joint_parameter",
+        "constraint": "The arrays discount_factors and year_fractions must have the same length, each element corresponding to the same payment date index i.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "year_fractions"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The fixed_rate is an annualized rate; the year_fractions convert it to periodic amounts. The product fixed_rate × year_fractions[i] gives the periodic coupon payment per unit notional, consistent with Fabozzi's RS₀(J,q) × (q/360).",
+        "binding": "hard",
+        "variables_bound": [
+          "fixed_rate",
+          "year_fractions"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This function computes only the coupon cash flow PV of the fixed leg, excluding the notional repayment at maturity. To value a swap as fixed-rate bond minus floating-rate bond, the notional repayment discount factor must be added separately.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "notional"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If fixed_rate = 0, the PV of the fixed leg is 0 regardless of other inputs.",
+      "If all discount_factors = 1 (zero interest rates), PV = notional × fixed_rate × sum(year_fractions).",
+      "If notional = 0, PV = 0.",
+      "Single-element arrays produce a single-period swap fixed leg PV."
+    ]
+  },
+  {
+    "function_name": "swap_floating_leg_pv",
+    "function_context": "Computes the present value of the floating leg of an interest rate swap by summing the discounted projected floating-rate payments, where each payment is the product of the forward rate, year fraction, and discount factor for that period, consistent with Fabozzi's Equation (26.16) floating-leg component: sum of DF_Flt,j × AP_Flt,j × r_FR,j-1.",
+    "params": {
+      "discount_factors": {
+        "precise_description": "Array of zero-coupon bond prices (discount factors) P(0, t_i) at each floating-leg payment date t_i. Each element represents the present value today of $1 to be received at payment date i, used to discount the projected floating cash flow back to the valuation date.",
+        "canonical_names": [
+          "discount factor",
+          "zero-coupon bond price",
+          "DF_Flt,j"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the forward rates themselves",
+          "not the year fractions",
+          "not discount factors for the fixed leg if payment frequencies differ",
+          "not continuously compounded zero rates"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Between 0 and 1 for positive interest rates"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Very small for long maturities or high rates"
+        },
+        "invalid_conditions": [
+          "Any discount factor \u003c= 0",
+          "Array length mismatch with forward_rates and year_fractions"
+        ]
+      },
+      "forward_rates": {
+        "precise_description": "Array of forward rates L_i (projected floating rates) for each floating-leg accrual period i. Each forward rate is the rate applicable to the period [t_{i-1}, t_i], determined from the current term structure. In Fabozzi's notation, these correspond to R₀(t_{j-1}, q), the equilibrium forward rates that would be the fixed rates on individual FRAs. Expressed as annualized decimal rates.",
+        "canonical_names": [
+          "forward rate",
+          "projected floating rate",
+          "R₀(t_{j-1}, q)",
+          "LIBOR forward rate",
+          "r_FR,j-1"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not spot rates or zero-coupon yields",
+          "not the fixed swap rate",
+          "not realized/historical floating rates (these are projected from the current curve)",
+          "not discount factors"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Can be negative in low-rate environments"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 0.5,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "Array length mismatch with discount_factors and year_fractions",
+          "Non-finite values"
+        ]
+      },
+      "notional": {
+        "precise_description": "The notional principal amount N of the interest rate swap, serving as the reference amount for scaling all floating-leg cash flows. Not exchanged in a standard swap.",
+        "canonical_names": [
+          "notional principal",
+          "notional amount"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the market value of the swap",
+          "not the present value of the floating leg",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Must be positive"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000000000,
+          "note": "Large interbank notionals"
+        },
+        "invalid_conditions": [
+          "Notional \u003c= 0"
+        ]
+      },
+      "year_fractions": {
+        "precise_description": "Array of accrual period fractions α_i for each floating-leg payment period, representing the day count fraction for each period according to the applicable convention (e.g., ACT/360 for LIBOR-based swaps). Corresponds to AP_Flt,j in Fabozzi's Equation (26.16). Each element converts the annualized forward rate to a periodic cash flow amount.",
+        "canonical_names": [
+          "accrual period",
+          "day count fraction",
+          "year fraction",
+          "AP_Flt,j"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "array",
+        "is_not": [
+          "not the fixed-leg accrual periods (which may use a different day count convention)",
+          "not the payment dates",
+          "not the forward rates",
+          "not the time to maturity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Typically 0.25 for quarterly LIBOR resets"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 2,
+          "note": "Stub periods can be very short"
+        },
+        "invalid_conditions": [
+          "Any year fraction \u003c= 0",
+          "Array length mismatch with forward_rates and discount_factors"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "joint_parameter",
+        "constraint": "The arrays forward_rates, year_fractions, and discount_factors must all have the same length, with each index i corresponding to the same payment period.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rates",
+          "year_fractions",
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Forward rates are annualized; the product forward_rates[i] × year_fractions[i] gives the periodic floating payment per unit notional for period i, consistent with L_{j-1}(q) × (q/360) in Fabozzi.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward_rates",
+          "year_fractions"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This function computes only the coupon cash flow PV of the floating leg, excluding the notional repayment. For a full floating-rate bond valuation (which equals par at reset dates), the notional repayment must be added separately.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "notional"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all forward_rates = 0, the floating leg PV is 0.",
+      "If all discount_factors = 1, PV = notional × sum(forward_rates × year_fractions).",
+      "Negative forward rates produce negative floating-leg cash flows for those periods.",
+      "Single-element arrays produce a single-period floating leg PV."
+    ]
+  },
+  {
+    "function_name": "nelson_siegel_yield_curve",
+    "function_context": "Computes the zero-coupon yield curve using the Nelson-Siegel (1987) three-factor parametric model: y(t) = β₀ + β₁ × [(1 − e^(−t/τ))/(t/τ)] + β₂ × [(1 − e^(−t/τ))/(t/τ) − e^(−t/τ)], which decomposes the yield curve into level, slope, and curvature components.",
+    "params": {
+      "beta0": {
+        "precise_description": "The long-term level factor (β₀) in the Nelson-Siegel model, representing the asymptotic yield as maturity approaches infinity. As t → ∞, both factor1 and factor2 approach 0, so y(∞) = β₀. This is the level component of the yield curve and corresponds to the long-run equilibrium interest rate.",
+        "canonical_names": [
+          "beta_0",
+          "long-term factor",
+          "level factor",
+          "L (level)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the short-term rate (which is β₀ + β₁ as t → 0)",
+          "not the slope factor β₁",
+          "not the curvature factor β₂",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Represents long-term yield level in decimal"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 0.3,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "beta1": {
+        "precise_description": "The short-term slope factor (β₁) in the Nelson-Siegel model. It controls the slope of the yield curve: as t → 0, factor1 → 1, so the instantaneous short rate is β₀ + β₁. A negative β₁ produces an upward-sloping curve (short rates below long rates); a positive β₁ produces a downward-sloping (inverted) curve. The term structure slope is often defined as −β₁.",
+        "canonical_names": [
+          "beta_1",
+          "slope factor",
+          "short-term factor",
+          "S (slope)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-term level β₀",
+          "not the curvature factor β₂",
+          "not the decay parameter τ",
+          "not the yield spread between long and short maturities directly"
+        ],
+        "valid_range": {
+          "min": -0.15,
+          "max": 0.15,
+          "note": "Magnitude typically smaller than β₀"
+        },
+        "edge_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "Extreme slope environments"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "beta2": {
+        "precise_description": "The medium-term curvature factor (β₂) in the Nelson-Siegel model. It controls the hump or trough shape of the yield curve at intermediate maturities. Factor2 = [(1 − e^(−t/τ))/(t/τ)] − e^(−t/τ) starts at 0 for t → 0, peaks at an intermediate maturity determined by τ, and decays back to 0 as t → ∞. A positive β₂ creates a hump; a negative β₂ creates a trough.",
+        "canonical_names": [
+          "beta_2",
+          "curvature factor",
+          "medium-term factor",
+          "C (curvature)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the slope factor β₁",
+          "not the level factor β₀",
+          "not the second curvature factor β₃ in the Svensson extension",
+          "not the decay parameter τ"
+        ],
+        "valid_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "Controls hump/trough magnitude"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme curvature"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "maturities": {
+        "precise_description": "Array of maturities (in years) at which to evaluate the Nelson-Siegel yield curve. Each element t represents the time to maturity of a zero-coupon bond for which the corresponding yield y(t) is computed. Must be strictly positive to avoid division by zero in the t/τ ratio.",
+        "canonical_names": [
+          "maturity",
+          "term",
+          "tenor",
+          "time to maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "array",
+        "is_not": [
+          "not calendar dates",
+          "not accrual periods or year fractions for swap payments",
+          "not the decay parameter τ",
+          "not discount factors"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Typically 0.25 to 30 years for standard yield curves"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short maturities approach the instantaneous rate β₀ + β₁"
+        },
+        "invalid_conditions": [
+          "Any maturity \u003c= 0 (causes division by zero)",
+          "Non-finite values"
+        ]
+      },
+      "tau": {
+        "precise_description": "The decay parameter (τ) in the Nelson-Siegel model, controlling the exponential decay rate of the slope and curvature loading factors. It determines the maturity at which the curvature factor (factor2) reaches its maximum, approximately at t ≈ τ. A larger τ shifts the hump to longer maturities; a smaller τ concentrates curvature effects at shorter maturities.",
+        "canonical_names": [
+          "tau",
+          "lambda (inverse)",
+          "decay parameter",
+          "shape parameter"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "time",
+        "is_not": [
+          "not a maturity in the maturities array",
+          "not the mean reversion speed in short-rate models",
+          "not the volatility parameter",
+          "not the second decay parameter τ₂ in the Svensson extension"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 10,
+          "note": "Typically 1-3 years for standard yield curves"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "Very small τ makes curvature peak at very short maturities; very large τ flattens the loading factors"
+        },
+        "invalid_conditions": [
+          "tau \u003c= 0 (causes division by zero or undefined exponential behavior)",
+          "Non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "As maturity t → 0, factor1 → 1 and factor2 → 0, so y(0) = β₀ + β₁, which is the instantaneous short rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "beta0",
+          "beta1",
+          "maturities"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "As maturity t → ∞, both factor1 and factor2 → 0, so y(∞) = β₀, the long-term yield level.",
+        "binding": "hard",
+        "variables_bound": [
+          "beta0",
+          "maturities"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All maturities must be strictly positive to avoid division by zero in t/τ.",
+        "binding": "hard",
+        "variables_bound": [
+          "maturities",
+          "tau"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Nelson-Siegel model produces continuously compounded zero-coupon yields by convention in most implementations, though the compounding convention is not enforced by the formula itself.",
+        "binding": "soft",
+        "variables_bound": [
+          "beta0",
+          "beta1",
+          "beta2"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At t → 0+, y approaches β₀ + β₁ (the instantaneous short rate).",
+      "At t → ∞, y approaches β₀ (the long-term level).",
+      "If τ is very small relative to maturities, factor1 ≈ 0 and factor2 ≈ 0 for most maturities, yielding a nearly flat curve at β₀.",
+      "If τ is very large relative to maturities, factor1 ≈ 1 and factor2 ≈ 0, yielding y ≈ β₀ + β₁ for all maturities.",
+      "If β₁ = β₂ = 0, the yield curve is flat at β₀."
+    ]
+  },
+  {
+    "function_name": "nelson_siegel_svensson_curve",
+    "function_context": "Computes the zero-coupon yield curve using the Nelson-Siegel-Svensson (NSS) four-factor parametric extension, which adds a second curvature term with an independent decay parameter to the original Nelson-Siegel model, allowing for more flexible fitting of yield curves with double humps or complex shapes.",
+    "params": {
+      "beta0": {
+        "precise_description": "The long-term level factor (β₀) in the Svensson model, representing the asymptotic yield as maturity approaches infinity. Identical in interpretation to the Nelson-Siegel β₀: as t → ∞, all loading factors decay to 0, so y(∞) = β₀.",
+        "canonical_names": [
+          "beta_0",
+          "long-term factor",
+          "level factor"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the short-term rate (which is β₀ + β₁)",
+          "not the slope or curvature factors",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.2,
+          "note": "Long-term yield level in decimal"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 0.3,
+          "note": "Extreme rate environments"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "beta1": {
+        "precise_description": "The short-term slope factor (β₁) in the Svensson model. Controls the slope of the yield curve identically to the Nelson-Siegel model. The loading factor L1 = (1 − e^(−t/τ₁))/(t/τ₁) starts at 1 for t → 0 and decays to 0 as t → ∞, so the instantaneous short rate is β₀ + β₁.",
+        "canonical_names": [
+          "beta_1",
+          "slope factor",
+          "short-term factor"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the level factor β₀",
+          "not the curvature factors β₂ or β₃",
+          "not the decay parameters τ₁ or τ₂"
+        ],
+        "valid_range": {
+          "min": -0.15,
+          "max": 0.15,
+          "note": "Typical slope magnitudes"
+        },
+        "edge_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "Extreme slope"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "beta2": {
+        "precise_description": "The first curvature factor (β₂) in the Svensson model, associated with the first decay parameter τ₁. Its loading factor is L1 − e^(−t/τ₁), which creates a hump (positive β₂) or trough (negative β₂) at intermediate maturities determined by τ₁. Identical in form to the Nelson-Siegel curvature factor.",
+        "canonical_names": [
+          "beta_2",
+          "first curvature factor",
+          "medium-term curvature"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the second curvature factor β₃ (which uses τ₂)",
+          "not the slope factor β₁",
+          "not the level factor β₀"
+        ],
+        "valid_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "Controls first hump/trough magnitude"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme curvature"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "beta3": {
+        "precise_description": "The second curvature factor (β₃) in the Svensson extension, associated with the second decay parameter τ₂. Its loading factor is L2 − e^(−t/τ₂), where L2 = (1 − e^(−t/τ₂))/(t/τ₂). This additional term allows the model to fit a second hump or more complex curvature patterns not captured by the original Nelson-Siegel three-factor model.",
+        "canonical_names": [
+          "beta_3",
+          "second curvature factor"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the first curvature factor β₂ (which uses τ₁)",
+          "not the slope factor β₁",
+          "not the level factor β₀",
+          "not a decay parameter"
+        ],
+        "valid_range": {
+          "min": -0.3,
+          "max": 0.3,
+          "note": "Controls second hump/trough magnitude"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme second curvature"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "maturities": {
+        "precise_description": "Array of maturities (in years) at which to evaluate the Svensson yield curve. Each element t represents the time to maturity of a zero-coupon bond. Must be strictly positive to avoid division by zero in t/τ₁ and t/τ₂ ratios.",
+        "canonical_names": [
+          "maturity",
+          "term",
+          "tenor",
+          "time to maturity"
+        ],
+        "source_type": "temporal",
+        "economic_type": "array",
+        "is_not": [
+          "not calendar dates",
+          "not the decay parameters τ₁ or τ₂",
+          "not accrual periods"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Standard yield curve maturities"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short maturities approach β₀ + β₁"
+        },
+        "invalid_conditions": [
+          "Any maturity \u003c= 0",
+          "Non-finite values"
+        ]
+      },
+      "tau1": {
+        "precise_description": "The first decay parameter (τ₁) in the Svensson model, controlling the exponential decay rate of the first slope loading (L1) and first curvature loading (L1 − e^(−t/τ₁)). Determines the maturity at which the first curvature component peaks. Identical in role to τ in the standard Nelson-Siegel model.",
+        "canonical_names": [
+          "tau_1",
+          "first decay parameter",
+          "first shape parameter"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "time",
+        "is_not": [
+          "not the second decay parameter τ₂",
+          "not a maturity value",
+          "not a mean reversion speed",
+          "not a volatility parameter"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 10,
+          "note": "Typically 1-3 years"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "Extreme values flatten or concentrate loading factors"
+        },
+        "invalid_conditions": [
+          "tau1 \u003c= 0",
+          "Non-finite value"
+        ]
+      },
+      "tau2": {
+        "precise_description": "The second decay parameter (τ₂) in the Svensson model, controlling the exponential decay rate of the second curvature loading (L2 − e^(−t/τ₂)). Determines the maturity at which the second curvature component peaks. Should generally differ from τ₁ to provide additional flexibility; if τ₁ = τ₂, the model collapses toward a reparameterized Nelson-Siegel model.",
+        "canonical_names": [
+          "tau_2",
+          "second decay parameter",
+          "second shape parameter"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "time",
+        "is_not": [
+          "not the first decay parameter τ₁",
+          "not a maturity value",
+          "not a mean reversion speed"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 10,
+          "note": "Typically differs from τ₁"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "Extreme values"
+        },
+        "invalid_conditions": [
+          "tau2 \u003c= 0",
+          "Non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "As t → 0, L1 → 1, L2 → 1, and both curvature loadings → 0, so y(0) = β₀ + β₁, the instantaneous short rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "beta0",
+          "beta1",
+          "maturities"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "As t → ∞, all loading factors → 0, so y(∞) = β₀.",
+        "binding": "hard",
+        "variables_bound": [
+          "beta0",
+          "maturities"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All maturities must be strictly positive, and both τ₁ and τ₂ must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "maturities",
+          "tau1",
+          "tau2"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "If τ₁ = τ₂, the β₂ and β₃ curvature terms become collinear, leading to identification problems in estimation. In practice, τ₁ ≠ τ₂ is required for the Svensson extension to be meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "tau1",
+          "tau2"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At t → 0+, y approaches β₀ + β₁.",
+      "At t → ∞, y approaches β₀.",
+      "If β₂ = β₃ = 0, the model reduces to a two-factor (level + slope) model.",
+      "If τ₁ = τ₂, the curvature terms are collinear and β₂ + β₃ effectively acts as a single curvature parameter.",
+      "If β₁ = β₂ = β₃ = 0, the yield curve is flat at β₀."
+    ]
+  },
+  {
+    "function_name": "cir_short_rate_model",
+    "function_context": "Simulates paths of the Cox-Ingersoll-Ross (CIR) short-rate process dr_t = κ(θ − r_t)dt + σ√(r_t)dW_t using an Euler-Maruyama discretization scheme with a floor at zero, as described in Cox, Ingersoll, and Ross (1985) and the Encyclopedia of Financial Models equation (9).",
+    "params": {
+      "T": {
+        "precise_description": "The total time horizon of the simulation in years. The simulation generates short-rate paths from time 0 to time T. The time step size is dt = T / n_steps.",
+        "canonical_names": [
+          "time horizon",
+          "terminal time",
+          "simulation horizon"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the maturity of a bond",
+          "not a single time step",
+          "not the option expiry (though it could coincide with one)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Typically 1-30 years for interest rate applications"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short horizons for intraday; very long for pension modeling"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "kappa": {
+        "precise_description": "The speed of mean reversion (κ) in the CIR model, controlling how quickly the short rate reverts to its long-run mean θ. A higher κ implies faster reversion. In the Encyclopedia of Financial Models equation (9), this is denoted a(t), but here it is constant. The Feller condition 2κθ \u003e σ² ensures the process remains strictly positive.",
+        "canonical_names": [
+          "kappa",
+          "mean reversion speed",
+          "a (CIR)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean level θ",
+          "not the volatility σ",
+          "not the initial rate r₀",
+          "not the mean reversion speed in the Vasicek/Hull-White model (which has additive, not multiplicative, volatility)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Typically 0.01 to 1.0 for calibrated models"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10,
+          "note": "Very low κ means near-random walk; very high κ means near-deterministic"
+        },
+        "invalid_conditions": [
+          "kappa \u003c= 0 (no mean reversion or repulsion)"
+        ]
+      },
+      "n_paths": {
+        "precise_description": "The number of independent Monte Carlo simulation paths to generate. Each path represents one possible realization of the CIR short-rate process over the time horizon T.",
+        "canonical_names": [
+          "number of paths",
+          "number of simulations",
+          "Monte Carlo paths"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time steps",
+          "not the number of payment dates",
+          "not the number of factors in the model"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Default 1000; more paths improve convergence"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Single path for debugging; millions for production"
+        },
+        "invalid_conditions": [
+          "n_paths \u003c 1",
+          "Non-integer"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "The number of discrete time steps in the Euler-Maruyama simulation scheme. The time increment is dt = T / n_steps. More steps improve the accuracy of the discretization but increase computation time. Default is 252 (approximately one step per trading day for a one-year horizon).",
+        "canonical_names": [
+          "number of time steps",
+          "discretization steps"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of simulation paths",
+          "not the number of payment dates on a swap",
+          "not the number of bonds in a portfolio"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "Default 252; higher for better accuracy"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Single step is very coarse; millions for high-frequency"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c 1",
+          "Non-integer"
+        ]
+      },
+      "r0": {
+        "precise_description": "The initial short rate r(0) at time t = 0, serving as the starting value for all simulation paths. In the CIR model, this is the current instantaneous risk-free rate observed in the market or calibrated from the yield curve.",
+        "canonical_names": [
+          "initial short rate",
+          "r(0)",
+          "r_0",
+          "current short rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean θ (to which the rate reverts)",
+          "not a zero-coupon yield",
+          "not a forward rate",
+          "not the volatility parameter σ"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Must be non-negative for CIR; typically 0.01 to 0.10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "r0 = 0 is a boundary case where volatility term vanishes"
+        },
+        "invalid_conditions": [
+          "r0 \u003c 0 (CIR requires non-negative rates)"
+        ]
+      },
+      "seed": {
+        "precise_description": "Optional random seed for NumPy's random number generator, ensuring reproducibility of the simulated paths. When set, the same seed produces identical random draws across runs.",
+        "canonical_names": [
+          "random seed",
+          "RNG seed"
+        ],
+        "source_type": "assumed",
+        "economic_type": "other",
+        "is_not": [
+          "not a model parameter",
+          "not a financial quantity",
+          "not a time parameter"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2147483647,
+          "note": "Standard integer seed range"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2147483647,
+          "note": "Any non-negative integer"
+        },
+        "invalid_conditions": [
+          "Non-integer when provided (though None is valid for no seeding)"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The volatility parameter (σ) in the CIR model, scaling the diffusion term σ√(r_t)dW_t. Unlike the Vasicek/Hull-White model where σ represents absolute volatility, in CIR the instantaneous volatility of the short rate is σ√(r_t), making it proportional to the square root of the rate level. The Feller condition 2κθ \u003e σ² ensures strict positivity.",
+        "canonical_names": [
+          "sigma",
+          "CIR volatility",
+          "volatility of short rate",
+          "diffusion coefficient"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the absolute volatility of the short rate (that would be σ√r)",
+          "not the volatility of a zero-coupon bond",
+          "not the Black-Scholes implied volatility",
+          "not the Hull-White σ (which is additive, not multiplicative with √r)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "Typically 0.01 to 0.10 for calibrated CIR models"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "Very low σ gives near-deterministic paths; very high σ may violate Feller condition"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0"
+        ]
+      },
+      "theta": {
+        "precise_description": "The long-run mean level (θ) of the short rate in the CIR model, to which the rate mean-reverts over time. In the Encyclopedia of Financial Models equation (9), this is denoted θ(t) for the extended CIR, but here it is constant. Under the risk-neutral measure, θ may differ from the physical long-run mean.",
+        "canonical_names": [
+          "theta",
+          "long-run mean",
+          "long-run level",
+          "b (CIR)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the initial short rate r₀",
+          "not the mean reversion speed κ",
+          "not the volatility σ",
+          "not the Hull-White θ(t) function (which is time-dependent for curve fitting)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Must be non-negative; typically 0.02 to 0.10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "θ = 0 means the rate reverts to zero"
+        },
+        "invalid_conditions": [
+          "theta \u003c 0 (CIR long-run mean should be non-negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Feller condition 2κθ \u003e σ² ensures the CIR process remains strictly positive and does not touch zero. If violated, the process can reach zero, and the implementation applies a floor at zero via np.maximum.",
+        "binding": "soft",
+        "variables_bound": [
+          "kappa",
+          "theta",
+          "sigma"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The Euler-Maruyama discretization can produce negative values even when the Feller condition holds, due to the discrete approximation. The implementation floors rates at zero after each step.",
+        "binding": "hard",
+        "variables_bound": [
+          "r0",
+          "sigma",
+          "kappa",
+          "theta",
+          "n_steps"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The CIR model assumes a single-factor, time-homogeneous (constant parameters) short-rate process under the risk-neutral measure, as in Cox, Ingersoll, and Ross (1985).",
+        "binding": "hard",
+        "variables_bound": [
+          "kappa",
+          "theta",
+          "sigma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If r0 = 0 and Feller condition holds, the rate immediately moves positive due to the drift term κθ \u003e 0.",
+      "If σ = 0, the process is deterministic: r(t) = θ + (r₀ − θ)e^(−κt).",
+      "If κ = 0, there is no mean reversion and the process is dr = σ√r dW (a squared Bessel process variant).",
+      "Very large n_steps relative to T produces very small dt, improving discretization accuracy but increasing computation.",
+      "n_paths = 1 produces a single sample path."
+    ]
+  },
+  {
+    "function_name": "cox_ingersoll_ross_cir_process",
+    "function_context": "Simulates paths of the CIR process dr_t = a(b − r_t)dt + σ√(r_t)dW_t using Euler-Maruyama discretization with a zero floor, functionally identical to cir_short_rate_model but with parameter names a and b instead of kappa and theta, following an alternative naming convention.",
+    "params": {
+      "T": {
+        "precise_description": "The total time horizon of the simulation in years. The simulation generates short-rate paths from time 0 to time T, with time step dt = T / n_steps.",
+        "canonical_names": [
+          "time horizon",
+          "terminal time",
+          "simulation horizon"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a bond maturity",
+          "not a single time step",
+          "not the option expiry specifically"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Typically 1-30 years"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short or very long horizons"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0"
+        ]
+      },
+      "a": {
+        "precise_description": "The speed of mean reversion in the CIR process, equivalent to κ (kappa) in the standard CIR notation. Controls how quickly the short rate reverts to its long-run mean b. In the Encyclopedia of Financial Models equation (9), this is denoted a(t) for the extended model.",
+        "canonical_names": [
+          "mean reversion speed",
+          "kappa",
+          "a (CIR)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean level b",
+          "not the volatility σ",
+          "not the initial rate r₀",
+          "not the Hull-White mean reversion (which applies to a normally distributed process)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Typically 0.01 to 1.0"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 10,
+          "note": "Extreme values"
+        },
+        "invalid_conditions": [
+          "a \u003c= 0"
+        ]
+      },
+      "b": {
+        "precise_description": "The long-run mean level of the short rate in the CIR process, equivalent to θ (theta) in the standard CIR notation. The short rate mean-reverts toward b over time. Must be non-negative for the CIR model to maintain non-negative rates.",
+        "canonical_names": [
+          "long-run mean",
+          "theta",
+          "b (CIR)",
+          "long-run level"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the mean reversion speed a",
+          "not the initial rate r₀",
+          "not the volatility σ",
+          "not the slope factor in Nelson-Siegel"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Non-negative; typically 0.02 to 0.10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "b = 0 means reversion to zero"
+        },
+        "invalid_conditions": [
+          "b \u003c 0"
+        ]
+      },
+      "n_paths": {
+        "precise_description": "The number of independent Monte Carlo simulation paths to generate. Each path is one realization of the CIR process over the time horizon.",
+        "canonical_names": [
+          "number of paths",
+          "Monte Carlo paths"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time steps",
+          "not a financial quantity"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Default 1000"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Single path to millions"
+        },
+        "invalid_conditions": [
+          "n_paths \u003c 1"
+        ]
+      },
+      "n_steps": {
+        "precise_description": "The number of discrete time steps in the Euler-Maruyama discretization. Time increment dt = T / n_steps. Default is 252.",
+        "canonical_names": [
+          "number of time steps",
+          "discretization steps"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of paths",
+          "not the number of payment dates"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "Default 252"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Coarse to fine discretization"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c 1"
+        ]
+      },
+      "r0": {
+        "precise_description": "The initial short rate r(0) at time t = 0, the starting value for all simulation paths. Must be non-negative for the CIR model.",
+        "canonical_names": [
+          "initial short rate",
+          "r(0)",
+          "r_0"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the long-run mean b",
+          "not a zero-coupon yield",
+          "not a forward rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Non-negative; typically 0.01 to 0.10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "r0 = 0 is boundary"
+        },
+        "invalid_conditions": [
+          "r0 \u003c 0"
+        ]
+      },
+      "seed": {
+        "precise_description": "Optional random seed for reproducibility of the Monte Carlo simulation. When provided, ensures identical random draws across runs.",
+        "canonical_names": [
+          "random seed",
+          "RNG seed"
+        ],
+        "source_type": "assumed",
+        "economic_type": "other",
+        "is_not": [
+          "not a model parameter",
+          "not a financial quantity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2147483647,
+          "note": "Standard integer seed"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2147483647,
+          "note": "Any non-negative integer"
+        },
+        "invalid_conditions": [
+          "Non-integer when provided"
+        ]
+      },
+      "sigma": {
+        "precise_description": "The volatility parameter (σ) in the CIR process, scaling the diffusion term σ√(r_t)dW_t. The instantaneous volatility of the short rate is σ√(r_t), making it state-dependent. The Feller condition 2ab \u003e σ² ensures strict positivity.",
+        "canonical_names": [
+          "sigma",
+          "CIR volatility",
+          "diffusion coefficient"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "volatility",
+        "is_not": [
+          "not the absolute volatility (that is σ√r)",
+          "not the Vasicek/Hull-White σ",
+          "not implied volatility"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "Typically 0.01 to 0.10"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "Very high σ may violate Feller condition"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Feller condition 2ab \u003e σ² ensures the CIR process remains strictly positive. The implementation applies a floor at zero regardless.",
+        "binding": "soft",
+        "variables_bound": [
+          "a",
+          "b",
+          "sigma"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Euler-Maruyama discretization can produce negative values; the implementation floors at zero after each step via np.maximum.",
+        "binding": "hard",
+        "variables_bound": [
+          "r0",
+          "sigma",
+          "a",
+          "b",
+          "n_steps"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Single-factor, time-homogeneous CIR process under the risk-neutral measure.",
+        "binding": "hard",
+        "variables_bound": [
+          "a",
+          "b",
+          "sigma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If r0 = 0 and Feller condition holds, the drift ab \u003e 0 pushes the rate positive immediately.",
+      "If σ = 0, the process is deterministic: r(t) = b + (r₀ − b)e^(−at).",
+      "If a = 0, no mean reversion; the process is dr = σ√r dW.",
+      "Very large n_steps improves discretization accuracy.",
+      "n_paths = 1 gives a single sample path."
+    ]
+  },
+  {
+    "function_name": "continuous_compounding",
+    "function_context": "Computes the future value of a present value using continuous compounding: FV = PV × e^(r×t), the fundamental time-value-of-money formula under the assumption that interest compounds continuously, as used throughout derivatives pricing (e.g., the discount factor e^(−rT) in Black-Scholes and short-rate models).",
+    "params": {
+      "pv": {
+        "precise_description": "The present value (initial investment or principal) to be compounded forward in time. This is the current monetary amount at time 0 that will grow to the future value at time t under continuous compounding.",
+        "canonical_names": [
+          "present value",
+          "PV",
+          "initial investment",
+          "principal"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the future value (which is the output)",
+          "not a discount factor",
+          "not an interest rate",
+          "not a notional principal of a swap (though it could represent one)"
+        ],
+        "valid_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Can be negative for short positions or liabilities"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Any real number"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded annual interest rate, expressed as a decimal. Under continuous compounding, $1 grows to e^r after one year. This is the rate used in the exponential discount factor e^(−rT) ubiquitous in derivatives pricing. It differs from discretely compounded rates: a continuously compounded rate r is equivalent to a discrete rate of e^r − 1 per annum.",
+        "canonical_names": [
+          "continuously compounded rate",
+          "continuous rate",
+          "log return",
+          "force of interest"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a simple (add-on) interest rate",
+          "not a discretely compounded rate (1+r)^n",
+          "not a LIBOR rate (which uses simple compounding ACT/360)",
+          "not a yield to maturity under semiannual compounding"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.3,
+          "note": "Typical interest rate range"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Extreme rates; negative rates possible"
+        },
+        "invalid_conditions": [
+          "Non-finite value"
+        ]
+      },
+      "t": {
+        "precise_description": "The time period in years over which the present value is compounded. This is the elapsed time from the present (time 0) to the future date at which the future value is computed. Can be fractional for sub-annual periods.",
+        "canonical_names": [
+          "time",
+          "time to maturity",
+          "investment horizon",
+          "holding period"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not a calendar date",
+          "not a day count fraction specific to a swap accrual period",
+          "not the number of compounding periods (continuous compounding has no discrete periods)",
+          "not the decay parameter τ in Nelson-Siegel"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Non-negative; t=0 returns PV unchanged"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "Very long horizons for theoretical calculations"
+        },
+        "invalid_conditions": [
+          "t \u003c 0 (would compute a past value, which is discounting, not compounding)",
+          "Non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The rate r must be continuously compounded. If the user has a discretely compounded rate r_d with m compounding periods per year, the equivalent continuous rate is r = m × ln(1 + r_d/m).",
+        "binding": "hard",
+        "variables_bound": [
+          "r"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The function computes FV = PV × exp(r × t). For discounting (computing PV from FV), one would use PV = FV × exp(−r × t), which is the inverse operation.",
+        "binding": "hard",
+        "variables_bound": [
+          "pv",
+          "r",
+          "t"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If t = 0, FV = PV (no compounding occurs).",
+      "If r = 0, FV = PV (no interest accrues).",
+      "If pv = 0, FV = 0.",
+      "For very large r × t, FV grows exponentially and may overflow floating-point representation.",
+      "Negative r produces FV \u003c PV (decay/discounting effect).",
+      "Negative pv produces negative FV (liability grows in absolute terms)."
+    ]
+  },
+  {
+    "function_name": "instantaneous_short_rate_from_discount_curve",
+    "function_context": "Extracts the instantaneous short rate r(t) from a discount factor curve P(0,t) using the relationship r(t) = −d[ln P(0,t)]/dt, which is the negative derivative of the log discount function with respect to maturity, computed numerically via np.gradient.",
+    "params": {
+      "discount_factors": {
+        "precise_description": "Array of discount factors P(0, t_i) representing the price today of a zero-coupon bond paying $1 at each maturity t_i. These define the discount curve from which the instantaneous short rate is extracted. In the Encyclopedia of Financial Models, P_T(t) = exp[−r_T(t) × T], so ln P(0,t) = −r_T(0) × T, and the derivative yields the instantaneous forward/short rate.",
+        "canonical_names": [
+          "discount factor",
+          "zero-coupon bond price",
+          "P(0,t)",
+          "discount function"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not zero-coupon yields (those are −ln(P)/t, not the derivative)",
+          "not forward rates directly (though the output is related)",
+          "not coupon bond prices",
+          "not survival probabilities"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "Strictly positive; P(0,0) = 1 at t=0"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "Very small for long maturities or high rates"
+        },
+        "invalid_conditions": [
+          "Any discount factor \u003c= 0 (log is undefined)",
+          "Non-monotonically decreasing discount factors may indicate arbitrage (though not enforced)",
+          "Array length mismatch with times"
+        ]
+      },
+      "times": {
+        "precise_description": "Array of maturities (in years) corresponding to each discount factor P(0, t_i). These define the time grid over which the numerical derivative of ln P(0,t) is computed using np.gradient. The spacing between consecutive times determines the finite-difference accuracy.",
+        "canonical_names": [
+          "maturity",
+          "time to maturity",
+          "tenor",
+          "t"
+        ],
+        "source_type": "temporal",
+        "economic_type": "array",
+        "is_not": [
+          "not calendar dates",
+          "not accrual periods for swap payments",
+          "not the decay parameter in Nelson-Siegel",
+          "not time steps in a simulation"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Should start at or near 0; must be strictly increasing"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Including t=0 where P(0,0)=1 is useful for boundary"
+        },
+        "invalid_conditions": [
+          "Non-increasing times",
+          "Array length mismatch with discount_factors",
+          "Duplicate time values (causes zero denominator in gradient)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The instantaneous short rate r(t) = −d[ln P(0,t)]/dt is the instantaneous forward rate f(0,t) at time 0 for maturity t. This is the continuous-time limit of the forward rate, consistent with the Encyclopedia of Financial Models' definition P_T(t) = exp[−r_T(t)T].",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "times"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Discount factors must be strictly positive for the logarithm to be defined. In a no-arbitrage setting, discount factors should be monotonically decreasing with maturity (for positive rates).",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "np.gradient computes a second-order central difference for interior points and first-order forward/backward differences at the boundaries. The accuracy depends on the uniformity and density of the times grid.",
+        "binding": "soft",
+        "variables_bound": [
+          "times"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The arrays discount_factors and times must have the same length, with each element corresponding to the same maturity point.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "times"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "At the boundary points (first and last elements), np.gradient uses one-sided finite differences, which may be less accurate.",
+      "If discount_factors are all equal to 1 (zero rates), the log is 0 everywhere and the gradient is 0, yielding short rates of 0.",
+      "Very closely spaced times improve accuracy but may amplify numerical noise in the discount factors.",
+      "If only two points are provided, np.gradient computes a simple forward difference.",
+      "Non-uniform time spacing is handled correctly by np.gradient's second argument."
+    ]
+  }
+]

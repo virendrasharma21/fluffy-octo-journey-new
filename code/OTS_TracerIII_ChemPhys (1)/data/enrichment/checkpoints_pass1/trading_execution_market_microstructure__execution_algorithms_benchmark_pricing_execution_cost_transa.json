@@ -1,0 +1,492 @@
+[
+  {
+    "function_name": "twap",
+    "function_context": "Computes the Time-Weighted Average Price (TWAP), the simple arithmetic mean of prices observed at regular time intervals, used as an execution benchmark that weights each time observation equally regardless of traded volume.",
+    "params": {
+      "prices": {
+        "precise_description": "Array-like sequence of prices observed at regular (equally-spaced) time intervals over a specified trading period. Each element P_i represents the price of the asset at the i-th time observation. In transaction cost analysis, these are typically mid-prices or last-trade prices sampled at uniform intervals (e.g., every minute, every 5 minutes).",
+        "canonical_names": [
+          "time-sampled prices",
+          "interval prices",
+          "periodic price observations"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not volume-weighted prices (which would be used in VWAP calculation)",
+          "not trade prices weighted by their respective volumes",
+          "not closing prices only (these are intraday observations at regular intervals)",
+          "not bid-ask midpoints unless explicitly specified as such"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Positive prices for any traded security"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Array containing negative prices",
+          "Array containing NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "TWAP assumes prices are sampled at equally-spaced time intervals; if intervals are irregular, the arithmetic mean no longer represents a true time-weighted average and would need to be adjusted by interval durations.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "TWAP is typically used as an execution benchmark for equity, FX, and futures orders where the trader aims to spread execution evenly over time to minimize timing impact.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "Single-element array returns that element as the TWAP.",
+      "All identical prices returns that price.",
+      "Very large arrays may introduce floating-point precision issues in np.mean."
+    ]
+  },
+  {
+    "function_name": "arrival_price_slippage",
+    "function_context": "Computes arrival price slippage as the signed difference between the average execution price and the arrival (decision) price, measuring the cost of execution delay and market impact relative to the price prevailing when the trading decision was made.",
+    "params": {
+      "arrival_price": {
+        "precise_description": "The market price of the security at the moment the investment decision was made or the order was submitted to the trading desk. In implementation shortfall analysis (as defined by Perold, 1988), this is the 'decision price' or 'arrival price' — typically the mid-quote or last trade price at the time the portfolio manager decides to trade. This serves as the benchmark against which execution quality is measured.",
+        "canonical_names": [
+          "arrival price",
+          "decision price",
+          "benchmark price at order inception"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the VWAP benchmark price (which is volume-weighted over the execution period)",
+          "not the closing price of the previous day",
+          "not the average execution price (that is the executed_price parameter)",
+          "not the opening price of the trading day unless the decision coincides with the open"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Zero or negative price",
+          "NaN or infinite values"
+        ]
+      },
+      "executed_price": {
+        "precise_description": "The average price at which the order was actually filled in the market, computed as the volume-weighted average of all individual fill prices for the order. This is the realized execution price that the trader achieved, reflecting all partial fills, market impact, and timing costs incurred during execution.",
+        "canonical_names": [
+          "average execution price",
+          "realized execution price",
+          "fill price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the arrival/decision price (which is the benchmark at order inception)",
+          "not a single fill price from one partial execution",
+          "not the VWAP of the market over the execution period",
+          "not the closing price at end of execution"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Positive price for any traded security"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Zero or negative price",
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "For a buy order, positive slippage (executed_price \u003e arrival_price) indicates unfavorable execution (the trader paid more than the decision price). For a sell order, the interpretation reverses: positive slippage means the trader sold at a higher price, which is favorable.",
+        "binding": "soft",
+        "variables_bound": [
+          "arrival_price",
+          "executed_price"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is a raw price difference, not normalized by the arrival price. To obtain percentage slippage, divide by arrival_price. Implementation shortfall frameworks (Perold) typically express this as a percentage or in basis points.",
+        "binding": "soft",
+        "variables_bound": [
+          "arrival_price",
+          "executed_price"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both prices should be denominated in the same currency and refer to the same security.",
+        "binding": "hard",
+        "variables_bound": [
+          "arrival_price",
+          "executed_price"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If executed_price equals arrival_price, slippage is zero, indicating perfect execution at the benchmark.",
+      "Negative slippage for a buy order indicates price improvement (executed below decision price).",
+      "Very large absolute slippage may indicate a data error or an extremely illiquid security."
+    ]
+  },
+  {
+    "function_name": "vwap",
+    "function_context": "Computes the Volume-Weighted Average Price (VWAP) as the ratio of total dollar value traded to total volume traded, serving as the primary execution quality benchmark in transaction cost analysis that weights each trade price by its associated volume.",
+    "params": {
+      "prices": {
+        "precise_description": "Array-like sequence of trade prices P_i, where each element corresponds to the price of a trade or the price during a time bucket (e.g., a 1-minute bar). Each price is paired with the corresponding element in the volumes array. These are typically actual transaction prices or bar-level average prices used in VWAP computation as defined in standard TCA frameworks.",
+        "canonical_names": [
+          "trade prices",
+          "bar prices",
+          "transaction prices"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not time-weighted prices (TWAP uses equal weighting, not volume weighting)",
+          "not bid-ask midpoints unless trades are recorded at midpoints",
+          "not a single scalar price but an array of prices corresponding to individual trades or time buckets",
+          "not returns or price changes"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Positive prices for any traded security"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Negative prices",
+          "NaN or infinite values",
+          "Length mismatch with volumes array"
+        ]
+      },
+      "volumes": {
+        "precise_description": "Array-like sequence of trade volumes V_i, where each element represents the number of shares (or contracts, lots) traded at the corresponding price P_i in the prices array. These volumes serve as weights in the VWAP calculation, ensuring that prices associated with larger trades have proportionally greater influence on the benchmark.",
+        "canonical_names": [
+          "trade volumes",
+          "bar volumes",
+          "transaction volumes"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not dollar volume (which is price × volume); these are share/contract counts",
+          "not cumulative volume but per-observation volume",
+          "not equal weights (that would produce TWAP, not VWAP)",
+          "not notional amounts"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative volumes; zero volume at a given observation is possible but contributes nothing"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large volumes possible for highly liquid securities or aggregated buckets"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "All volumes zero (causes division by zero)",
+          "Negative volumes",
+          "NaN or infinite values",
+          "Length mismatch with prices array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The sum of volumes (denominator) must be strictly positive to avoid division by zero. At least one volume element must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "volumes"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The prices and volumes arrays must have the same length, with each element i in prices corresponding to the same trade or time bucket as element i in volumes.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices",
+          "volumes"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "VWAP is the standard execution benchmark in equity markets. A trader who executes at VWAP is considered to have achieved 'average' execution quality. VWAP is susceptible to gaming if the trader's own volume is a significant fraction of market volume.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices",
+          "volumes"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all volumes are zero, division by zero occurs (np.sum(volumes) = 0), returning NaN or inf.",
+      "Single-element arrays return that single price regardless of volume.",
+      "If one volume dominates, VWAP converges to the price associated with that volume.",
+      "Equal volumes across all observations makes VWAP equivalent to TWAP (arithmetic mean of prices)."
+    ]
+  },
+  {
+    "function_name": "amivest_liquidity_ratio",
+    "function_context": "Computes the Amivest liquidity ratio, defined as the sum of dollar (or share) volume divided by the sum of absolute returns over the same period, measuring the volume of trading required to move the price by one unit of return — higher values indicate greater market liquidity and lower price impact.",
+    "params": {
+      "dollar_volume": {
+        "precise_description": "Array of trading volume (typically dollar volume, i.e., price × shares traded) for each observation period (e.g., daily). Each element represents the total dollar value of shares traded during that period. In the Amivest ratio formulation, this measures the depth of the market — how much trading activity occurs. Only observations where the corresponding absolute return is strictly positive are included in the computation.",
+        "canonical_names": [
+          "dollar volume",
+          "trading volume",
+          "value traded"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not share volume alone (though the parameter name says dollar_volume, the description says 'volume or dollar volume' — context determines units)",
+          "not turnover ratio (which normalizes by shares outstanding)",
+          "not net volume (buy minus sell); this is total volume",
+          "not a single scalar but an array of per-period volumes"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Non-negative dollar volumes; zero volume days are possible"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Very large values for highly liquid large-cap stocks"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "NaN or infinite values",
+          "Length mismatch with returns array"
+        ]
+      },
+      "returns": {
+        "precise_description": "Array of asset returns (typically simple or log returns) for each observation period corresponding to the dollar_volume array. Each element represents the price return of the asset during that period. The implementation uses absolute values and excludes zero-return observations (days with no price change), as these would cause division issues and represent periods where liquidity measurement is undefined.",
+        "canonical_names": [
+          "asset returns",
+          "price returns",
+          "period returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not absolute returns (the function takes the absolute value internally)",
+          "not excess returns over a benchmark",
+          "not volatility or standard deviation of returns",
+          "not cumulative returns over the full period"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Simple returns bounded below by -1 (total loss); large positive returns possible for volatile assets"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme daily returns during market crashes or squeezes"
+        },
+        "invalid_conditions": [
+          "All returns exactly zero (causes empty sum in denominator, division by zero)",
+          "NaN or infinite values",
+          "Length mismatch with dollar_volume array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Observations where the absolute return is zero are excluded from both numerator and denominator via the mask (abs_returns \u003e 0). If all returns are zero, the denominator is zero and the result is undefined (division by zero).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "dollar_volume"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The dollar_volume and returns arrays must have the same length, with each element i corresponding to the same observation period.",
+        "binding": "hard",
+        "variables_bound": [
+          "dollar_volume",
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Amivest liquidity ratio was developed by the Amivest Corporation and is one of the earliest quantitative liquidity measures. It captures the intuition that a liquid market can absorb large volumes with minimal price impact. The ratio is expressed in units of volume per unit of absolute return.",
+        "binding": "soft",
+        "variables_bound": [
+          "dollar_volume",
+          "returns"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Typically applied to individual equities or equity indices using daily data. The ratio is most meaningful when computed over a sufficiently long period to capture representative trading conditions.",
+        "binding": "soft",
+        "variables_bound": [
+          "dollar_volume",
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are exactly zero, the mask excludes all observations, leading to np.sum of empty arrays (0/0), returning NaN.",
+      "If only one observation has a non-zero return, the ratio equals that observation's dollar_volume divided by its absolute return.",
+      "Very small absolute returns in the denominator can produce extremely large ratio values, suggesting high liquidity or measurement noise.",
+      "Zero dollar_volume on days with non-zero returns contributes zero to the numerator but the absolute return still contributes to the denominator, lowering the ratio."
+    ]
+  },
+  {
+    "function_name": "participation_rate",
+    "function_context": "Computes the participation rate as the ratio of the trader's executed volume to the total market volume over the same period, measuring the fraction of market activity attributable to the trader's order and serving as a key input for estimating market impact and determining the number of days required to liquidate a position.",
+    "params": {
+      "executed_volume": {
+        "precise_description": "The total volume (in shares, contracts, or lots) executed by the trader or algorithm over the measurement period. This represents the trader's own trading activity and is the numerator in the participation rate calculation. In execution algorithm design, this is the quantity the trader has filled, not the total order size (which may be larger if the order is not fully filled).",
+        "canonical_names": [
+          "executed volume",
+          "filled volume",
+          "trader volume",
+          "order volume executed"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the total order size (which may be larger if partially filled)",
+          "not the market volume (which is the total volume across all participants)",
+          "not dollar volume (this is in shares/contracts unless otherwise specified)",
+          "not net volume (buy minus sell); this is the absolute volume executed"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero means no execution occurred"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Very large for institutional block trades in liquid markets"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "NaN or infinite values",
+          "Greater than market_volume (would imply participation \u003e 100%, which is impossible if market_volume is correctly measured to include the trader's volume)"
+        ]
+      },
+      "market_volume": {
+        "precise_description": "The total volume traded in the market for the security over the same measurement period as the executed_volume. This includes all participants' trading activity (including the trader's own volume). It serves as the denominator in the participation rate calculation and represents the total liquidity available in the market during the execution window.",
+        "canonical_names": [
+          "market volume",
+          "total volume",
+          "consolidated volume",
+          "ADV (if daily)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the trader's own executed volume (that is the numerator)",
+          "not average daily volume (ADV) unless the period is exactly one day",
+          "not dollar volume unless both numerator and denominator are in dollar terms",
+          "not volume on a single exchange if the security trades on multiple venues (should be consolidated)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000000000000,
+          "note": "Must be strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000000000,
+          "note": "Very illiquid securities may have very low market volume"
+        },
+        "invalid_conditions": [
+          "Zero (causes division by zero)",
+          "Negative values",
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "market_volume must be strictly positive to avoid division by zero. The participation rate is undefined when no market volume exists.",
+        "binding": "hard",
+        "variables_bound": [
+          "market_volume"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "executed_volume should be less than or equal to market_volume, since the trader's volume is a subset of total market volume. Participation rate should be in [0, 1].",
+        "binding": "hard",
+        "variables_bound": [
+          "executed_volume",
+          "market_volume"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In practice, participation rates above 10-20% are considered aggressive and likely to cause significant market impact. Execution algorithms (e.g., POV/participation algorithms) typically target a fixed participation rate to control market impact.",
+        "binding": "soft",
+        "variables_bound": [
+          "executed_volume",
+          "market_volume"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The participation rate is meaningful only when both volumes are measured over the same time period and for the same security. Mixing different time windows or securities invalidates the ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "executed_volume",
+          "market_volume"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If executed_volume is zero, participation rate is zero (no market participation).",
+      "If market_volume is zero, division by zero occurs, returning inf or raising an error.",
+      "If executed_volume equals market_volume, participation rate is 1.0 (100%), meaning the trader was the entire market — highly unusual and indicative of extreme illiquidity.",
+      "Very small market_volume with non-trivial executed_volume produces participation rates near or at 1.0, signaling potential market impact concerns."
+    ]
+  }
+]

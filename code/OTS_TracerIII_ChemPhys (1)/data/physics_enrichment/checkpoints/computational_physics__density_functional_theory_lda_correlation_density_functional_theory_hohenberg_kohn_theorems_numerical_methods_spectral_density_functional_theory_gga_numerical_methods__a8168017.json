@@ -1,0 +1,905 @@
+[
+  {
+    "function_name": "correlation_energy_lda",
+    "function_context": "Computes the Chachiyo (2016) closed-form per-electron correlation energy of the spin-unpolarized homogeneous electron gas as eps_c(r_s) = a*ln(1 + b/r_s + b/r_s^2) in Hartree atomic units.",
+    "params": {
+      "r_s": {
+        "precise_description": "Wigner-Seitz (Seitz) radius r_s = (3/(4*pi*n))^(1/3) in atomic units (Bohr radii), the radius of a sphere containing exactly one electron at uniform number density n. It is the single dimensionless density coupling of the homogeneous electron gas: small r_s = high density/weak correlation, large r_s = low density/strong correlation. It sets both arguments b/r_s and b/r_s^2 inside the logarithm.",
+        "canonical_names": [
+          "Wigner-Seitz radius r_s",
+          "Seitz radius",
+          "density parameter r_s"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical length in metres (it is expressed in Bohr radii, dimensionless in atomic units)",
+          "not the electron number density n itself (it is n^(-1/3) up to a constant)",
+          "not the Fermi wavevector k_F or Fermi energy",
+          "not the spin-polarization parameter zeta (this routine is spin-unpolarized)",
+          "not the screening length or Thomas-Fermi wavevector"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 100,
+          "note": "typical metallic to dilute electron-gas range in Bohr radii (atomic units)"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000,
+          "note": "ultra-high-density and Wigner-crystal dilute extremes"
+        },
+        "invalid_conditions": [
+          "r_s \u003c= 0 (unphysical; causes division by zero or log of nonpositive)",
+          "non-finite r_s"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "r_s must be strictly positive and finite for the logarithm argument to remain real and positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "r_s"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "r_s \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Applies to the spin-unpolarized (paramagnetic) homogeneous/jellium electron gas; no spin polarization is accounted for.",
+        "binding": "soft",
+        "variables_bound": [
+          "r_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the system as the spin-unpolarized homogeneous electron gas (zeta=0)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Output is in Hartree atomic units; r_s is in Bohr radii (atomic units), not SI metres.",
+        "binding": "hard",
+        "variables_bound": [
+          "r_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is r_s interpreted in atomic units (Bohr) and the energy in Hartree? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "As r_s -\u003e 0+ (high density), eps_c -\u003e a*ln(b/r_s^2) diverges logarithmically (negative, reproducing the RPA +c*ln(r_s) term)",
+      "As r_s -\u003e infinity (dilute Wigner-crystal limit), the log argument -\u003e 1 and eps_c -\u003e 0",
+      "At r_s = 0 exactly the expression divides by zero (NaN/inf)",
+      "Negative r_s yields a complex/NaN log and is unphysical"
+    ]
+  },
+  {
+    "function_name": "hohenberg_kohn_functional",
+    "function_context": "Evaluates the total ground-state electronic energy E[n] = F_HK + integral of v_ext(r)*n(r) d^3r over a rectangular box using 48-node tensor-product Gauss-Legendre quadrature, given a precomputed universal functional value and callable density/potential.",
+    "params": {
+      "F_HK": {
+        "precise_description": "Universal Hohenberg-Kohn functional value F_HK[n] = T[n] + V_ee[n] (kinetic plus electron-electron interaction including Hartree, exchange and correlation), supplied as a precomputed scalar in joules. It is the system-independent part of the total energy; in Kohn-Sham form it bundles T_s + E_H + E_xc.",
+        "canonical_names": [
+          "universal functional F_HK",
+          "Hohenberg-Kohn functional F[n]"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the total energy E[n] (this excludes the external-potential coupling term)",
+          "not just the kinetic energy T[n] (it also includes electron-electron interaction)",
+          "not the exchange-correlation energy E_xc alone",
+          "not the external potential energy integral (that is computed separately here)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-13,
+          "note": "joules; molecular/atomic electronic energy magnitudes (Hartree ~ 4.36e-18 J)"
+        },
+        "edge_range": {
+          "min": -1e-10,
+          "max": 1e-10,
+          "note": "net F_HK depends on system; sign can vary"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "NaN from an unconverged density"
+        ]
+      },
+      "bounds": {
+        "precise_description": "Integration box specified as ((x0,x1),(y0,y1),(z0,z1)) giving lower/upper Cartesian limits in metres. The box should enclose essentially all the electron density so the truncated quadrature approximates the all-space integral; the product of edge lengths is the box volume.",
+        "canonical_names": [
+          "integration domain bounds",
+          "quadrature box limits"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a single length scalar (it is three coordinate intervals)",
+          "not the lattice vectors of a periodic cell (this is a finite box for open quadrature)",
+          "not the grid spacing (Gauss nodes are placed adaptively within these limits)"
+        ],
+        "valid_range": {
+          "min": -1e-8,
+          "max": 1e-8,
+          "note": "metres; typical molecular box dimensions (~nm to tens of Angstrom)"
+        },
+        "edge_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "very large boxes for diffuse densities"
+        },
+        "invalid_conditions": [
+          "upper limit \u003c= lower limit on any axis",
+          "non-finite limits"
+        ]
+      },
+      "n_func": {
+        "precise_description": "Callable n(x,y,z) returning the one-electron number density in m^-3, nonnegative everywhere, whose volume integral equals the electron number N. Must accept NumPy array arguments from the quadrature meshgrid. This is the central variable of HK DFT, coupled here to v_ext.",
+        "canonical_names": [
+          "electron number density n(r)",
+          "one-electron density"
+        ],
+        "source_type": "defined",
+        "economic_type": "density",
+        "is_not": [
+          "not the charge density (it is a number density per volume, not C/m^3)",
+          "not the mass density",
+          "not the spin-resolved density (this is the total n)",
+          "not the wavefunction or orbital amplitude"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+32,
+          "note": "m^-3; nonnegative number density, valence-electron scale ~1e28-1e30"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+34,
+          "note": "core-region peaks near nuclei"
+        },
+        "invalid_conditions": [
+          "returns negative density anywhere",
+          "non-vectorized callable that fails on arrays"
+        ]
+      },
+      "v_ext_func": {
+        "precise_description": "Callable v_ext(x,y,z) returning the local external potential ENERGY per electron in joules (nuclear-electron attraction plus any applied static field, already an energy, not a bare potential needing multiplication by charge). Must be vectorized for NumPy arrays. Typically negative near nuclei.",
+        "canonical_names": [
+          "external potential energy v_ext(r)",
+          "one-body potential energy"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the electrostatic potential in volts (it is already an energy per electron in J)",
+          "not the Kohn-Sham effective potential v_eff (this excludes Hartree and v_xc)",
+          "not the total potential energy (it must still be weighted by n and integrated)",
+          "not a force or field"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "joules; strongly negative near nuclei, ~0 far away"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-12,
+          "note": "deep core singularities for bare Coulomb"
+        },
+        "invalid_conditions": [
+          "non-finite return",
+          "non-vectorized callable that fails on meshgrid arrays"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "The density and external potential must have negligible weight outside the box so the truncated integral approximates the all-space integral.",
+        "binding": "soft",
+        "variables_bound": [
+          "bounds",
+          "n_func",
+          "v_ext_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the chosen box enclose essentially all of the electron density (negligible density at the box edges)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Nonrelativistic, Born-Oppenheimer (fixed nuclei) electronic structure; v_ext is a multiplicative local potential energy per electron.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_ext_func",
+          "F_HK"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume nonrelativistic fixed-nuclei DFT with a local multiplicative external potential? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "n_func integrated over the box should equal the integer electron number N for a physical density.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_func",
+          "bounds"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the density integrate to the correct electron number over the domain? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If the box is too small, density leaking outside is dropped and E is underestimated",
+      "Bare Coulomb v_ext diverging at nuclear positions can blow up the integrand if a Gauss node lands near a nucleus",
+      "If upper\u003c=lower bound the mapped interval has zero or negative length and quadrature is meaningless",
+      "Higher node count would be needed for sharply peaked densities; 48 nodes/axis may underresolve cusps"
+    ]
+  },
+  {
+    "function_name": "spectral_poisson_fn",
+    "function_context": "Solves the 1D periodic Poisson equation d2phi/dx2 = rho spectrally via FFT, computing phi_hat = -rho_hat/k^2 with the k=0 mode zeroed (zero-mean gauge) and returning the real-space potential phi(x).",
+    "params": {
+      "N": {
+        "precise_description": "Number of uniform grid points (integer, equal to len(rho)), fixing the number of resolved Fourier modes and the spatial period L = N*dx. It enters the angular-wavenumber grid k = 2*pi*fftfreq(N, dx); FFT efficiency is best when N is highly composite.",
+        "canonical_names": [
+          "grid size N",
+          "number of samples"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the physical domain length L (that is N*dx)",
+          "not a wavenumber count in radians",
+          "not the number of particles in a PIC sense"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 100000000,
+          "note": "integer count of grid points; should equal len(rho)"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 1000000000,
+          "note": "very large transforms"
+        },
+        "invalid_conditions": [
+          "N != len(rho)",
+          "N \u003c 2",
+          "non-integer N"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform grid spacing (length, metres) between adjacent sample points. It sets the domain length L = N*dx and, via fftfreq(N,dx), the wavenumber resolution dk = 2*pi/L and the Nyquist cutoff k_max = pi/dx. Must be positive and identical for all cells (uniform-grid assumption).",
+        "canonical_names": [
+          "grid spacing dx",
+          "lattice spacing",
+          "cell size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain length L (= N*dx)",
+          "not a time step (this is a spatial grid spacing)",
+          "not the wavenumber resolution dk (= 2*pi/(N*dx))"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive grid spacing in metres; problem-dependent"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1000000000000,
+          "note": "atomic-scale to astrophysical-scale grids"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-uniform spacing",
+          "non-finite dx"
+        ]
+      },
+      "rho": {
+        "precise_description": "Source (right-hand-side) array of length N on the uniform periodic grid, interpreted literally as the RHS of Laplacian(phi)=rho (for electrostatics pass -rho_charge/epsilon0, for gravity 4*pi*G*density). Its FFT gives Fourier coefficients; its spatial mean (k=0 mode) should be near zero for a well-posed periodic solution since that mode is projected out. Units are phi-units per length squared.",
+        "canonical_names": [
+          "source term rho",
+          "Poisson right-hand side"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the raw charge density rho_charge (the caller must scale by -1/epsilon0)",
+          "not the potential phi (it is the source, the second derivative of phi)",
+          "not the electric field E",
+          "not a mass density without the 4*pi*G factor"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary real source values; net mean should be ~0"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "extreme source amplitudes"
+        },
+        "invalid_conditions": [
+          "len(rho) != N",
+          "non-finite entries",
+          "large nonzero mean making the solution ill-posed (DC mode is discarded)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Periodic boundary conditions on a uniform grid are assumed; the solver is exact only for periodic data.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "N",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume periodic boundary conditions on a uniform grid? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "For a unique, consistent periodic solution the source must have (near) zero spatial mean; the k=0 component is set to zero (gauge fixing phi mean to zero).",
+        "binding": "soft",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the source rho have approximately zero spatial mean? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Sign convention: the routine solves Laplacian(phi)=rho directly; physical Poisson equations require prescaling the source (e.g. -rho_charge/epsilon0).",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for the literal Laplacian(phi)=rho sign convention (prescaling the physical source)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "The k=0 (DC) mode is singular (1/k^2 -\u003e inf); the code guards by setting k[0]=1 then forcing phi_hat[0]=0, choosing the zero-mean gauge",
+      "A nonzero source mean is silently discarded, leaving a residual inconsistency",
+      "Nyquist mode at k_max = pi/dx is the highest resolvable; features above it alias",
+      "Output is the real part; a large imaginary part signals a non-real-consistent source or numerical error",
+      "dx -\u003e 0 with fixed N shrinks the domain and raises k_max"
+    ]
+  },
+  {
+    "function_name": "pbe_exchange_correlation",
+    "function_context": "Evaluates the spin-unpolarized PBE GGA EXCHANGE energy density e_x = n*eps_x^LDA(n)*F_x(s) at a real-space point, building total density from two spin callables and computing |grad n| by adaptive numerical differentiation; returns J/m^3 (exchange only, no correlation).",
+    "params": {
+      "h": {
+        "precise_description": "Initial finite-difference step length in metres (default 1e-9) passed as initial_step to the adaptive scipy.differentiate.derivative; seeds the error-controlled numerical gradient of the total density along each Cartesian axis. Should be comparable to the spatial scale on which n varies; does not appear in the analytic formula.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial differentiation step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a grid spacing of a global mesh (this is a local adaptive step)",
+          "not the reduced gradient s",
+          "not a time step",
+          "not a physical length appearing in the exchange formula"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1e-8,
+          "note": "metres; sub-Angstrom to nanometre seed step for the density gradient"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 0.000001,
+          "note": "extreme seeds risking round-off or blurring"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "non-finite h"
+        ]
+      },
+      "n_down_func": {
+        "precise_description": "Callable n_down(x,y,z) returning the spin-DOWN electron number density in m^-3, added to n_up to form the total density n = n_up + n_down. This spin-unpolarized exchange form uses only the sum n, not the spin polarization.",
+        "canonical_names": [
+          "spin-down density n_down",
+          "minority-spin density"
+        ],
+        "source_type": "defined",
+        "economic_type": "density",
+        "is_not": [
+          "not the total density (it is one spin channel)",
+          "not the spin polarization zeta",
+          "not the spin-up density",
+          "not a charge density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+32,
+          "note": "m^-3; nonnegative spin-channel number density"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+34,
+          "note": "core-region peaks"
+        },
+        "invalid_conditions": [
+          "returns negative density",
+          "non-smooth so finite differences fail"
+        ]
+      },
+      "n_up_func": {
+        "precise_description": "Callable n_up(x,y,z) returning the spin-UP electron number density in m^-3, combined with n_down to form the total density n entering eps_x^LDA(n) and the reduced gradient s. Must be smooth enough for finite-difference gradients and nonnegative.",
+        "canonical_names": [
+          "spin-up density n_up",
+          "majority-spin density"
+        ],
+        "source_type": "defined",
+        "economic_type": "density",
+        "is_not": [
+          "not the total density n",
+          "not the spin-down density",
+          "not the spin polarization",
+          "not a charge density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+32,
+          "note": "m^-3; nonnegative spin-channel number density"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+34,
+          "note": "core-region peaks near nuclei"
+        },
+        "invalid_conditions": [
+          "returns negative density",
+          "non-smooth callable breaking the derivative"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x, y, z) giving the real-space evaluation point in metres at which the local exchange energy density is sampled; the three Cartesian components of grad n are taken about this point.",
+        "canonical_names": [
+          "evaluation point r",
+          "real-space sample point (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a reciprocal-space vector",
+          "not a grid index",
+          "not a single scalar coordinate (it is a 3-vector)",
+          "not the box bounds"
+        ],
+        "valid_range": {
+          "min": -1e-8,
+          "max": 1e-8,
+          "note": "metres; within the molecular/crystal region of interest"
+        },
+        "edge_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "far-field low-density regions"
+        },
+        "invalid_conditions": [
+          "fewer than 3 components",
+          "non-finite coordinates"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Spin-unpolarized (paramagnetic) exchange: only the total density n=n_up+n_down enters; spin polarization is ignored.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_up_func",
+          "n_down_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat exchange as spin-unpolarized using only the total density? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Total density must be strictly positive at the point, since eps_x^LDA ~ n^(1/3), k_F ~ n^(1/3), and s = |grad n|/(2 k_F n) all require n\u003e0.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_up_func",
+          "n_down_func",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the total electron density strictly positive at the evaluation point? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The density callables must be smooth enough for adaptive finite differencing to yield a meaningful gradient.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_up_func",
+          "n_down_func",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the density field smooth enough for a reliable numerical gradient? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "This routine returns only the PBE exchange piece (J/m^3); correlation is not included.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_up_func",
+          "n_down_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize that only exchange (not correlation) is returned? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "At grad n = 0 (uniform gas), s -\u003e 0, F_x -\u003e 1, and e_x reduces exactly to LDA Dirac exchange",
+      "Large s saturates F_x -\u003e 1 + kappa = 1.804 (Lieb-Oxford cap)",
+      "As n -\u003e 0, eps_x^LDA -\u003e 0 but s = |grad n|/(2 k_F n) can blow up (0/0); divide by n and k_F (both -\u003e 0) is singular",
+      "n = 0 exactly gives division by zero in s and k_F (NaN)",
+      "Negative density (unphysical) gives complex n^(1/3)/k_F values"
+    ]
+  },
+  {
+    "function_name": "bdf2_fn",
+    "function_context": "Evaluates the explicit BDF2 master update y_{n+1} = (4 y_n - y_{n-1})/3 + (2 dt/3) f_{n+1}, given an already-determined implicit slope f_{n+1}, the two previous states, and the time step.",
+    "params": {
+      "dt": {
+        "precise_description": "Time step size dt = t_{n+1} - t_n (assumed uniform over the last two steps for this constant-step BDF2 form), in seconds. It multiplies the slope as (2 dt/3) f_{n+1}; BDF2 is A- and L-stable so dt is limited by accuracy (global O(dt^2)) rather than stability.",
+        "canonical_names": [
+          "time step dt",
+          "step size h"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total integration time or final time",
+          "not a spatial grid spacing",
+          "not the wavenumber resolution",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "seconds; positive step, problem-dependent"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000000,
+          "note": "very small (accuracy) to very large (stiff transient) steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "non-finite dt"
+        ]
+      },
+      "fnp1": {
+        "precise_description": "Right-hand-side slope f_{n+1} = f(t_{n+1}, y_{n+1}) = dy/dt evaluated implicitly at the new (unknown) point, in state-units per second. Because it depends on y_{n+1} the true method solves it via Newton/fixed-point iteration; here it is supplied as the converged or otherwise-known slope and enters with coefficient 2/3.",
+        "canonical_names": [
+          "new-step slope f_{n+1}",
+          "implicit right-hand side dy/dt"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the slope at the current time f(t_n, y_n) (it is evaluated at t_{n+1})",
+          "not the state y_{n+1} itself (it is the time derivative there)",
+          "not a forward-Euler predictor slope",
+          "not the second derivative"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "state units per second; arbitrary real"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "very stiff fast slopes"
+        },
+        "invalid_conditions": [
+          "non-finite slope",
+          "inconsistent with the converged y_{n+1}"
+        ]
+      },
+      "yn": {
+        "precise_description": "Current state value y_n = y(t_n) at time level n, the most recent known solution in state units. Enters the formula with weight +4/3 and carries the bulk of the solution forward.",
+        "canonical_names": [
+          "current state y_n",
+          "y(t_n)"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the new state y_{n+1} being computed",
+          "not the previous state y_{n-1}",
+          "not a slope or derivative",
+          "not the initial condition y_0 unless n=0"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "state units; arbitrary real"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "extreme transient amplitudes"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "ynm1": {
+        "precise_description": "Previous state value y_{n-1} = y(t_{n-1}) at the prior time level n-1 (one step back), in state units. Enters with weight -1/3, encoding the second-order backward history that distinguishes BDF2 from backward Euler and requiring a one-step starter to obtain initially.",
+        "canonical_names": [
+          "previous state y_{n-1}",
+          "y(t_{n-1})"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the current state y_n",
+          "not the new state y_{n+1}",
+          "not a slope",
+          "not two steps back y_{n-2}"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "state units; arbitrary real"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "extreme amplitudes"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "fnp1 must be the slope consistent with the (implicitly solved) y_{n+1}; supplying a mismatched slope breaks the BDF2 consistency.",
+        "binding": "soft",
+        "variables_bound": [
+          "fnp1"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was f_{n+1} evaluated at the converged new state y_{n+1} (implicit consistency)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Constant uniform step size over the last two steps is assumed; variable-step BDF2 uses different coefficients.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "yn",
+          "ynm1"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a constant uniform time step for the BDF2 coefficients? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "BDF2 is a two-step method requiring a one-step starter (e.g. backward Euler) to supply y_{n-1} before it can run.",
+        "binding": "hard",
+        "variables_bound": [
+          "ynm1",
+          "yn"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize that a startup step is needed to provide y_{n-1}? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dt = 0 gives y_{n+1} = (4 y_n - y_{n-1})/3, dropping the forcing increment",
+      "If y_n = y_{n-1} (steady history) the history term equals y_n and only the forcing term advances it",
+      "Very large dt is stable (A/L-stable) but accuracy degrades as O(dt^2)",
+      "Non-finite inputs propagate to a non-finite output"
+    ]
+  },
+  {
+    "function_name": "bdf2_step",
+    "function_context": "Performs one fully-implicit BDF2 step for a scalar stiff ODE, solving G(y) = y - (4 y_n - y_{n-1})/3 - (2 dt/3) f(t_{n+1}, y) = 0 by bracketing brentq seeded with an explicit-Euler predictor.",
+    "params": {
+      "dt": {
+        "precise_description": "Time step h = t_{n+1} - t_n in seconds; sets the implicit coefficient 2 dt/3 multiplying f and controls accuracy (global O(dt^2)). Stability is unconditional (A- and L-stable), so dt is chosen for accuracy, though very large dt degrades the implicit bracketing.",
+        "canonical_names": [
+          "time step dt",
+          "step size h"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the new time t_{n+1} (it is the increment)",
+          "not the total integration time",
+          "not a spatial grid spacing"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "seconds; positive step"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000000,
+          "note": "very small to very large stiff steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "non-finite dt"
+        ]
+      },
+      "f": {
+        "precise_description": "Callable f(t, y) returning the ODE right-hand side dy/dt at time t and scalar state y (the vector field defining the dynamics), in state-units per second. Invoked repeatedly inside the BDF2 residual G(y) evaluated at the new time and by the predictor.",
+        "canonical_names": [
+          "right-hand side f(t,y)",
+          "ODE vector field"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the solution y(t) (it is its time derivative)",
+          "not the residual G(y)",
+          "not a precomputed slope value (it is a callable evaluated at the trial state)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "returns state units per second; arbitrary real"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "very stiff fast slopes"
+        },
+        "invalid_conditions": [
+          "returns non-finite values",
+          "not callable as f(t,y)"
+        ]
+      },
+      "t_np1": {
+        "precise_description": "New time level t_{n+1} = t_n + dt at which the implicit right-hand side f is evaluated, in seconds; used only as the time argument of f inside the implicit solve, reflecting that BDF differentiates the solution backward but evaluates f at the future node.",
+        "canonical_names": [
+          "new time t_{n+1}",
+          "future node time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the current time t_n (it is one step ahead)",
+          "not the step size dt",
+          "not the previous time t_{n-1}"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "seconds; the advanced time level"
+        },
+        "edge_range": {
+          "min": -1000000000000000000,
+          "max": 1000000000000000000,
+          "note": "extreme simulation times"
+        },
+        "invalid_conditions": [
+          "non-finite t_np1",
+          "inconsistent with t_n + dt for an autonomous-equivalent check"
+        ]
+      },
+      "y_n": {
+        "precise_description": "State y(t_n) at the current/most-recent time level, in state units. Enters the history term (4 y_n - y_{n-1})/3 with weight +4/3 and seeds the explicit-Euler predictor y_pred = y_n + dt*f used to bracket the root.",
+        "canonical_names": [
+          "current state y_n",
+          "y(t_n)"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the new state y_{n+1} returned",
+          "not the previous state y_{n-1}",
+          "not a slope"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "state units; arbitrary real"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "extreme transient amplitudes"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "y_nm1": {
+        "precise_description": "State y(t_{n-1}) at the previous time level (one step back), same units as y_n. Enters the history term with weight -1/3. Required because BDF2 is two-step, so a startup step (backward Euler or RK) must supply this before the first BDF2 step.",
+        "canonical_names": [
+          "previous state y_{n-1}",
+          "y(t_{n-1})"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the current state y_n",
+          "not the new state y_{n+1}",
+          "not two steps back",
+          "not a slope"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "state units; arbitrary real"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "extreme amplitudes"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "A sign change of the residual G must be bracketable within the widened interval for brentq to converge; the bracket is doubled up to 60 times.",
+        "binding": "hard",
+        "variables_bound": [
+          "f",
+          "y_n",
+          "y_nm1",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the BDF2 residual G admit a sign change (root) within a finite bracket around the explicit-Euler predictor? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Scalar (single-variable) ODE; the brentq root-finder solves a scalar implicit equation, so a vector system is not supported here.",
+        "binding": "hard",
+        "variables_bound": [
+          "f",
+          "y_n",
+          "y_nm1"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the ODE as scalar (single dependent variable)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "BDF2 needs a startup step to provide y_{n-1}; constant uniform step is assumed for the coefficients.",
+        "binding": "hard",
+        "variables_bound": [
+          "y_nm1",
+          "y_n",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize the two-step startup requirement and constant-step assumption? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If the residual has no sign change after 60 doublings, brentq is called on a possibly invalid bracket and may raise or return a poor root",
+      "dt = 0 collapses the implicit forcing term, giving y_{n+1} = (4 y_n - y_{n-1})/3 directly",
+      "For a linear stiff f, R(z)=1/(3/2 - z) so as Re(lambda*dt) -\u003e -infinity the new state is unconditionally damped (L-stability)",
+      "Multiple roots of a nonlinear G can cause brentq to converge to an unintended root",
+      "Non-finite f returns break the bracketing and the solve"
+    ]
+  }
+]

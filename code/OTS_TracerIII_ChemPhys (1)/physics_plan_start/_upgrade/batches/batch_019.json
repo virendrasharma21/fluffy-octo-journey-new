@@ -1,0 +1,114 @@
+{
+ "batch_id": 19,
+ "domain": "Fluid Dynamics",
+ "functions": [
+  {
+   "name": "fluid_vorticity_2d",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Vorticity is the curl of the velocity FIELD, but the function takes the two partial derivatives dv/dx and du/dy as pre-computed inputs and only subtracts them. The honest object computes spatial derivatives of u(x,y), v(x,y). This is exactly the curl-of-a-field derivative that strong models drop terms on (especially the full 3D curl).",
+   "proposed_math": "omega = curl(u) ; in 2D omega_z = dv/dx - du/dy. General 3D: omega = nabla x u with components (dw/dy-dv/dz, du/dz-dw/dx, dv/dx-du/dy), each evaluated by differentiating the supplied velocity field.",
+   "proposed_signature": "def fluid_vorticity(u_func, v_func, x0, y0, h=1e-5): # u_func,v_func: callables (x,y)->velocity component; returns omega_z at (x0,y0). Optionally 3D: w_func and z0.",
+   "computation_strategy": "Compute partial derivatives by central finite differences with numpy (or sympy.diff on a symbolic field): dvdx=(v_func(x0+h,y0)-v_func(x0-h,y0))/(2h), dudy=(u_func(x0,y0+h)-u_func(x0,y0-h))/(2h); return dvdx-dudy. For 3D use numpy.gradient on a sampled field.",
+   "proposed_check": "Solid-body rotation u=-Omega*y, v=Omega*x with Omega=2 -> omega_z=2*Omega=4. Irrotational vortex u=-y/(x^2+y^2), v=x/(x^2+y^2) -> omega_z approx 0 away from origin (cross-check against analytic curl).",
+   "old_source": "def fluid_vorticity_2d(dv_dx_f, du_dy_f):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Fundamentals']\n    function: \"omega_z = dv/dx-du/dy\"\n    y_as_x: ['kelvin_circulation_theorem']\n    :param dv_dx_f: \"dv/dx\"\n    :param du_dy_f: \"du/dy\"\n    :return: \"Vorticity\"\n    '''\n    return dv_dx_f-du_dy_f"
+  },
+  {
+   "name": "navier_stokes_pressure_gradient",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "ode_pde",
+   "problem": "Accepts dv_dx, d2v_dx2 AND dp_dx all as precomputed INPUTS and only assembles them. The Navier-Stokes momentum equation is a nonlinear PDE; the convective term v*dv/dx and viscous Laplacian must be computed from the velocity FIELD, and time evolution should be integrated. Handing in every spatial derivative reduces a weak-spot PDE to one line of arithmetic.",
+   "proposed_math": "rho(dv/dt + v dv/dx) = -dp/dx + mu d2v/dx2 (1D). Full: rho(du/dt + (u.grad)u) = -grad p + mu lap u + f, div u = 0. Time-march to get u(x,t).",
+   "proposed_signature": "def burgers_navier_stokes_1d(u0_func, dpdx_func, nu, x_grid, t_span): u0_func is the initial velocity field callable; returns u(x,t) by method-of-lines integration. Or def ns_acceleration(u_field, p_field, rho, mu, x0): computes derivatives from callables.",
+   "computation_strategy": "Compute dv/dx, d2v/dx2 via numpy.gradient / finite differences on the field; integrate du/dt with scipy.integrate.solve_ivp (method of lines). For steady channel flow compare to Poiseuille.",
+   "proposed_check": "Steady, dp/dx const, no time term, no-slip walls -> recover parabolic Poiseuille profile u(y)=(dp/dx)(y^2-h^2)/(2 mu); inviscid Burgers (mu=0, dp=0) -> shock formation matching characteristics.",
+   "old_source": "def navier_stokes_pressure_gradient(rho, v, mu_visc, dv_dx, d2v_dx2, dp_dx):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Fundamentals']\n    function: \"1D incompressible N-S x-component: rho*(dv/dt + v*dv/dx) = -dp/dx + mu*d2v/dx2. Returns acceleration.\"\n    y_as_x: []\n    :param rho: \"Density in kg/m^3\"\n    :param v: \"Velocity in m/s\"\n    :param mu_visc: \"Dynamic viscosity in Pa s\"\n    :param dv_dx: \"Velocity gradient in s^-1\"\n    :param d2v_dx2: \"Second velocity derivative in m^-1 s^-1\"\n    :param dp_dx: \"Pressure gradient in Pa/m\"\n    :return: \"Fluid acceleration in m/s^2\"\n    '''\n    return (-dp_dx + mu_visc * d2v_dx2) / rho - v * dv_dx"
+  },
+  {
+   "name": "boundary_layer_displacement_thickness",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns 0.344*delta (a tabulated ratio). The displacement thickness is by definition the integral delta* = int_0^inf (1 - u(y)/U) dy over the velocity profile; for Blasius u/U=f'(eta) from the Blasius ODE. The function bypasses both the profile integral and the underlying ODE.",
+   "proposed_math": "delta* = integral_0^infty (1 - u(y)/U_inf) dy; for Blasius u/U=f'(eta), f''' + (1/2) f f'' = 0, delta* = (1.7208/sqrt(Re_x)) x.",
+   "proposed_signature": "def boundary_layer_displacement_thickness(u_profile_callable, U_inf, y_max):  # integrate (1-u/U) dy",
+   "computation_strategy": "scipy.integrate.quad of (1 - u_profile(y)/U_inf) over [0, y_max]; optionally obtain the Blasius profile first via scipy.integrate.solve_ivp + shooting on f'''+0.5 f f''=0.",
+   "proposed_check": "Blasius profile -> delta*/delta ~ 0.344 (delta at eta=5); linear profile u/U=y/delta -> delta*=delta/2; integral of (1-f'(eta)) for Blasius gives displacement-thickness constant 1.7208.",
+   "old_source": "def boundary_layer_displacement_thickness(delta, shape='blasius'):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Boundary Layers']\n    function: \"Displacement thickness: delta* = delta*1.72/sqrt(Re_x) for Blasius. Simplified: delta* ≈ delta/3.\"\n    y_as_x: []\n    :param delta: \"Boundary layer thickness in metres\"\n    :param shape: \"Profile type ('blasius' gives delta*/delta = 0.344)\"\n    :return: \"Displacement thickness in metres\"\n    '''\n    if shape == 'blasius':\n        return 0.344 * delta\n    return delta / 3"
+  },
+  {
+   "name": "boundary_layer_momentum_thickness",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns 0.133*delta (a tabulated ratio). Momentum thickness is defined by the integral theta = int_0^inf (u/U)(1 - u/U) dy over the velocity profile (Blasius profile from its ODE). The function bypasses the profile integral.",
+   "proposed_math": "theta = integral_0^infty (u/U_inf)(1 - u/U_inf) dy; Blasius -> theta = (0.664/sqrt(Re_x)) x, theta/delta ~ 0.133.",
+   "proposed_signature": "def boundary_layer_momentum_thickness(u_profile_callable, U_inf, y_max):  # integrate (u/U)(1-u/U) dy",
+   "computation_strategy": "scipy.integrate.quad of (u/U_inf)*(1 - u/U_inf) over [0, y_max]; profile from Blasius solve_ivp if not supplied.",
+   "proposed_check": "Blasius -> theta/delta ~ 0.133 and Blasius constant 0.664; linear profile -> theta=delta/6; shape factor H=delta*/theta ~ 2.59 for Blasius.",
+   "old_source": "def boundary_layer_momentum_thickness(delta, shape='blasius'):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Boundary Layers']\n    function: \"Momentum thickness: theta ≈ 0.664*x/sqrt(Re_x) for Blasius. theta/delta ≈ 0.133.\"\n    y_as_x: []\n    :param delta: \"Boundary layer thickness in metres\"\n    :param shape: \"Profile type\"\n    :return: \"Momentum thickness in metres\"\n    '''\n    if shape == 'blasius':\n        return 0.133 * delta\n    return delta / 7.5"
+  },
+  {
+   "name": "fanno_flow_friction",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns the closed-form integrated Fanno function. Physically 4 f L*/D is the INTEGRAL of the friction relation along the duct from local M to the sonic point M=1: it is obtained by integrating dM along the Fanno line. The honest computation integrates the Fanno ODE / integrand; the closed form is the cross-check.",
+   "proposed_math": "4 f L*/D = integral_M^1 [ (1-M^2) / ( gamma M^4 (1 + (gamma-1)/2 M^2) ) ] * 2 dM (Fanno-line integrand). Closed form: (1-M^2)/(gamma M^2) + ((gamma+1)/2gamma) ln[(gamma+1)M^2/(2+(gamma-1)M^2)].",
+   "proposed_signature": "def fanno_flow_friction(M, gamma=1.4): # integrate the Fanno-line integrand from M to 1",
+   "computation_strategy": "scipy.integrate.quad of the Fanno integrand in M over [M,1] (handle M>1 by integrating [1,M]); return value; cross-check against the analytic closed form.",
+   "proposed_check": "M=1 -> 0. M=0.5 -> 1.069; M=2 -> 0.305 (standard Fanno tables). Numeric integral matches the closed form to ~1e-9.",
+   "old_source": "def fanno_flow_friction(M, gamma=1.4):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Compressible Flow', 'Fanno Flow']\n    function: \"Fanno (adiabatic, frictional, constant-area) function 4*f*L*/D = (1-M^2)/(gamma*M^2) + ((gamma+1)/(2*gamma))*ln( (gamma+1)*M^2 / (2 + (gamma-1)*M^2) )\"\n    y_as_x: []\n    :param M: \"Local Mach number (dimensionless)\"\n    :param gamma: \"Ratio of specific heats (dimensionless, default 1.4)\"\n    :return: \"Fanno friction parameter 4*f*L*/D (dimensionless)\"\n    '''\n    return (1.0 - M**2) / (gamma * M**2) + ((gamma + 1.0) / (2.0 * gamma)) * np.log((gamma + 1.0) * M**2 / (2.0 + (gamma - 1.0) * M**2))"
+  },
+  {
+   "name": "fluid_euler_equation_1d",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Takes dv_dx and dp_dx as inputs and just does algebra (-dp/dx + rho g)/rho - v dv_dx. The defining content of the Euler/momentum equation is the spatial derivatives of the velocity and pressure FIELDS; supplying them as scalars dodges the derivative computation. General form computes dv/dx, dp/dx from field callables.",
+   "proposed_math": "Du/Dt = du/dt + u du/dx = -(1/rho) dp/dx + g. Given velocity field u(x) and pressure field p(x) (callables), compute du/dx and dp/dx by differentiation, then form the material acceleration.",
+   "proposed_signature": "def fluid_euler_equation_1d(u_field: Callable, p_field: Callable, rho: float, x0: float, g: float = 0.0) -> float",
+   "computation_strategy": "sympy.diff of symbolic u(x), p(x) w.r.t. x evaluated at x0 (or numpy.gradient / finite difference), then a = -(1/rho)*dp_dx + g - u(x0)*du_dx.",
+   "proposed_check": "u(x)=U0 (constant), p(x)=p0 - rho*g*x: du/dx=0, dp/dx=-rho*g -> a = -(1/rho)(-rho g)+g = 2g? choose p(x)=p0: a=g. For u(x)=a*x, p const: a_mat = -u*du/dx = -a^2 x0 (convective acceleration).",
+   "old_source": "def fluid_euler_equation_1d(rho, v, dv_dx, dp_dx, g=0):\n    \"\"\"\n    domain: ['Fluid Dynamics']\n    subdomain: ['Fundamentals']\n    function: \"Euler: rho*(dv/dt+v*dv/dx) = -dp/dx+rho*g\"\n    y_as_x: ['bernoulli_equation']\n    :param rho: \"Density\"\n    :param v: \"Velocity\"\n    :param dv_dx: \"Velocity gradient\"\n    :param dp_dx: \"Pressure gradient\"\n    :param g: \"Body force\"\n    :return: \"Acceleration m/s^2\"\n    \"\"\"\n    return (-dp_dx + rho * g) / rho - v * dv_dx"
+  },
+  {
+   "name": "fluid_separation_pressure_gradient",
+   "severity": 3,
+   "classification": "GENERALIZE",
+   "calculus_kind": "ode_pde",
+   "problem": "Takes no arguments and returns the constant 0.0 ('wall shear = 0'). It encodes only the separation criterion as a literal, deleting all physics. The interesting object is the boundary-layer wall shear tau_w = mu (du/dy)|_{y=0} as a function of downstream position under an adverse pressure gradient; separation is where it first crosses zero (a derived root, not a hardcoded 0).",
+   "proposed_math": "tau_w(x) = mu (partial u/partial y)|_{y=0}; separation at x_s where tau_w(x_s)=0. Boundary-layer momentum: u u_x + v u_y = U dU/dx + nu u_yy with u(x,0)=0.",
+   "proposed_signature": "def fluid_separation_point(U_e: callable, nu: float, x_range: tuple[float,float]) -> float  # U_e(x) external velocity; returns x_separation",
+   "computation_strategy": "Solve the boundary-layer / Falkner-Skan ODE (or Thwaites' integral method: lambda(x) from integral of U_e^5) with scipy.integrate.solve_ivp; locate the root of tau_w(x) via scipy.optimize.brentq.",
+   "proposed_check": "Thwaites criterion lambda = -0.09 at separation; for a linearly decelerating outer flow U_e = U0(1 - x/L), separation occurs near x/L approx 0.12 (Howarth flow).",
+   "old_source": "def fluid_separation_pressure_gradient():\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Boundary Layers']\n    function: \"Flow separation occurs when dp/dx > 0 (adverse pressure gradient) and tau_wall = 0.\"\n    y_as_x: ['blasius_boundary_layer_thickness']\n    :return: \"Separation condition: wall shear = 0\"\n    '''\n    return 0.0"
+  },
+  {
+   "name": "fluid_velocity_potential",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Pure pass-through: returns v_irrotational unchanged and ignores phi_potential. The relation v = grad(phi) is precisely a derivative of the potential FIELD; the general function must differentiate a supplied phi(x,y,z) to produce the velocity.",
+   "proposed_math": "v = grad phi = (partial phi/partial x, partial phi/partial y, partial phi/partial z); for incompressible irrotational flow phi also satisfies Laplace grad^2 phi = 0.",
+   "proposed_signature": "def fluid_velocity_from_potential(phi: callable, point: tuple[float,float,float]) -> np.ndarray  # phi(x,y,z) -> scalar",
+   "computation_strategy": "sympy.diff of phi w.r.t. each coordinate then evalf at point (or numpy.gradient on a sampled grid); optionally verify grad^2 phi = 0.",
+   "proposed_check": "phi = U x (uniform flow) -> v=(U,0,0); phi = (Gamma/2pi) atan2(y,x) (point vortex) -> azimuthal v_theta = Gamma/(2 pi r); source phi = (m/2pi) ln r -> radial v_r = m/(2 pi r).",
+   "old_source": "def fluid_velocity_potential(v_irrotational, phi_potential):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Potential Flow']\n    function: \"Velocity potential: v = grad(phi). Exists for irrotational flow.\"\n    y_as_x: ['bernoulli_equation']\n    :param v_irrotational: \"Velocity in m/s\"\n    :param phi_potential: \"Potential (context)\"\n    :return: \"Velocity from potential gradient\"\n    '''\n    return v_irrotational"
+  },
+  {
+   "name": "fluid_vorticity_definition",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Takes the velocity-gradient components du/dy and dv/dx as INPUTS and subtracts them. Vorticity is the CURL of the velocity field; the general operator must compute these spatial derivatives from a supplied velocity field u(x,y), v(x,y).",
+   "proposed_math": "omega = nabla x v; 2D: omega_z = partial v/partial x - partial u/partial y. 3D: omega = (d_y w - d_z v, d_z u - d_x w, d_x v - d_y u).",
+   "proposed_signature": "def fluid_vorticity(u: callable, v: callable, point: tuple[float,float], w: callable | None = None) -> float | np.ndarray",
+   "computation_strategy": "sympy.diff of v wrt x and u wrt y (symbolic) then evalf at the point, or numpy.gradient over a sampled grid; return curl.",
+   "proposed_check": "Solid-body rotation u=-Omega y, v=Omega x -> omega_z = 2 Omega; shear u=k y, v=0 -> omega_z = -k; any potential flow (e.g. v from a harmonic phi) -> omega_z = 0.",
+   "old_source": "def fluid_vorticity_definition(du_dy, dv_dx):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Fundamentals']\n    function: \"Vorticity (2D): omega_z = dv/dx - du/dy\"\n    y_as_x: ['kelvin_circulation_theorem']\n    :param du_dy: \"du/dy in s^-1\"\n    :param dv_dx: \"dv/dx in s^-1\"\n    :return: \"Vorticity in s^-1\"\n    '''\n    return dv_dx - du_dy"
+  }
+ ]
+}

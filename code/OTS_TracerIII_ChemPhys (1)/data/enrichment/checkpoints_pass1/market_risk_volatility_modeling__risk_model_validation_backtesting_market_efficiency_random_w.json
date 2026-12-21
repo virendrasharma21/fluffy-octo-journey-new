@@ -1,0 +1,861 @@
+[
+  {
+    "function_name": "backtesting_exception_rate",
+    "function_context": "Computes the backtesting exception rate for Value-at-Risk models, defined as the ratio of the number of days where actual portfolio losses exceeded the VaR estimate to the total number of backtesting observations, used as a key input to the Kupiec proportion-of-failures (POF) test.",
+    "params": {
+      "exceptions": {
+        "precise_description": "The count of VaR breaches (exceptions) observed during the backtesting window, i.e., the number of days on which the actual portfolio loss exceeded the predicted VaR estimate. Under the Basel framework, this count determines the regulatory traffic-light zone classification.",
+        "canonical_names": [
+          "number of exceptions",
+          "number of VaR breaches",
+          "VaR violations"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "count",
+        "is_not": [
+          "not the exception rate itself (which is exceptions divided by total observations)",
+          "not the expected number of exceptions (which is confidence_level * total_observations)",
+          "not the magnitude of the VaR breach (which measures how much the loss exceeded VaR)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "Non-negative integer, must be \u003c= total_observations"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "Zero exceptions indicates the VaR model may be too conservative"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Non-integer values",
+          "Exceeds total_observations"
+        ]
+      },
+      "total_observations": {
+        "precise_description": "The total number of backtesting observations (typically trading days) over which the VaR model's predictions are evaluated. Basel II/III requires a minimum of 250 trading days (approximately one year) for regulatory backtesting.",
+        "canonical_names": [
+          "number of backtesting observations",
+          "backtesting sample size",
+          "T"
+        ],
+        "source_type": "temporal",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of exceptions (which counts only the breach days)",
+          "not the VaR horizon (which is the holding period for the VaR estimate, e.g., 1 day or 10 days)",
+          "not the estimation window length used to calibrate the VaR model"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "Must be a positive integer; Basel requires at least 250"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 50,
+          "note": "Very small samples yield unreliable exception rates"
+        },
+        "invalid_conditions": [
+          "Zero or negative values",
+          "Non-integer values",
+          "Less than exceptions"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "exceptions \u003c= total_observations; the exception rate is bounded in [0, 1].",
+        "binding": "hard",
+        "variables_bound": [
+          "exceptions",
+          "total_observations"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Under Basel II/III, the expected exception rate equals (1 - confidence_level). For a 99% VaR, the expected rate is 1%, so approximately 2.5 exceptions in 250 days.",
+        "binding": "soft",
+        "variables_bound": [
+          "exceptions",
+          "total_observations"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "total_observations must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_observations"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If exceptions = 0, the exception rate is 0, suggesting an overly conservative VaR model.",
+      "If exceptions = total_observations, the exception rate is 1, indicating complete model failure.",
+      "If total_observations = 0, division by zero occurs."
+    ]
+  },
+  {
+    "function_name": "variance_ratio_test",
+    "function_context": "Implements the Lo-MacKinlay (1988) variance ratio test under the homoskedasticity assumption, testing whether a return series follows a random walk by comparing the variance of q-period aggregated returns to q times the variance of single-period returns, with a two-sided asymptotic z-test.",
+    "params": {
+      "q": {
+        "precise_description": "The aggregation period (holding period) for constructing multi-period returns from single-period returns. Under the random walk null hypothesis, the variance of q-period returns should equal q times the variance of 1-period returns. Common values are 2, 5, 10, or 20 (corresponding to weekly, biweekly, or monthly horizons when using daily data).",
+        "canonical_names": [
+          "aggregation interval",
+          "holding period",
+          "variance ratio lag"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of observations in the return series (which is n = len(returns))",
+          "not the number of lags in an autocorrelation test",
+          "not the ARCH lag order q used in ARCH(q) models",
+          "not a time-to-maturity parameter"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 1000,
+          "note": "Must be \u003e= 2 for the test to be meaningful; upper bound limited by sample size"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 2,
+          "note": "q=2 is the simplest case, testing first-order serial correlation"
+        },
+        "invalid_conditions": [
+          "q \u003c 2 (no aggregation possible)",
+          "q \u003e= n (insufficient data to form even one q-period return)",
+          "Non-integer values"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array of single-period returns, typically log returns (continuously compounded), for the asset or index being tested for random walk behavior. Log returns are preferred because they are additive over time, making the q-period return equal to the sum of q consecutive single-period log returns.",
+        "canonical_names": [
+          "log returns",
+          "single-period returns",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not cumulative returns or price levels (which must be differenced first)",
+          "not simple (arithmetic) returns (though the test can be applied, log returns are standard)",
+          "not excess returns over a benchmark",
+          "not q-period aggregated returns (those are computed internally)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Typical daily log returns; larger for longer periods"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Extreme returns during crises or for highly volatile assets"
+        },
+        "invalid_conditions": [
+          "Fewer than q+1 observations",
+          "All identical values (zero variance causes division by zero)",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Under the null hypothesis of a random walk (IID increments), VR(q) = 1. The z-statistic uses the asymptotic variance formula 2(q-1)/(3qn) which assumes homoskedastic returns (Lo-MacKinlay 1988, Equation under H0).",
+        "binding": "hard",
+        "variables_bound": [
+          "q",
+          "returns"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This implementation uses the homoskedasticity-consistent z-statistic. For heteroskedastic returns (e.g., GARCH-type), the Lo-MacKinlay heteroskedasticity-robust version should be used instead.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The sample size n must be substantially larger than q for the asymptotic distribution to be a good approximation. A rule of thumb is n \u003e 10*q.",
+        "binding": "soft",
+        "variables_bound": [
+          "q",
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "q-period returns are constructed as overlapping sums of q consecutive single-period returns, yielding (n - q + 1) overlapping q-period observations.",
+        "binding": "hard",
+        "variables_bound": [
+          "q",
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If var_1 = 0 (all returns identical), division by zero occurs in the variance ratio calculation.",
+      "If q = n, only one q-period return is formed, making var_q undefined (ddof=1 with single observation).",
+      "If VR(q) \u003e\u003e 1, indicates positive serial correlation (momentum); if VR(q) \u003c\u003c 1, indicates mean reversion.",
+      "The p-value is two-sided, so both VR \u003e 1 and VR \u003c 1 are tested against the null VR = 1."
+    ]
+  },
+  {
+    "function_name": "realized_beta",
+    "function_context": "Computes the realized beta of an asset relative to a market index using high-frequency (intraday) return data, defined as the ratio of the realized covariance (sum of cross-products of intraday returns) to the realized variance of the market (sum of squared intraday market returns), following the Barndorff-Nielsen and Shephard framework for realized measures.",
+    "params": {
+      "asset_returns_intraday": {
+        "precise_description": "An array of intraday returns for the individual asset, computed at a fixed sampling frequency (e.g., 5-minute or 15-minute intervals) within a single trading day or aggregated across multiple days. These are typically simple or log returns computed from consecutive intraday price observations. The array must be aligned (same timestamps) with market_returns_intraday.",
+        "canonical_names": [
+          "intraday asset returns",
+          "high-frequency asset returns",
+          "r_i,t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not daily close-to-close returns (which are single observations per day)",
+          "not excess returns over a risk-free rate",
+          "not the market index returns (those are the separate market_returns_intraday parameter)",
+          "not cumulative intraday returns"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Typical 5-minute returns for liquid equities"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Flash crash or extreme intraday moves"
+        },
+        "invalid_conditions": [
+          "Different length than market_returns_intraday",
+          "Contains NaN",
+          "Empty array"
+        ]
+      },
+      "market_returns_intraday": {
+        "precise_description": "An array of intraday returns for the market index (e.g., S\u0026P 500), computed at the same sampling frequency and timestamps as the asset_returns_intraday. The realized variance of this series (sum of squared returns) forms the denominator of the realized beta calculation.",
+        "canonical_names": [
+          "intraday market returns",
+          "high-frequency market returns",
+          "r_m,t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not daily market returns",
+          "not the individual asset's intraday returns",
+          "not market excess returns",
+          "not a covariance matrix"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.05,
+          "note": "Market index intraday returns are typically smaller than individual stock returns"
+        },
+        "edge_range": {
+          "min": -0.2,
+          "max": 0.2,
+          "note": "Extreme market-wide events like flash crashes"
+        },
+        "invalid_conditions": [
+          "Different length than asset_returns_intraday",
+          "All zeros (division by zero in realized variance)",
+          "Contains NaN",
+          "Empty array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The realized covariance is computed as sum(r_asset * r_market) and realized variance as sum(r_market^2), both without mean-centering. This is consistent with the realized measures literature where the mean contribution is negligible at high frequencies.",
+        "binding": "hard",
+        "variables_bound": [
+          "asset_returns_intraday",
+          "market_returns_intraday"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both arrays must have the same length and be time-aligned (same observation timestamps). Asynchronous trading or stale prices can bias the realized beta estimate (Epps effect).",
+        "binding": "hard",
+        "variables_bound": [
+          "asset_returns_intraday",
+          "market_returns_intraday"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Sampling frequency should balance bias from microstructure noise (too high frequency) against discretization error (too low frequency). The 5-minute frequency is a common convention in the realized volatility literature.",
+        "binding": "soft",
+        "variables_bound": [
+          "asset_returns_intraday",
+          "market_returns_intraday"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all market_returns_intraday are zero, var_market = 0 and division by zero occurs.",
+      "If asset and market are perfectly uncorrelated intraday, realized beta approaches zero.",
+      "With very few intraday observations, the realized beta estimate is noisy and unreliable.",
+      "Microstructure noise at very high frequencies (e.g., tick-by-tick) can bias the realized beta."
+    ]
+  },
+  {
+    "function_name": "downside_deviation",
+    "function_context": "Computes the downside deviation (square root of the second lower partial moment) of a return series relative to a minimum acceptable return threshold, measuring the volatility of returns that fall below the threshold, as used in the denominator of the Sortino ratio.",
+    "params": {
+      "mar": {
+        "precise_description": "The Minimum Acceptable Return (MAR) threshold, also called the target return or disaster level. Only returns falling below this threshold contribute to the downside deviation calculation. In the Sortino ratio framework (as defined by Sortino and van der Meer, 1991), this is the investor's required return below which outcomes are considered undesirable. Commonly set to 0 (no loss tolerance) or the risk-free rate.",
+        "canonical_names": [
+          "minimum acceptable return",
+          "MAR",
+          "target return",
+          "threshold return"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the mean return of the series (downside deviation uses a fixed threshold, not the sample mean)",
+          "not the risk-free rate unless explicitly set to that value",
+          "not the maximum drawdown threshold",
+          "not a VaR confidence level"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Per-period return threshold; depends on return frequency"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Extreme thresholds for stress testing or annualized returns"
+        },
+        "invalid_conditions": [
+          "NaN or Inf values"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array or Series of periodic portfolio or asset returns (simple or log) over which the downside deviation is computed. Each element represents the return for one period (daily, monthly, etc.). Returns below the MAR threshold contribute to the downside deviation; returns at or above MAR contribute zero.",
+        "canonical_names": [
+          "periodic returns",
+          "portfolio returns",
+          "R_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not cumulative returns or portfolio values (those must be converted to periodic returns first)",
+          "not excess returns unless the MAR is set to zero",
+          "not annualized returns (should be at the same frequency as the MAR)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Simple returns bounded below by -1; log returns unbounded below"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 50,
+          "note": "Extreme returns for leveraged or illiquid assets"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The downside deviation uses the population mean (divides by n, not n-1) in the np.mean calculation, which is the convention for the second lower partial moment: DD = sqrt((1/n) * sum(min(R_i - MAR, 0)^2)).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "mar"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The MAR and returns must be expressed at the same frequency (e.g., both daily or both monthly). Annualization of downside deviation requires multiplying by sqrt(periods_per_year).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "mar"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "If all returns are above the MAR, the downside deviation is exactly zero, which would cause division by zero in the Sortino ratio.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "returns",
+          "mar"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns \u003e= MAR, downside deviation = 0 (no downside risk observed).",
+      "If MAR is set very high (above all returns), downside deviation approaches the standard deviation of (returns - MAR).",
+      "If returns array has a single element below MAR, the result is |return - MAR| / sqrt(n).",
+      "Empty returns array causes an error in np.mean."
+    ]
+  },
+  {
+    "function_name": "marginal_var",
+    "function_context": "Computes the marginal Value-at-Risk (Marginal VaR) for each asset in a portfolio, defined as the partial derivative of the portfolio's parametric (normal) VaR with respect to each asset's weight, which equals z * (Σw) / σ_p where z is the standard normal quantile, Σ is the covariance matrix, w is the weight vector, and σ_p is the portfolio volatility.",
+    "params": {
+      "confidence": {
+        "precise_description": "The confidence level for the VaR calculation, representing the probability that the portfolio loss will not exceed the VaR estimate. For example, 0.95 means there is a 95% probability that losses will not exceed VaR. This is converted to a z-score via the inverse standard normal CDF (stats.norm.ppf).",
+        "canonical_names": [
+          "VaR confidence level",
+          "confidence level",
+          "1 - α"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the significance level α (which equals 1 - confidence)",
+          "not a probability of default",
+          "not the z-score itself (which is derived from this confidence level)",
+          "not the coverage rate in backtesting"
+        ],
+        "valid_range": {
+          "min": 0.9,
+          "max": 0.999,
+          "note": "Standard VaR confidence levels: 95%, 99%, 99.5%"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 0.9999,
+          "note": "Below 90% is unusual; above 99.9% is extreme tail"
+        },
+        "invalid_conditions": [
+          "\u003c= 0 or \u003e= 1 (ppf undefined)",
+          "Exactly 0.5 gives z=0, making marginal VaR zero"
+        ]
+      },
+      "cov_matrix": {
+        "precise_description": "The variance-covariance matrix of asset returns, where element (i,j) represents the covariance between asset i and asset j returns. Must be a square, symmetric, positive semi-definite matrix. The diagonal elements are the variances of individual asset returns. Typically estimated from historical returns or a factor model.",
+        "canonical_names": [
+          "covariance matrix",
+          "variance-covariance matrix",
+          "Σ",
+          "Omega"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a correlation matrix (which has ones on the diagonal)",
+          "not a single volatility or variance value",
+          "not the portfolio variance (which is w'Σw)",
+          "not a factor loading matrix"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Diagonal elements (variances) are non-negative; off-diagonal covariances can be negative"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Large variances for highly volatile assets or long-period returns"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Not symmetric",
+          "Not positive semi-definite",
+          "Dimension mismatch with weights",
+          "Contains NaN"
+        ]
+      },
+      "weights": {
+        "precise_description": "The portfolio weight vector where each element represents the fraction of total portfolio value allocated to the corresponding asset. Weights typically sum to 1 for a fully invested portfolio, but can include negative weights (short positions) or sum to values other than 1 for leveraged portfolios.",
+        "canonical_names": [
+          "portfolio weights",
+          "asset weights",
+          "w"
+        ],
+        "source_type": "contractual",
+        "economic_type": "weight",
+        "is_not": [
+          "not the number of shares or units held (those are position sizes, not weights)",
+          "not the marginal VaR values themselves (which are the output)",
+          "not dollar amounts invested in each asset",
+          "not the component VaR (which is weight * marginal VaR)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Typical long-only weights between 0 and 1"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Leveraged or heavily shorted portfolios"
+        },
+        "invalid_conditions": [
+          "Dimension mismatch with covariance matrix",
+          "All zeros (portfolio volatility = 0, division by zero)",
+          "Contains NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Marginal VaR = z * (Σw) / σ_p, where σ_p = sqrt(w'Σw). This is the gradient of parametric VaR with respect to weights, assuming normally distributed returns.",
+        "binding": "hard",
+        "variables_bound": [
+          "confidence",
+          "cov_matrix",
+          "weights"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This parametric approach assumes returns are normally distributed. For fat-tailed distributions, the z-score from the normal distribution underestimates tail risk.",
+        "binding": "soft",
+        "variables_bound": [
+          "confidence"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Component VaR for asset i equals w_i * MarginalVaR_i, and the sum of all component VaRs equals the total portfolio VaR (Euler decomposition property).",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Portfolio volatility σ_p = sqrt(w'Σw) must be strictly positive; otherwise division by zero occurs. This requires at least one non-zero weight and a non-degenerate covariance matrix.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights",
+          "cov_matrix"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all weights are zero, portfolio volatility is zero and division by zero occurs.",
+      "If confidence = 0.5, z = 0 and all marginal VaRs are zero.",
+      "If the covariance matrix is singular, the computation still works as long as w'Σw \u003e 0.",
+      "Negative marginal VaR for an asset indicates that increasing its weight reduces portfolio VaR (diversification benefit)."
+    ]
+  },
+  {
+    "function_name": "ewma_volatility",
+    "function_context": "Computes the exponentially weighted moving average (EWMA) volatility series using the RiskMetrics recursion σ²_t = λσ²_{t-1} + (1-λ)r²_{t-1}, initialized with σ²_0 = r²_0, returning the square root (volatility) at each time step.",
+    "params": {
+      "lam": {
+        "precise_description": "The decay factor (lambda) in the EWMA recursion, controlling the rate at which past observations' influence decays exponentially. A higher lambda gives more weight to older observations, producing smoother volatility estimates. The RiskMetrics standard value is 0.94 for daily data and 0.97 for monthly data. The effective window length is approximately 1/(1-λ), so λ=0.94 corresponds to roughly a 17-day half-life.",
+        "canonical_names": [
+          "decay factor",
+          "lambda",
+          "EWMA lambda",
+          "persistence parameter"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the GARCH persistence parameter (α+β), though related conceptually",
+          "not the eigenvalue of a matrix",
+          "not the Poisson arrival rate parameter",
+          "not (1-λ), which is the weight on the most recent squared return"
+        ],
+        "valid_range": {
+          "min": 0.9,
+          "max": 0.99,
+          "note": "Standard range; 0.94 is the RiskMetrics daily default"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 0.9999,
+          "note": "Very low lambda gives near-zero memory; very high lambda gives near-constant volatility"
+        },
+        "invalid_conditions": [
+          "\u003c= 0 (negative or zero decay is meaningless)",
+          "\u003e= 1 (variance would grow without bound or ignore new information)",
+          "NaN"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array of financial returns (typically daily simple or log returns) from which the EWMA conditional volatility series is estimated. The returns are assumed to have zero mean in the EWMA framework (mean is not subtracted in this implementation), so r²_{t-1} is used directly as the innovation term.",
+        "canonical_names": [
+          "asset returns",
+          "return series",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not squared returns (the squaring is done internally)",
+          "not the volatility series itself (which is the output)",
+          "not demeaned residuals (the implementation uses raw returns without mean subtraction)",
+          "not cumulative returns or price levels"
+        ],
+        "valid_range": {
+          "min": -0.2,
+          "max": 0.2,
+          "note": "Typical daily returns for equities"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Extreme daily returns during crises"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Single element (no recursion possible, though initialization works)",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The initial variance σ²_0 is set to r²_0 (the first return squared), which is a common but arbitrary initialization. Alternative initializations include using the sample variance of the full series.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The EWMA model is equivalent to an IGARCH(1,1) model without a constant term (ω=0), where α = 1-λ and β = λ. This implies infinite persistence of volatility shocks.",
+        "binding": "hard",
+        "variables_bound": [
+          "lam"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The implementation does not subtract the mean from returns before squaring. In the RiskMetrics framework, the mean return is assumed to be zero for short horizons (daily), so r²_t approximates the innovation variance.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Note the time indexing: variance[t] uses returns[t-1]², meaning the volatility at time t is the forecast made at time t-1 (one-step-ahead forecast), consistent with the conditional volatility interpretation.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If the first return is zero, the initial variance is zero, and if subsequent returns are also zero, all variances remain zero.",
+      "If lambda = 0, each variance equals the previous return squared (no memory).",
+      "If lambda approaches 1, the volatility series is nearly constant at the initial value.",
+      "Very large returns can cause the EWMA variance to spike, but the exponential decay ensures it eventually reverts."
+    ]
+  },
+  {
+    "function_name": "drawdown",
+    "function_context": "Computes the drawdown series at each point in time, defined as the percentage decline of the portfolio value from its running (cumulative) maximum, yielding zero at new peaks and negative values during drawdown periods.",
+    "params": {
+      "values": {
+        "precise_description": "An array or Series of portfolio values, cumulative wealth levels, or NAV (net asset value) over time, where each element represents the portfolio's total value at a given point. These must be positive values representing absolute wealth levels (not returns). The running maximum (high-water mark) is computed via np.maximum.accumulate, and the drawdown at each time t is values[t]/peak[t] - 1.",
+        "canonical_names": [
+          "portfolio values",
+          "cumulative wealth",
+          "NAV",
+          "equity curve",
+          "V_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not periodic returns (which are relative changes, not levels)",
+          "not cumulative returns (which start at 0 or 1 and represent percentage growth, though cumulative wealth starting at 1 is valid)",
+          "not drawdown values themselves (which are the output)",
+          "not log prices (drawdown is computed as a ratio, not a difference)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Must be strictly positive for meaningful drawdown computation"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 1000000000000000,
+          "note": "Near-zero values possible for severely distressed portfolios"
+        },
+        "invalid_conditions": [
+          "Contains zero values (drawdown ratio undefined if peak is zero)",
+          "Contains negative values (portfolio values should be positive)",
+          "Empty array",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Drawdown values are always \u003c= 0, with 0 occurring at new peaks. The drawdown at time t is DD_t = V_t / max(V_0, ..., V_t) - 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "values"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All values must be strictly positive. If any value is zero or negative, the drawdown ratio is undefined or misleading.",
+        "binding": "hard",
+        "variables_bound": [
+          "values"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The first element's drawdown is always 0 (it is its own peak). The maximum drawdown of the series is min(drawdown_series).",
+        "binding": "hard",
+        "variables_bound": [
+          "values"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If values is monotonically increasing, all drawdowns are 0 (always at a new peak).",
+      "If values is monotonically decreasing, the drawdown deepens continuously from the initial value.",
+      "A single-element array returns a drawdown of 0.",
+      "If a value equals zero, the drawdown is -1 (100% loss from peak), but subsequent values divided by a zero peak would cause division by zero if peak were zero — however, np.maximum.accumulate ensures peak \u003e= first value."
+    ]
+  },
+  {
+    "function_name": "arch_q",
+    "function_context": "Fits an ARCH(q) model to a return series, estimating the conditional variance as σ²_t = ω + Σ_{i=1}^{q} α_i ε²_{t-i}, using the 'arch' library if available or a simplified fallback implementation with preset parameters, and returns the conditional volatility series.",
+    "params": {
+      "q": {
+        "precise_description": "The number of lagged squared residual terms in the ARCH(q) model specification, determining how many past squared innovations contribute to the current conditional variance estimate. An ARCH(1) model uses only the most recent squared residual; higher q values capture longer memory in volatility clustering. This corresponds to the 'q' parameter in Engle's (1982) original ARCH formulation.",
+        "canonical_names": [
+          "ARCH order",
+          "ARCH lag order",
+          "q",
+          "number of ARCH lags"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the GARCH lag order (which refers to lagged conditional variance terms)",
+          "not the aggregation period in a variance ratio test",
+          "not the number of observations in the return series",
+          "not the MA order in an ARMA model"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 20,
+          "note": "ARCH(1) is most common; higher orders are rare in practice as GARCH is preferred"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 50,
+          "note": "Very high ARCH orders are unusual; GARCH(1,1) typically suffices"
+        },
+        "invalid_conditions": [
+          "q \u003c 1 (must have at least one ARCH lag)",
+          "q \u003e= n (insufficient data)",
+          "Non-integer values"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array of asset returns (in decimal form, e.g., 0.01 for 1%) that are internally multiplied by 100 when using the 'arch' library (converting to percentage returns for numerical stability). In the fallback implementation, returns are used directly in decimal form. The mean is subtracted to obtain residuals ε_t = r_t - μ, whose squared values drive the conditional variance dynamics.",
+        "canonical_names": [
+          "asset returns",
+          "return series",
+          "r_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not percentage returns (the function internally converts to percentages for the arch library)",
+          "not the residuals/innovations (those are computed internally by subtracting the mean)",
+          "not the conditional volatility series (which is the output)",
+          "not squared returns"
+        ],
+        "valid_range": {
+          "min": -0.2,
+          "max": 0.2,
+          "note": "Typical daily decimal returns"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Extreme returns during market crises"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Fewer than q+1 observations",
+          "All identical values (zero variance)",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "For the ARCH(q) model to be covariance stationary, the sum of all alpha coefficients must be less than 1: Σα_i \u003c 1. The fallback implementation sets alphas to 0.9/q, ensuring Σα_i = 0.9 \u003c 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "q"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The conditional variance must be positive: ω \u003e 0 and α_i \u003e= 0 for all i. The fallback sets ω = 0.1 * unconditional_variance and α_i = 0.9/q.",
+        "binding": "hard",
+        "variables_bound": [
+          "q",
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "When using the arch library, returns are scaled by 100 (to percentage form) for numerical stability, and the mean model is set to 'Constant'. The conditional volatility output from the library is in percentage terms.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "ARCH models are designed for financial return series exhibiting volatility clustering (autocorrelation in squared returns). They are not appropriate for series without heteroskedasticity.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The return series must have at least q+1 observations for the ARCH(q) model to estimate conditional variance beyond the initialization period.",
+        "binding": "hard",
+        "variables_bound": [
+          "q",
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If q = 1, the model reduces to the original Engle (1982) ARCH(1) specification.",
+      "If all returns are identical (zero variance), the unconditional variance is zero, causing omega = 0 and all conditional variances to be zero in the fallback.",
+      "The fallback implementation does not optimize parameters — it uses fixed heuristic values (omega = 0.1 * var, alpha_i = 0.9/q), so results differ from MLE estimates.",
+      "If the arch library is not installed, the fallback returns 'conditional_variance' and 'residuals' keys instead of 'model_result' and 'conditional_volatility'."
+    ]
+  }
+]

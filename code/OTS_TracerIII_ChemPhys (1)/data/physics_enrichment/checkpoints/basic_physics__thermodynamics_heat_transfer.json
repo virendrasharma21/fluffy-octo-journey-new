@@ -1,0 +1,833 @@
+[
+  {
+    "function_name": "thermal_diffusivity",
+    "function_context": "Computes the thermal diffusivity alpha = kappa/(rho*cp) — the diffusion coefficient in the heat equation dT/dt = alpha*laplacian(T) — from conductivity, mass density and specific heat at constant pressure.",
+    "params": {
+      "cp": {
+        "precise_description": "Specific heat capacity at constant pressure in J/(kg*K), the energy required to raise unit mass of the material by one kelvin. It appears in the denominator as part of the volumetric heat capacity rho*cp (J/(m^3 K)), representing the medium's ability to STORE heat. For solids/liquids cp ~ cv; near phase transitions it can spike, lowering alpha.",
+        "canonical_names": [
+          "specific heat capacity c_p",
+          "isobaric specific heat"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the molar heat capacity (this is per unit mass, J/(kg K))",
+          "not the specific heat at constant volume cv (this is the constant-pressure value)",
+          "not the volumetric heat capacity rho*cp (this is the per-mass value)",
+          "not the latent heat of a phase change"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 5000,
+          "note": "typical solids/liquids ~100-5000 J/(kg K); water ~4186"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 50000,
+          "note": "exotic materials or near-transition spikes"
+        },
+        "invalid_conditions": [
+          "cp \u003c= 0 (negative or zero heat capacity is unphysical)"
+        ]
+      },
+      "kappa": {
+        "precise_description": "Thermal conductivity in W/(m*K), the proportionality between conductive heat flux and temperature gradient in Fourier's law q = -kappa*grad(T). It appears in the numerator so larger kappa raises alpha. Treated as a scalar (isotropic) and temperature-independent here.",
+        "canonical_names": [
+          "thermal conductivity kappa",
+          "thermal conductivity k"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the thermal diffusivity alpha (this is the conductivity that divides by rho*cp to make alpha)",
+          "not the electrical conductivity",
+          "not the thermal conductance G=kappa*A/L (this is the per-length-area material property)",
+          "not the heat-transfer coefficient h (W/(m^2 K))"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "insulators ~0.01-0.1, metals ~10-450 W/(m K)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3000,
+          "note": "aerogels low, diamond ~2000-3000"
+        },
+        "invalid_conditions": [
+          "kappa \u003c= 0 (negative conductivity violates the second law)"
+        ]
+      },
+      "rho": {
+        "precise_description": "Mass density of the medium in kg/m^3. Together with cp it forms the volumetric heat capacity rho*cp; it appears in the denominator, so denser media respond more sluggishly (lower alpha). Strictly positive.",
+        "canonical_names": [
+          "mass density rho",
+          "density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the number density (this is mass per volume, kg/m^3)",
+          "not the volumetric heat capacity rho*cp",
+          "not the relative density / specific gravity",
+          "not the charge density"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 25000,
+          "note": "gases ~1, water ~1000, metals up to ~22000 kg/m^3"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 30000,
+          "note": "rarefied gases to osmium/iridium"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (zero or negative density unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid for homogeneous, isotropic continuum solid or quiescent fluid with temperature-independent kappa, rho, cp; no internal heat generation, convection or radiation.",
+        "binding": "soft",
+        "variables_bound": [
+          "kappa",
+          "rho",
+          "cp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer treat the medium as homogeneous, isotropic and with constant (temperature-independent) thermal properties? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "All inputs strictly positive so that alpha is a positive area-per-time diffusivity.",
+        "binding": "hard",
+        "variables_bound": [
+          "kappa",
+          "rho",
+          "cp"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "kappa \u003e 0 and rho \u003e 0 and cp \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho*cp -\u003e 0 gives alpha -\u003e infinity (division by near-zero volumetric heat capacity)",
+      "kappa -\u003e 0 gives alpha -\u003e 0 (perfect insulator, heat does not propagate)",
+      "near a phase transition cp diverges so alpha collapses toward zero",
+      "metals give alpha ~1e-4 m^2/s, water ~1.4e-7 m^2/s"
+    ]
+  },
+  {
+    "function_name": "newtons_law_of_cooling",
+    "function_context": "Computes the convective heat-flow rate Qdot = h*A*(T_obj - T_env) between a body surface and surrounding bulk fluid via Newton's law of cooling (rate form, radiation neglected).",
+    "params": {
+      "A": {
+        "precise_description": "Exposed/wetted convective surface area in m^2 across which heat is exchanged with the fluid. Scales the total heat flow linearly; for finned surfaces this is the effective heat-transfer area. Must be non-negative.",
+        "canonical_names": [
+          "surface area A",
+          "convective heat-transfer area"
+        ],
+        "source_type": "measured",
+        "economic_type": "area",
+        "is_not": [
+          "not a cross-sectional conduction area (this is the wetted convective surface)",
+          "not the projected/frontal area",
+          "not a volume",
+          "not the characteristic length L_char used in Nu"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "any physical exposed area in m^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "very large industrial or geophysical surfaces"
+        },
+        "invalid_conditions": [
+          "A \u003c 0 (negative area unphysical)"
+        ]
+      },
+      "T_env": {
+        "precise_description": "Environment / surrounding bulk-fluid temperature in kelvin far from the boundary layer (ambient or free-stream temperature). Subtracted from T_obj to form the convective driving potential; only the difference enters, so any consistent absolute or Celsius scale gives the same Qdot.",
+        "canonical_names": [
+          "ambient temperature T_env",
+          "free-stream temperature T_infinity"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the object surface temperature T_obj (this is the bulk-fluid/ambient value)",
+          "not the film temperature (T_obj+T_env)/2",
+          "not a temperature difference (this is the absolute ambient T)",
+          "not the wall/boundary-layer-edge temperature distinct from bulk"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5000,
+          "note": "absolute temperatures; everyday ~250-400 K"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "cryogenic to combustion/plasma environments"
+        },
+        "invalid_conditions": [
+          "T_env \u003c 0 K if interpreted on absolute scale (negative absolute temperature unphysical)"
+        ]
+      },
+      "T_obj": {
+        "precise_description": "Object surface temperature in kelvin, the body side of the convective boundary whose value sets the magnitude of the driving difference. Appears as the minuend in (T_obj - T_env); when T_obj \u003e T_env the body loses heat (positive Qdot).",
+        "canonical_names": [
+          "surface temperature T_s",
+          "object temperature T_obj"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the bulk-fluid temperature T_env (this is the surface temperature)",
+          "not the body core temperature (this is the wetted surface temperature)",
+          "not the film temperature",
+          "not a temperature difference"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5000,
+          "note": "absolute temperatures; metals up to melting"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "cryogenic to plasma/molten regimes"
+        },
+        "invalid_conditions": [
+          "T_obj \u003c 0 K on absolute scale (unphysical)"
+        ]
+      },
+      "h_coeff": {
+        "precise_description": "Convective heat-transfer (film) coefficient in W/(m^2*K), lumping boundary-layer conduction and advection, set by flow regime via h = Nu*k_fluid/L_char. Larger for forced/turbulent flow and high-conductivity fluids; assumed constant. Must be non-negative.",
+        "canonical_names": [
+          "convective heat-transfer coefficient h",
+          "film coefficient"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the thermal conductivity kappa (W/(m K)) — this is per unit area (W/(m^2 K))",
+          "not the overall U-value of a composite wall",
+          "not the radiative heat-transfer coefficient h_rad (radiation neglected here)",
+          "not the Nusselt number (dimensionless)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "free convection in air ~5-25, forced/boiling up to ~10^4-10^5"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "condensation/boiling extremes"
+        },
+        "invalid_conditions": [
+          "h_coeff \u003c 0 (negative film coefficient unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Convective film coefficient h assumed approximately constant over the temperature range; radiative Stefan-Boltzmann losses neglected.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_coeff"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a constant convective coefficient and neglect radiative heat loss? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Linearized Robin (third-kind) surface boundary condition coupling surface to bulk fluid; the same temperature scale must be used for T_obj and T_env.",
+        "binding": "hard",
+        "variables_bound": [
+          "T_obj",
+          "T_env"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are T_obj and T_env expressed on the same temperature scale so their difference is the driving potential? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T_obj = T_env gives Qdot = 0 (thermal equilibrium, no net flow)",
+      "T_obj \u003c T_env gives negative Qdot (heat flows into the object)",
+      "A = 0 or h_coeff = 0 gives Qdot = 0 (no surface or no convective coupling)",
+      "large h*A drives rapid relaxation with small time constant tau = m*cp/(h*A)"
+    ]
+  },
+  {
+    "function_name": "fourier_heat_conduction",
+    "function_context": "Computes the 1D conductive heat-flow rate Q_dot = -kappa*A*(dT/dx), obtaining the gradient from a supplied scalar dT_dx, a symbolic T(x) via sympy.diff, or a callable T(x) via adaptive numerical differentiation at x0.",
+    "params": {
+      "A": {
+        "precise_description": "Cross-sectional area in m^2 measured perpendicular to the +x heat-flow direction. Scales the total heat current linearly; Q_dot/A recovers the local heat flux density q in W/m^2.",
+        "canonical_names": [
+          "cross-sectional area A"
+        ],
+        "source_type": "measured",
+        "economic_type": "area",
+        "is_not": [
+          "not the wetted convective surface area (this is the conduction cross-section normal to flow)",
+          "not a volume",
+          "not the lateral surface area of the rod",
+          "not a per-unit-length quantity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "any physical cross-section in m^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "very large or microscale sections"
+        },
+        "invalid_conditions": [
+          "A \u003c 0 (negative area unphysical)"
+        ]
+      },
+      "T_field": {
+        "precise_description": "Optional temperature profile T(x): a Python callable returning temperature in kelvin given position in metres, or a sympy expression in exactly one symbol. Its derivative dT/dx at x0 is evaluated exactly (symbolic) or by adaptive differentiation (callable). Takes precedence over scalar dT_dx when supplied.",
+        "canonical_names": [
+          "temperature field T(x)",
+          "temperature profile"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the gradient dT/dx (this is the temperature field itself)",
+          "not a constant temperature value (this is a function of x)",
+          "not a 3D field (this is one spatial dimension)",
+          "not a time-dependent profile"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5000,
+          "note": "kelvin values returned by the field"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "cryogenic to extreme high-temperature profiles"
+        },
+        "invalid_conditions": [
+          "field returning negative absolute temperatures",
+          "symbolic expression with more than one free symbol (raises ValueError)"
+        ]
+      },
+      "dT_dx": {
+        "precise_description": "Optional pre-supplied scalar temperature gradient in K/m along x, used only when T_field is None. A positive value means temperature rises with x, and the minus sign drives heat toward -x. Provides the back-compatible path when the gradient is already known.",
+        "canonical_names": [
+          "temperature gradient dT/dx"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the temperature itself (this is its spatial slope, K/m)",
+          "not the heat flux q (this is the gradient before multiplying by -kappa)",
+          "not a time derivative dT/dt",
+          "not the second derivative d2T/dx2"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any real slope in K/m"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extremely steep gradients near fronts"
+        },
+        "invalid_conditions": [
+          "non-finite (NaN/inf) gradient"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial step size in metres (default 1e-6 m) seeding the adaptive scipy.differentiate.derivative when T_field is a plain callable. It only initializes the error-controlled refinement and does not fix final accuracy; ignored for scalar dT_dx and symbolic T_field.",
+        "canonical_names": [
+          "finite-difference step size h",
+          "initial step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the slab thickness/path length (this is a numerical step in metres)",
+          "not the evaluation position x0",
+          "not the convective coefficient (different 'h')",
+          "not the final differentiation accuracy"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "small relative to profile variation scale"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 100,
+          "note": "very fine to coarse seeds"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (non-positive step invalid)"
+        ]
+      },
+      "kappa": {
+        "precise_description": "Thermal conductivity of the conducting medium in W/(m*K), the material constant multiplying gradient and area; large for metals/diamond, small for insulators/gases. Treated as constant scalar (isotropic); a temperature-dependent kappa(T) would make the law nonlinear.",
+        "canonical_names": [
+          "thermal conductivity kappa"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the thermal diffusivity alpha (this is conductivity, not divided by rho*cp)",
+          "not the electrical conductivity",
+          "not the convective coefficient h (W/(m^2 K))",
+          "not a conductivity tensor (this is a scalar)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "insulators to metals W/(m K)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3000,
+          "note": "aerogels to diamond"
+        },
+        "invalid_conditions": [
+          "kappa \u003c= 0 (negative conductivity violates second law)"
+        ]
+      },
+      "x0": {
+        "precise_description": "Position in metres at which dT/dx is evaluated; required whenever T_field is supplied. Lets the heat current be sampled at any cross-section of a non-uniform temperature profile (e.g. the steepest point of a thermal front).",
+        "canonical_names": [
+          "evaluation position x0",
+          "sampling point"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the slab thickness (this is a coordinate, not a length-span)",
+          "not the differentiation step h",
+          "not a time coordinate",
+          "not the area A"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any coordinate where T_field is defined"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "far-field coordinates"
+        },
+        "invalid_conditions": [
+          "x0 outside the domain where T_field is defined",
+          "x0 None while T_field given (raises ValueError)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Exactly one of (T_field with x0) or scalar dT_dx must be provided; symbolic T_field must depend on exactly one symbol.",
+        "binding": "hard",
+        "variables_bound": [
+          "T_field",
+          "dT_dx",
+          "x0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was either a gradient dT_dx or a temperature field with evaluation point x0 supplied (but not neither)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Isotropic homogeneous linear (Fourier) conduction in one spatial dimension with constant kappa and local thermodynamic equilibrium.",
+        "binding": "soft",
+        "variables_bound": [
+          "kappa"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume 1D linear Fourier conduction with constant isotropic kappa? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "zero gradient gives Q_dot = 0 regardless of kappa or A",
+      "very small h may amplify floating-point round-off in numerical differentiation",
+      "positive dT/dx yields negative Q_dot (heat flows toward -x)",
+      "kappa or A zero gives zero heat current"
+    ]
+  },
+  {
+    "function_name": "thermal_resistance_series",
+    "function_context": "Computes the equivalent series thermal resistance R_total = R1 + R2 for two resistances along a single heat-flow path in the Ohm's-law thermal-circuit analogy.",
+    "params": {
+      "R1": {
+        "precise_description": "First thermal resistance in the series path, in kelvin per watt (K/W); it sustains temperature drop Delta_T_1 = Q_dot*R1 for the common heat current. Non-negative; may be a conductive (L/(kappa*A)), convective (1/(h*A)), radiative, or contact resistance.",
+        "canonical_names": [
+          "thermal resistance R1",
+          "first series resistance"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not an electrical resistance (this is thermal, K/W)",
+          "not a thermal conductance G=1/R (W/K)",
+          "not a per-area R-value (m^2 K/W)",
+          "not a parallel branch resistance (this lies in series)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "any non-negative thermal resistance K/W"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "near-perfect insulators / cryostat support struts"
+        },
+        "invalid_conditions": [
+          "R1 \u003c 0 (negative resistance unphysical)"
+        ]
+      },
+      "R2": {
+        "precise_description": "Second thermal resistance in series with R1, in kelvin per watt (K/W), carrying the identical heat current and contributing Delta_T_2 = Q_dot*R2. Same conventions and physical interpretation as R1; series addition is order-independent.",
+        "canonical_names": [
+          "thermal resistance R2",
+          "second series resistance"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not an electrical resistance (thermal, K/W)",
+          "not a conductance (W/K)",
+          "not a per-area R-value",
+          "not a parallel resistance"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "any non-negative K/W"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "extreme insulation"
+        },
+        "invalid_conditions": [
+          "R2 \u003c 0 (negative resistance unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Both resistances lie along the SAME heat path so the identical heat current passes through each (true series alignment).",
+        "binding": "hard",
+        "variables_bound": [
+          "R1",
+          "R2"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are R1 and R2 arranged in series carrying the same heat current (not in parallel)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "One-dimensional steady-state heat flow with constant linear (temperature-independent) resistances; transient thermal-capacitance and multidimensional spreading ignored.",
+        "binding": "soft",
+        "variables_bound": [
+          "R1",
+          "R2"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume steady-state 1D heat flow with linear constant resistances? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "R1 = R2 = 0 gives R_total = 0 (infinite conductance)",
+      "one resistance dominating yields R_total approximately equal to the larger term",
+      "very large R_total gives near-zero heat current Q_dot = Delta_T/R_total"
+    ]
+  },
+  {
+    "function_name": "thermal_resistance_conduction",
+    "function_context": "Computes the steady-state conductive (planar slab) thermal resistance R = L/(kappa*A) for one-dimensional Fourier conduction through a homogeneous slab.",
+    "params": {
+      "A": {
+        "precise_description": "Cross-sectional area normal to the heat-flow direction in m^2 through which the heat current passes; in the denominator so larger area lowers resistance. Must be positive and assumed uniform along L for the 1D slab model.",
+        "canonical_names": [
+          "cross-sectional area A"
+        ],
+        "source_type": "measured",
+        "economic_type": "area",
+        "is_not": [
+          "not the lateral/wetted convective surface area",
+          "not a volume",
+          "not the per-area R-value normalizer separate from area",
+          "not the projected frontal area"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive cross-section m^2"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 100000000,
+          "note": "nanoscale films to large walls"
+        },
+        "invalid_conditions": [
+          "A \u003c= 0 (zero/negative area gives infinite/undefined resistance)"
+        ]
+      },
+      "L_thick": {
+        "precise_description": "Conduction path length / slab thickness L along the heat-flow direction in metres; in the numerator so resistance is directly proportional to it (thicker insulates more). Must be positive; for multilayer walls this is the per-layer thickness summed in series.",
+        "canonical_names": [
+          "slab thickness L",
+          "conduction path length"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the cross-sectional area (this is the along-flow thickness)",
+          "not a coordinate position (this is a span)",
+          "not the characteristic length L_char in convection",
+          "not a wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 100,
+          "note": "positive thickness in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 10000,
+          "note": "nanometer films to geological scales"
+        },
+        "invalid_conditions": [
+          "L_thick \u003c= 0 (non-positive thickness unphysical)"
+        ]
+      },
+      "kappa": {
+        "precise_description": "Bulk thermal conductivity in W/(m*K), a material property (~400 copper, ~0.04 fiberglass) in the denominator so high-conductivity materials give low resistance. Assumed temperature-independent (constant) and isotropic over the slab.",
+        "canonical_names": [
+          "thermal conductivity kappa"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the thermal diffusivity alpha",
+          "not the convective coefficient h (W/(m^2 K))",
+          "not the per-area U-value kappa/L",
+          "not a conductivity tensor"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "insulators to metals W/(m K)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3000,
+          "note": "aerogels to diamond"
+        },
+        "invalid_conditions": [
+          "kappa \u003c= 0 (negative conductivity violates second law)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Steady-state, one-dimensional conduction with adiabatic side walls, constant isotropic kappa, perfect face contact, and pure conduction (no parallel convection/radiation).",
+        "binding": "soft",
+        "variables_bound": [
+          "L_thick",
+          "kappa",
+          "A"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume steady-state 1D conduction with constant kappa and no contact/convective/radiative resistance? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "All inputs strictly positive so R is a positive, finite thermal resistance.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_thick",
+          "kappa",
+          "A"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_thick \u003e 0 and kappa \u003e 0 and A \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "kappa*A -\u003e 0 gives R -\u003e infinity (perfect insulator / vanishing cross-section)",
+      "L_thick -\u003e 0 gives R -\u003e 0 (zero-thickness, no resistance)",
+      "large A or kappa gives low resistance and high conductance G = kappa*A/L"
+    ]
+  },
+  {
+    "function_name": "fourier_law_heat_flux",
+    "function_context": "Computes the local 3D conductive heat-flux density vector q = -k . grad(T) at a point, with k a scalar/diagonal/tensor (or callable) conductivity and grad(T) evaluated by symmetric central differences of the temperature field.",
+    "params": {
+      "T_field": {
+        "precise_description": "Callable T(x,y,z) returning scalar temperature in kelvin; the differentiable temperature field whose symmetric central-difference gradient grad(T) [K/m] drives conduction. Heat flows opposite to grad(T) (from hot to cold).",
+        "canonical_names": [
+          "temperature field T(x,y,z)",
+          "scalar temperature field"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the gradient grad(T) (this is the field, K, before differentiation)",
+          "not the 1D profile T(x) of fourier_heat_conduction (this is full 3D)",
+          "not the heat-flux field q",
+          "not a time-dependent field"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5000,
+          "note": "kelvin values returned at sampled points"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "cryogenic to plasma temperatures"
+        },
+        "invalid_conditions": [
+          "field returning negative absolute temperatures",
+          "non-differentiable / discontinuous field near the point"
+        ]
+      },
+      "h": {
+        "precise_description": "Central-difference half-step in metres (default 1e-4 m) used to estimate grad(T) via [T(p+h e_i) - T(p-h e_i)]/(2h) per axis. Should be small relative to the field's variation scale yet large enough to avoid round-off; controls the O(h^2) truncation error.",
+        "canonical_names": [
+          "central-difference half-step h",
+          "finite-difference step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the evaluation point coordinate (this is a step size)",
+          "not the conductivity (different symbol)",
+          "not the convective coefficient h",
+          "not the gradient accuracy itself"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 0.1,
+          "note": "small relative to field variation scale, m"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 10,
+          "note": "very fine to coarse stencils"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (non-positive step invalid)"
+        ]
+      },
+      "k": {
+        "precise_description": "Thermal conductivity entering q = -k . grad(T): a scalar (isotropic kappa, flux antiparallel to grad(T)), a length-3 array (diagonal principal-axis conductivities), or a symmetric 3x3 tensor (general anisotropic, flux not parallel to grad(T)); may be a callable k(x,y,z). Units W/m/K; physically positive-definite so heat flows down-gradient.",
+        "canonical_names": [
+          "thermal conductivity tensor k",
+          "conductivity kappa / k_ij"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the scalar thermal diffusivity alpha",
+          "not the convective coefficient h",
+          "not the heat flux q (this is the conductivity that produces q)",
+          "not necessarily isotropic (may be a full tensor)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "isotropic component magnitudes W/(m K)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3000,
+          "note": "aerogels to diamond; anisotropic principal values"
+        },
+        "invalid_conditions": [
+          "negative or non-positive-definite conductivity tensor (would yield uphill heat flow, violating second law)"
+        ]
+      },
+      "point": {
+        "precise_description": "Iterable (x,y,z) giving the spatial evaluation point in metres at which the local heat-flux vector is computed; reshaped to a length-3 numpy vector and used to sample T_field and a callable k at and around this location.",
+        "canonical_names": [
+          "evaluation point (x,y,z)",
+          "position vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity or displacement (this is a fixed position)",
+          "not the step size h",
+          "not a time coordinate",
+          "not the flux vector output"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any coordinate where the fields are defined, metres"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "far-field coordinates"
+        },
+        "invalid_conditions": [
+          "point outside the domain where T_field or k is defined",
+          "not reshapeable to length-3"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear-response, near-equilibrium diffusive regime: mean free path much smaller than temperature-variation length (Knudsen number \u003c\u003c 1); breaks down for ballistic/hyperbolic (Cattaneo) conduction or extremely steep gradients.",
+        "binding": "soft",
+        "variables_bound": [
+          "T_field",
+          "k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume the diffusive Fourier regime (Kn\u003c\u003c1, finite conductivity, not ballistic/hyperbolic)? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Conductivity tensor k is symmetric and positive-definite so heat flux has a non-negative projection on -grad(T) (second law).",
+        "binding": "hard",
+        "variables_bound": [
+          "k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the conductivity scalar/tensor positive (positive-definite), enforcing down-gradient heat flow? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "uniform T_field gives grad(T)=0 hence q=0 (no heat flow)",
+      "isotropic scalar k yields q antiparallel to grad(T); anisotropic tensor yields q oblique to grad(T)",
+      "very small h amplifies floating-point round-off in the central-difference gradient",
+      "discontinuous fields at the point give spurious large gradients"
+    ]
+  }
+]

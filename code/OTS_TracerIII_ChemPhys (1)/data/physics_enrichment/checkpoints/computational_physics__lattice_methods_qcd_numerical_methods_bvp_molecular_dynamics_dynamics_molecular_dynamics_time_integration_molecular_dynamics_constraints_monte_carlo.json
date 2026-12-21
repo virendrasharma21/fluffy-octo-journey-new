@@ -1,0 +1,794 @@
+[
+  {
+    "function_name": "lattice_qcd_string_tension",
+    "function_context": "Converts the dimensionless lattice QCD string tension to a dimensionful physical string tension (force, N) by restoring hbar*c and dividing by the squared lattice spacing.",
+    "params": {
+      "a_lattice": {
+        "precise_description": "The physical lattice spacing a of the discretised Euclidean spacetime, in metres; the UV cutoff length fixed by scale setting. It enters squared in the denominator, converting the dimensionless lattice tension sigma*a^2 back into a physical energy-per-length. Typical realistic values are ~5e-17 to 1e-16 m (0.05-0.1 fm).",
+        "canonical_names": [
+          "lattice spacing a",
+          "UV cutoff length a"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the physical quark-antiquark separation r (this is the discretisation grid spacing)",
+          "not the Sommer scale r0 (this is the bare lattice spacing)",
+          "not a wavelength or de Broglie length (this is the spacetime grid cutoff)",
+          "not the lattice extent L = N*a (this is a single cell size)"
+        ],
+        "valid_range": {
+          "min": 1e-17,
+          "max": 5e-16,
+          "note": "physically usable lattice spacings, roughly 0.01-0.5 fm"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1e-15,
+          "note": "very fine continuum-limit lattices or coarse strong-coupling lattices"
+        },
+        "invalid_conditions": [
+          "a_lattice \u003c= 0",
+          "a_lattice not real"
+        ]
+      },
+      "sigma_lattice": {
+        "precise_description": "The dimensionless lattice string tension sigma_lat = sigma*a^2 measured in natural lattice units, extracted from the exponential area-law decay of large Wilson loops or the asymptotic Creutz ratio. A positive O(0.01-0.1) number at usable bare couplings beta, vanishing at the deconfinement transition. Sole physics input setting the result magnitude.",
+        "canonical_names": [
+          "dimensionless lattice string tension sigma_lat",
+          "sigma*a^2"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the physical string tension sigma in GeV^2 or N (this is the lattice-unit value)",
+          "not the Wilson loop value itself (this is the area-law decay coefficient)",
+          "not the Creutz ratio at finite R,T (this is its asymptotic limit)",
+          "not the bare coupling beta or the lattice action",
+          "not sqrt(sigma) (this is the tension itself, not its root)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "positive dimensionless tension in confined phase, typically 0.01-0.1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "strong-coupling regime large values; zero at/above deconfinement"
+        },
+        "invalid_conditions": [
+          "sigma_lattice \u003c 0 (would imply anti-confinement / unstable vacuum)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Natural units hbar = c = 1 are assumed in the underlying lattice extraction; hbar*c is multiplied to restore SI force units.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma_lattice",
+          "a_lattice"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat sigma_lattice as a dimensionless natural-units quantity converted to SI via hbar*c/a^2? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Result is physically meaningful only in the confined phase where the static potential is asymptotically linear (sigma_lat \u003e 0); it vanishes at deconfinement.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma_lattice"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the confined (area-law) phase of SU(3) Yang-Mills? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Continuum physics requires extraction along lines of constant physics where sigma_lat/a^2 is held fixed as a-\u003e0.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma_lattice",
+          "a_lattice"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect that sigma_lat and a must be tied along lines of constant physics for the continuum limit? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "a_lattice -\u003e 0 diverges the dimensionful tension unless sigma_lattice -\u003e 0 correspondingly (continuum limit)",
+      "sigma_lattice = 0 returns zero, signalling deconfinement / string breaking",
+      "a_lattice \u003c= 0 raises a domain error or yields nonphysical negative/infinite result"
+    ]
+  },
+  {
+    "function_name": "shooting_method_bc",
+    "function_context": "Computes the scalar boundary residual F = y(t_end)[bc_index] - y_target for a shooting-method BVP by forward-integrating an IVP from a trial initial state with an adaptive Runge-Kutta solver.",
+    "params": {
+      "bc_index": {
+        "precise_description": "Integer index selecting which component of the integrated state vector at t_end is compared with y_target. Default -1 selects the last component (e.g. velocity in a [position, velocity] state). Dimensionless index into the state array.",
+        "canonical_names": [
+          "boundary-condition component index"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a time index (this selects a state-vector component)",
+          "not the shooting parameter (that is in y0_guess)",
+          "not the number of state components (this is one chosen index)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 100,
+          "note": "any valid index into the state vector; negative indices count from the end"
+        },
+        "edge_range": {
+          "min": -10,
+          "max": 1000,
+          "note": "large systems with many state components"
+        },
+        "invalid_conditions": [
+          "index out of bounds for the state-vector length",
+          "non-integer index"
+        ]
+      },
+      "f": {
+        "precise_description": "ODE right-hand side callable f(t, y) returning dy/dt for the first-order state vector y; the vector field defining the dynamics integrated forward by solve_ivp. Higher-order BVPs must be reduced to this first-order form. Components carry units of d(y_i)/dt.",
+        "canonical_names": [
+          "vector field f(t,y)",
+          "ODE right-hand side"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the solution trajectory y(t) (this is its time derivative generator)",
+          "not the residual function F(s) (this is the inner ODE rhs)",
+          "not the Jacobian of the dynamics"
+        ],
+        "valid_range": {
+          "note": "any callable accepting (t, y) with t before y"
+        },
+        "edge_range": {
+          "note": "stiff or discontinuous fields may stress the integrator"
+        },
+        "invalid_conditions": [
+          "not callable",
+          "wrong argument order",
+          "returns wrong-shape derivative"
+        ]
+      },
+      "t_span": {
+        "precise_description": "Tuple (t_start, t_end) of the independent-variable interval over which the trajectory is integrated; y0_guess is imposed at t_start and the residual is evaluated at t_end. Carries units of the independent variable (time, length, etc.); integration may proceed forward or backward.",
+        "canonical_names": [
+          "integration interval (t_start, t_end)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a single time value (this is the pair of endpoints)",
+          "not the time step dt (the integrator chooses adaptive steps)",
+          "not the boundary value (that is y_target)"
+        ],
+        "valid_range": {
+          "note": "any two distinct finite endpoints in independent-variable units"
+        },
+        "edge_range": {
+          "note": "very long intervals can cause exponential ill-conditioning of single shooting"
+        },
+        "invalid_conditions": [
+          "t_start == t_end (zero-length interval)",
+          "non-finite endpoints"
+        ]
+      },
+      "y0_guess": {
+        "precise_description": "Trial initial state vector at t_start (scalar or array, promoted via np.atleast_1d). Encodes the known left boundary condition plus the unknown shooting parameter(s) (typically the initial slope/velocity) that an outer root finder varies to drive the residual to zero. Components carry the physical units of the corresponding state variables.",
+        "canonical_names": [
+          "initial state guess y0",
+          "shooting initial condition"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the converged BVP initial condition (this is a trial guess)",
+          "not the boundary target (that is y_target)",
+          "not the endpoint state y(t_end) (this is the starting state)"
+        ],
+        "valid_range": {
+          "note": "any finite state vector in the state variables' units"
+        },
+        "edge_range": {
+          "note": "guesses far from the root may give unbounded trajectories"
+        },
+        "invalid_conditions": [
+          "non-finite entries",
+          "wrong dimension for f"
+        ]
+      },
+      "y_target": {
+        "precise_description": "Prescribed scalar value the selected state component must attain at the far boundary t_end; the right-hand Dirichlet boundary condition of the BVP. Must carry the same physical units as y[bc_index] for a dimensionally consistent residual.",
+        "canonical_names": [
+          "right boundary target value",
+          "Dirichlet boundary value"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the initial value (that is in y0_guess)",
+          "not the residual (this is the desired value, residual is the mismatch)",
+          "not the eigenvalue itself (this is the matching boundary value)"
+        ],
+        "valid_range": {
+          "note": "any finite value in the units of y[bc_index]"
+        },
+        "edge_range": {
+          "note": "zero targets common for psi-\u003e0 quantum bound states"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "units inconsistent with y[bc_index]"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "y_target must share the physical units of the selected component y[bc_index] for the residual to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "y_target",
+          "bc_index"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer ensure y_target has the same units as the selected state component? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Single forward shooting is well-conditioned only when the IVP does not amplify initial-data sensitivity exponentially over [t_start, t_end]; long intervals or stiff dynamics require multiple shooting/collocation.",
+        "binding": "soft",
+        "variables_bound": [
+          "t_span",
+          "f"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer acknowledge possible ill-conditioning of single shooting over long/stiff intervals? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The ODE must be reducible to first-order form and f must accept (t, y) in that argument order as required by solve_ivp.",
+        "binding": "hard",
+        "variables_bound": [
+          "f",
+          "y0_guess"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use a first-order system with f(t,y) signature? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "trajectory blow-up if f is unstable over t_span yields huge or non-finite residual",
+      "for nonlinear f, multiple roots/sign changes of F across guesses indicate multiple BVP solutions or eigenstates",
+      "linear ODE makes F affine in the shooting parameter, so one root step is exact",
+      "bc_index out of range raises an IndexError",
+      "integrator non-convergence (stiffness) can return inaccurate endpoint state"
+    ]
+  },
+  {
+    "function_name": "intermediate_scattering_function",
+    "function_context": "Estimates the real self (incoherent) intermediate scattering function F_s(q,t) as the mean over atoms/components of cos(q*delta_r), using a scalar wavevector magnitude applied component-wise to particle displacements.",
+    "params": {
+      "positions_0": {
+        "precise_description": "Reference particle positions at lag t=0, a NumPy array of shape (N,) or (N,3) giving each atom's coordinate in metres at the start of the correlation window. Defines the origin of each displacement and fixes the t=0 normalization F_s=1.",
+        "canonical_names": [
+          "reference positions r_i(0)",
+          "initial coordinates"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the lag-time positions (that is positions_t)",
+          "not displacements (those are positions_t minus positions_0)",
+          "not the center-of-mass position",
+          "not velocities or momenta"
+        ],
+        "valid_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "atomic coordinates in metres within typical MD box dimensions"
+        },
+        "edge_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "large simulation cells or coarse-grained mesoscale boxes"
+        },
+        "invalid_conditions": [
+          "non-finite coordinates",
+          "shape mismatch with positions_t"
+        ]
+      },
+      "positions_t": {
+        "precise_description": "Particle positions at lag time t, same array shape and metre units as positions_0, taken from the same atoms after time t. The element-wise difference positions_t - positions_0 gives the self displacements delta_r_i(t) whose decorrelation drives the F_s decay.",
+        "canonical_names": [
+          "positions r_i(t)",
+          "lagged coordinates"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the reference positions (that is positions_0)",
+          "not the displacement vector itself",
+          "not positions of different atoms (must be the same atoms)",
+          "not unwrapped vs wrapped distinction stated here (assume consistent unwrapping)"
+        ],
+        "valid_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "atomic coordinates in metres in the MD box"
+        },
+        "edge_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "large or unwrapped diffusive displacements over long lags"
+        },
+        "invalid_conditions": [
+          "non-finite coordinates",
+          "shape mismatch with positions_0"
+        ]
+      },
+      "q_vector": {
+        "precise_description": "Scattering wavevector magnitude q in inverse metres (1/m), applied as a scalar multiplying each Cartesian displacement component. Sets the probed length scale 2*pi/q (large q -\u003e cage motion, small q -\u003e hydrodynamic relaxation); choosing q at the first structure-factor peak probes dominant alpha relaxation.",
+        "canonical_names": [
+          "scattering wavevector magnitude q",
+          "wavenumber q"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not a full 3-vector q (this implementation uses a scalar magnitude component-wise)",
+          "not the angular frequency omega (this is the spatial wavevector)",
+          "not the probed length 2*pi/q (this is its reciprocal scale)",
+          "not the momentum transfer hbar*q (this is the wavenumber)"
+        ],
+        "valid_range": {
+          "min": 100000000,
+          "max": 100000000000,
+          "note": "typical liquid/glass probe wavevectors, ~nm^-1 to first S(q) peak ~10-30 nm^-1"
+        },
+        "edge_range": {
+          "min": 1000000,
+          "max": 1000000000000,
+          "note": "hydrodynamic small-q to deep cage-rattling large-q regimes"
+        },
+        "invalid_conditions": [
+          "q_vector \u003c 0",
+          "non-finite q"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "Assumes an isotropic, statistically centrosymmetric system so the imaginary (sine) part averages to zero and only the cosine (real) part survives.",
+        "binding": "soft",
+        "variables_bound": [
+          "positions_0",
+          "positions_t",
+          "q_vector"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an isotropic system where the imaginary part of F_s vanishes? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "positions_0 and positions_t must have identical shape and correspond to the same atoms; displacements should use unwrapped (non-periodic-imaged) coordinates for correct diffusive decorrelation.",
+        "binding": "hard",
+        "variables_bound": [
+          "positions_0",
+          "positions_t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use matching same-atom, consistently-unwrapped coordinate arrays? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "At t=0 the displacements vanish so F_s = mean(cos(0)) = 1 exactly (normalization).",
+        "binding": "hard",
+        "variables_bound": [
+          "positions_0",
+          "positions_t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect F_s(q,0)=1 normalization? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t=0 (positions_t == positions_0) gives F_s = 1 exactly",
+      "long-time fully decorrelated displacements drive F_s toward 0 (oscillatory residual for scalar-q estimator)",
+      "q=0 gives F_s = 1 for all displacements (no spatial resolution)",
+      "very large q can yield rapid oscillation and aliasing of the cosine estimator",
+      "single atom (N=1) gives a noisy unaveraged estimate"
+    ]
+  },
+  {
+    "function_name": "molecular_dynamics_step",
+    "function_context": "Performs the position-update (drift+kick) half of velocity-Verlet, advancing a particle position by x + v*dt + (1/2)*(F/m)*dt^2 with the force held constant over one MD step.",
+    "params": {
+      "dt": {
+        "precise_description": "Integration time step dt in seconds, the discrete advance interval. Appears linearly through v*dt and quadratically through (1/2)*a*dt^2. Must be small relative to the fastest oscillation period (~1 fs for atomistic bond vibrations) to keep the constant-force assumption valid and energy bounded.",
+        "canonical_names": [
+          "time step dt",
+          "integration timestep"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total simulation time (this is one step)",
+          "not a relaxation time tau (this is the numerical step)",
+          "not the velocity-update half-step interval distinction (same dt)",
+          "not the vibrational period itself"
+        ],
+        "valid_range": {
+          "min": 1e-16,
+          "max": 1e-14,
+          "note": "femtosecond-scale atomistic MD timesteps"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1e-12,
+          "note": "ab initio sub-fs to coarse-grained picosecond steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt larger than fastest period (instability, not strictly invalid but unphysical energy blow-up)"
+        ]
+      },
+      "force": {
+        "precise_description": "Instantaneous net force F(t) acting on the particle at time t, in newtons (kg*m/s^2). Enters only through the acceleration a = F/m and is assumed constant over [t, t+dt], the controlled approximation giving O(dt^3) local error.",
+        "canonical_names": [
+          "net force F(t)",
+          "instantaneous force"
+        ],
+        "source_type": "derived",
+        "economic_type": "force",
+        "is_not": [
+          "not the force at t+dt (this is the time-t force held constant)",
+          "not the potential energy gradient magnitude alone (this is the vector force)",
+          "not the acceleration (force divided by mass)",
+          "not the constraint force"
+        ],
+        "valid_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "typical interatomic forces, ~nN to pN range in SI"
+        },
+        "edge_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "stiff bonds or close contacts giving large forces"
+        },
+        "invalid_conditions": [
+          "non-finite force"
+        ]
+      },
+      "mass": {
+        "precise_description": "Particle (or effective/reduced/coarse-grained-bead) mass m in kilograms. Converts force to acceleration via a = F/m (Newton's second law); must be strictly positive and nonzero.",
+        "canonical_names": [
+          "particle mass m"
+        ],
+        "source_type": "defined",
+        "economic_type": "mass",
+        "is_not": [
+          "not the reduced mass of a two-body system unless explicitly used",
+          "not the molar mass (this is per-particle mass in kg)",
+          "not the total system mass",
+          "not a dimensionless reduced-unit mass unless so specified"
+        ],
+        "valid_range": {
+          "min": 1e-27,
+          "max": 1e-24,
+          "note": "atomic/molecular masses, ~1 amu to heavy beads"
+        },
+        "edge_range": {
+          "min": 1e-28,
+          "max": 1e-20,
+          "note": "electron-like to large coarse-grained bead masses"
+        },
+        "invalid_conditions": [
+          "mass \u003c= 0",
+          "mass == 0 (division by zero)"
+        ]
+      },
+      "position": {
+        "precise_description": "Current particle position x(t) at the start of the step, in metres. The constant term in the Taylor update, advanced and returned as the new position. May be a scalar (1D) or a single Cartesian component; the formula applies per coordinate.",
+        "canonical_names": [
+          "position x(t)",
+          "particle coordinate"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the updated position x(t+dt) (this is the input before advance)",
+          "not a displacement (this is an absolute coordinate)",
+          "not the equilibrium position",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "atomic coordinates within an MD box in metres"
+        },
+        "edge_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "large cells or mesoscale coordinates"
+        },
+        "invalid_conditions": [
+          "non-finite position"
+        ]
+      },
+      "velocity": {
+        "precise_description": "Current particle velocity v(t) at time t, in m/s, supplying the first-order drift displacement v*dt. Held as the time-t value here; it is updated separately in the velocity half-step of velocity-Verlet once new forces are computed.",
+        "canonical_names": [
+          "velocity v(t)"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the updated velocity v(t+dt) (this is the time-t value)",
+          "not the momentum (velocity times mass)",
+          "not the speed magnitude alone (this is a signed component)",
+          "not the thermal velocity scale"
+        ],
+        "valid_range": {
+          "min": -100000,
+          "max": 100000,
+          "note": "thermal atomic velocities, ~hundreds to thousands of m/s"
+        },
+        "edge_range": {
+          "min": -10000000,
+          "max": 10000000,
+          "note": "high-energy cascades or shock simulations"
+        },
+        "invalid_conditions": [
+          "non-finite velocity"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Classical Newtonian (non-relativistic, |v| \u003c\u003c c) dynamics is assumed with force held constant over the step (local O(dt^3) truncation).",
+        "binding": "hard",
+        "variables_bound": [
+          "force",
+          "mass",
+          "velocity",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume classical non-relativistic dynamics with constant force over the step? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mass must be strictly positive to compute a = F/m.",
+        "binding": "hard",
+        "variables_bound": [
+          "mass"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "mass \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "dt must be much smaller than the fastest physical oscillation period to remain symplectic/stable; too large dt causes energy blow-up.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer keep dt small relative to the fastest vibrational timescale? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "mass -\u003e 0 causes division by zero / infinite acceleration",
+      "dt = 0 returns the unchanged position",
+      "dt too large relative to oscillation period causes energy drift and instability",
+      "force = 0 reduces to pure drift x + v*dt (free particle)"
+    ]
+  },
+  {
+    "function_name": "shake_constraint_correction",
+    "function_context": "Evaluates the SHAKE holonomic distance-constraint residual sigma = r12^2 - d^2 (squared current bond length minus squared target length) for a single bond, in m^2.",
+    "params": {
+      "d_constraint": {
+        "precise_description": "Target/equilibrium constraint length d that SHAKE enforces for this bond, in metres; a fixed force-field parameter (e.g. ~1.0e-10 m for an O-H bond). The residual is zero exactly when r12 equals d. Appears squared in the residual.",
+        "canonical_names": [
+          "constraint length d",
+          "equilibrium bond length"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the instantaneous bond length (that is r12)",
+          "not the residual sigma (this is the fixed target)",
+          "not the Lagrange multiplier",
+          "not a squared length (it is squared inside the formula)"
+        ],
+        "valid_range": {
+          "min": 5e-11,
+          "max": 3e-10,
+          "note": "typical covalent bond lengths, 0.5-3 Angstrom"
+        },
+        "edge_range": {
+          "min": 1e-11,
+          "max": 1e-9,
+          "note": "short H bonds to long coarse-grained rigid links"
+        },
+        "invalid_conditions": [
+          "d_constraint \u003c= 0 (nonphysical bond length)"
+        ]
+      },
+      "r12": {
+        "precise_description": "Current instantaneous interatomic bond length r12 = |r_i - r_j| between the two constrained atoms, in metres, appearing squared in the residual. Its deviation from d measures how far the unconstrained Verlet step pushed the bond off the constraint manifold (r12 \u003e d stretched, r12 \u003c d compressed).",
+        "canonical_names": [
+          "instantaneous bond length r12",
+          "interatomic distance"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the target/equilibrium length (that is d_constraint)",
+          "not the bond vector (this is its magnitude)",
+          "not the residual sigma",
+          "not a squared distance (it is squared inside the formula)"
+        ],
+        "valid_range": {
+          "min": 1e-11,
+          "max": 1e-9,
+          "note": "current bond lengths near the constraint value"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1e-8,
+          "note": "transiently large deviation after a Verlet step before correction"
+        },
+        "invalid_conditions": [
+          "r12 \u003c 0 (a distance magnitude cannot be negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Enforces a holonomic distance constraint g(r) = r12^2 - d^2 = 0 driven to zero by the SHAKE iteration; the constraint manifold is preserved across the MD step.",
+        "binding": "hard",
+        "variables_bound": [
+          "r12",
+          "d_constraint"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat sigma as a holonomic constraint to be driven to zero? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both r12 and d are non-negative lengths in the same units (metres) so sigma has units of m^2.",
+        "binding": "hard",
+        "variables_bound": [
+          "r12",
+          "d_constraint"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "r12 \u003e= 0 and d_constraint \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "r12 == d_constraint returns sigma = 0 (constraint exactly satisfied)",
+      "r12 \u003e d gives sigma \u003e 0 (stretched bond)",
+      "r12 \u003c d gives sigma \u003c 0 (compressed bond)",
+      "r12 = 0 gives sigma = -d^2 (fully collapsed bond, nonphysical extreme)"
+    ]
+  },
+  {
+    "function_name": "random_walk_fn",
+    "function_context": "Computes the RMS net displacement of an unbiased isotropic random walk of N independent equal-length steps as R_rms = ell*sqrt(N), the canonical diffusive sqrt-scaling law.",
+    "params": {
+      "n_steps": {
+        "precise_description": "Number of statistically independent steps N in the walk, a dimensionless positive count. Sets the diffusive horizon: RMS displacement grows as its square root, and the equivalent elapsed time is t = N*dt for fixed time-per-step. Larger N sharpens the Gaussian/central-limit approximation.",
+        "canonical_names": [
+          "number of steps N",
+          "step count"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the elapsed time (time = N*dt, requires a time-per-step)",
+          "not the displacement (this is the step count)",
+          "not the number of particles/walkers",
+          "not the spatial dimension d"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000000,
+          "note": "positive integer step counts; central-limit accuracy improves with large N"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "zero steps (no walk) to very long Monte-Carlo trajectories"
+        },
+        "invalid_conditions": [
+          "n_steps \u003c 0",
+          "non-integer fractional step count (interpreted as a count)"
+        ]
+      },
+      "step_length": {
+        "precise_description": "Length ell of each individual step (e.g. metres), assumed equal in magnitude for every step with uniformly random uncorrelated direction. The elementary mean free path / segment length; mean-square displacement is N*ell^2, so doubling ell doubles R_rms linearly.",
+        "canonical_names": [
+          "step length ell",
+          "segment length / mean free path"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the total path length N*ell (this is per-step)",
+          "not the RMS displacement (the output, ell*sqrt(N))",
+          "not the end-to-end straight-line distance",
+          "not the radius of gyration"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000,
+          "note": "from atomic hop lengths to macroscopic walk steps"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000000000,
+          "note": "subatomic to astrophysical step scales"
+        },
+        "invalid_conditions": [
+          "step_length \u003c 0 (a length magnitude cannot be negative)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "Steps are unbiased, isotropic, statistically independent, and of equal fixed magnitude (no drift, no excluded volume, no correlation), so cross-terms vanish and \u003cR^2\u003e = N*ell^2.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_steps",
+          "step_length"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an unbiased, isotropic, independent-increment ideal random walk (no drift/excluded volume)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Diffusive (square-root) scaling holds; large N is needed for the Gaussian/central-limit displacement distribution to be accurate.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_steps"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the diffusive R ~ sqrt(N) scaling rather than ballistic ell*N? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both inputs are non-negative; n_steps is a count and step_length a magnitude.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_steps",
+          "step_length"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "n_steps \u003e= 0 and step_length \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "n_steps = 0 returns 0 (no displacement)",
+      "n_steps = 1 returns exactly ell",
+      "large N grows as sqrt(N), far slower than the ballistic N",
+      "step_length = 0 returns 0 regardless of N"
+    ]
+  }
+]

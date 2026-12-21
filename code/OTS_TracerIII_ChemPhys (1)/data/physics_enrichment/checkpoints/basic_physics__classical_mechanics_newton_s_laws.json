@@ -1,0 +1,586 @@
+[
+  {
+    "function_name": "net_force",
+    "function_context": "Computes the vector sum of N concurrent force 3-vectors acting on a single body and returns both the resultant force vector and its Euclidean magnitude.",
+    "params": {
+      "force_vectors": {
+        "precise_description": "A sequence/array of individual force 3-vectors [Fx, Fy, Fz] in newtons, all acting ON the same chosen body, reshaped to (N,3). Each row is a true polar force vector (weight, normal, tension, friction, drag, applied, electromagnetic, buoyancy, thrust) whose sign encodes line of action; only forces on this one body belong here.",
+        "canonical_names": [
+          "force vectors F_i",
+          "applied forces",
+          "free-body forces"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the net/resultant force itself (this is the list of input components being summed)",
+          "not Newton's third-law reaction pairs (those act on OTHER bodies and must be excluded)",
+          "not torques/moments (r x F is a separate quantity)",
+          "not fictitious/inertial forces unless explicitly added in a non-inertial frame",
+          "not momentum or impulse vectors"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "All summed forces must act on the SAME body; reaction partners on other bodies are excluded.",
+        "binding": "hard",
+        "variables_bound": [
+          "force_vectors"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are all the input forces acting on a single chosen body (no third-law reaction pairs lumped in)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Classical, non-relativistic point-particle/rigid-body mechanics in an inertial frame; in non-inertial frames fictitious forces must be included.",
+        "binding": "soft",
+        "variables_bound": [
+          "force_vectors"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the analysis carried out in an inertial frame (or are fictitious forces properly included if non-inertial)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Forces are treated as concurrent/point-applied so torque is a separate consideration.",
+        "binding": "soft",
+        "variables_bound": [
+          "force_vectors"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the forces treated as concurrent (acting at a single point), so torque balance is not conflated with force balance? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Empty input or single force: sum yields that force (or zero vector for empty after reshape, magnitude 0)",
+      "Forces that exactly cancel give net = 0 vector and magnitude 0 (equilibrium)",
+      "Very large opposing forces may lose precision in subtractive cancellation",
+      "Input not divisible by 3 will fail the reshape(-1,3)"
+    ]
+  },
+  {
+    "function_name": "newton_second_law_calculus",
+    "function_context": "Numerically differentiates a supplied vector momentum function p(t) componentwise to evaluate the instantaneous net force F(t) = dp/dt at a given time, the general momentum form of Newton's second law.",
+    "params": {
+      "h": {
+        "precise_description": "Initial central-difference step size in seconds seeding the adaptive scipy.differentiate.derivative routine. It sets the starting stencil width that Richardson extrapolation then refines, trading truncation error (large h) against round-off (tiny h); it is a numerical knob, not a physical time interval of motion.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial stencil width"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the time t at which the force is evaluated",
+          "not the period or any dynamical timescale of the system",
+          "not the solver output time grid",
+          "not a physical sampling interval of measured data"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.01,
+          "note": "small positive step in seconds; default 1e-6"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "extreme values risk round-off (too small) or truncation error (too large)"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite (NaN/inf)"
+        ]
+      },
+      "p_func": {
+        "precise_description": "A callable p(t) returning the instantaneous linear momentum as a 3-vector (or scalar) in kg*m/s. It is the dynamical state function whose time derivative is the net force; for constant-mass motion it equals m*v, and it must be smooth/finite in a neighbourhood of t for central differencing.",
+        "canonical_names": [
+          "linear momentum p(t)",
+          "p = m v"
+        ],
+        "source_type": "defined",
+        "economic_type": "momentum",
+        "is_not": [
+          "not the velocity v(t) (this is m*v, momentum)",
+          "not the force itself (force is its derivative)",
+          "not the position function",
+          "not relativistic momentum gamma*m*v unless the user supplies that form"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite vector momentum in kg*m/s per component"
+        },
+        "edge_range": {
+          "min": -1e+38,
+          "max": 1e+38,
+          "note": "very large momenta near float overflow"
+        },
+        "invalid_conditions": [
+          "p_func returns non-finite values",
+          "p_func not differentiable / discontinuous at t"
+        ]
+      },
+      "t": {
+        "precise_description": "The instant of time in seconds at which the net force dp/dt is evaluated, using a central stencil about this point. p_func must be defined and finite on a small neighbourhood around t.",
+        "canonical_names": [
+          "evaluation time t",
+          "epoch"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the step size h",
+          "not a time interval or duration",
+          "not the integration window bounds",
+          "not a period"
+        ],
+        "valid_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "any finite time in seconds within the domain of p_func"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extreme epochs"
+        },
+        "invalid_conditions": [
+          "t non-finite",
+          "t at a point where p_func is undefined or singular"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "p_func must be smooth (continuously differentiable) in a neighbourhood of t for the central-difference derivative to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "p_func",
+          "t",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the momentum function smooth and finite around the evaluation time t (no discontinuity or kink)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Galilean/non-relativistic regime with p = m v; the general F = dp/dt covers variable mass (F = m a + v dm/dt) but not relativistic p = gamma m v unless supplied.",
+        "binding": "soft",
+        "variables_bound": [
+          "p_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the momentum used the non-relativistic form (or is the relativistic form explicitly intended and supplied)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Constant momentum (conserved p) returns zero force",
+      "Sharply peaked/discontinuous p(t) gives unreliable derivative; adaptive scheme may fail to fixed-step fallback",
+      "h too small -\u003e round-off dominated noise; h too large -\u003e truncation bias",
+      "Scalar p returns scalar force matching shape"
+    ]
+  },
+  {
+    "function_name": "acceleration_from_forces",
+    "function_context": "Computes the acceleration vector and its magnitude for a constant-mass point particle by summing force 3-vectors and dividing by mass, a = (Sigma F)/m.",
+    "params": {
+      "force_vectors": {
+        "precise_description": "Sequence/array of concurrent force 3-vectors [Fx, Fy, Fz] in newtons acting on the body (gravity, normal, friction, tension, drag, electromagnetic, applied), shape (N,3). They are added by superposition to form the net force before division by mass; signs encode axis direction.",
+        "canonical_names": [
+          "force vectors F_i",
+          "applied forces"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the resultant force (this is the list being summed)",
+          "not third-law reaction forces on other bodies",
+          "not the acceleration output",
+          "not torques/moments",
+          "not fictitious forces unless in a non-inertial frame"
+        ]
+      },
+      "mass": {
+        "precise_description": "Inertial (Newtonian) mass m of the body in kilograms, strictly positive. It is the scalar proportionality constant in F = m a quantifying resistance to acceleration; assumed constant (use F = dp/dt for variable-mass systems).",
+        "canonical_names": [
+          "inertial mass m"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not gravitational mass distinguished here (assumed equal, Newtonian)",
+          "not relativistic mass gamma*m",
+          "not a mass flow rate dm/dt",
+          "not weight (mg, a force)",
+          "not reduced mass of a two-body system"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "strictly positive mass in kg"
+        },
+        "edge_range": {
+          "min": 9.1e-31,
+          "max": 2e+30,
+          "note": "from electron mass up to stellar masses"
+        },
+        "invalid_conditions": [
+          "mass \u003c= 0",
+          "mass non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Mass must be strictly positive to avoid division by zero or sign-flipped acceleration.",
+        "binding": "hard",
+        "variables_bound": [
+          "mass"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "mass \u003e 0",
+        "judge_rubric": "Is the mass strictly positive? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Constant-mass, inertial-frame, non-relativistic Newtonian regime; acceleration is parallel to net force.",
+        "binding": "soft",
+        "variables_bound": [
+          "force_vectors",
+          "mass"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the system constant-mass and analyzed in an inertial frame at speeds far below c? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "All forces act on the same body and are concurrent; reaction pairs excluded.",
+        "binding": "hard",
+        "variables_bound": [
+          "force_vectors"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are all summed forces acting on the single body whose acceleration is sought (no third-law partners)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Net force zero -\u003e acceleration zero (equilibrium / first law)",
+      "mass -\u003e 0 produces divergent acceleration (division by tiny number)",
+      "Very large mass -\u003e near-zero acceleration",
+      "Cancelling forces yield zero magnitude"
+    ]
+  },
+  {
+    "function_name": "trajectory_from_force",
+    "function_context": "Numerically integrates the second-order equation of motion m d2r/dt2 = F(t,x,v) as a 6D first-order phase-space IVP using adaptive RK45, returning sampled time, position, and velocity trajectories.",
+    "params": {
+      "F_func": {
+        "precise_description": "Callable F(t, x, v) returning the net force as a length-3 vector in newtons, with t in seconds, x position 3-vector in metres, v velocity 3-vector in m/s. It is the right-hand side of dv/dt = F/m and encodes conservative, velocity-dependent (drag, Lorentz, Coriolis) and time-dependent forcing.",
+        "canonical_names": [
+          "net force field F(t,x,v)",
+          "force law"
+        ],
+        "source_type": "defined",
+        "economic_type": "force",
+        "is_not": [
+          "not the acceleration (F divided by m gives acceleration)",
+          "not a static force list (this is a callable depending on state)",
+          "not a potential energy U (force is -grad U)",
+          "not the momentum derivative output"
+        ]
+      },
+      "mass": {
+        "precise_description": "Inertial mass m of the particle in kilograms, strictly positive; the divisor in dv/dt = F/m. Larger m yields smaller response (greater inertia) and rescales oscillator frequencies via omega = sqrt(k/m).",
+        "canonical_names": [
+          "inertial mass m"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not weight mg",
+          "not reduced mass",
+          "not relativistic mass",
+          "not a time-varying mass (constant-mass integration assumed)"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "strictly positive mass in kg"
+        },
+        "edge_range": {
+          "min": 9.1e-31,
+          "max": 2e+30,
+          "note": "electron to stellar masses"
+        },
+        "invalid_conditions": [
+          "mass \u003c= 0",
+          "mass non-finite"
+        ]
+      },
+      "n_eval": {
+        "precise_description": "Number of equally spaced output sample points (default 200) at which the dense solution is reported across t_span. A pure output-resolution knob; it does not affect solver accuracy, which is set by the adaptive RK45 step and rtol/atol.",
+        "canonical_names": [
+          "number of output samples",
+          "n_eval"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of internal solver steps (set adaptively)",
+          "not affecting integration accuracy",
+          "not a time value",
+          "not the dimensionality of phase space"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 1000000,
+          "note": "positive integer count of output points"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "n_eval=1 gives a single endpoint sample"
+        },
+        "invalid_conditions": [
+          "n_eval \u003c 1",
+          "non-integer that cannot be cast to int"
+        ]
+      },
+      "t_span": {
+        "precise_description": "Tuple (t_start, t_end) in seconds defining the integration interval; t_start is the epoch of the initial conditions and t_end the final time, with t_end \u003e t_start for forward evolution. Sets the temporal window over which the worldline is computed.",
+        "canonical_names": [
+          "integration interval (t0, t1)",
+          "time span"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a single time point",
+          "not the output sample count",
+          "not the step size",
+          "not a period of motion"
+        ],
+        "valid_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "each endpoint a finite time in seconds; t_end \u003e t_start"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "very long or distant intervals"
+        },
+        "invalid_conditions": [
+          "t_end == t_start (zero interval)",
+          "non-finite endpoints"
+        ]
+      },
+      "v0": {
+        "precise_description": "Initial velocity 3-vector v(t_start) in m/s, the kinematic part of the phase-space initial condition. Its magnitude and direction relative to forces decide regimes such as bound vs escape, launch angle, and resonance phasing.",
+        "canonical_names": [
+          "initial velocity v0",
+          "v(t0)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the initial position x0",
+          "not momentum (m*v0)",
+          "not the velocity at the final time",
+          "not the speed scalar (this is a full vector)"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "each component below c in m/s for Newtonian validity"
+        },
+        "edge_range": {
+          "min": -299000000,
+          "max": 299000000,
+          "note": "speeds approaching c invalidate Newtonian regime"
+        },
+        "invalid_conditions": [
+          "|v0| \u003e= c for a relativistic problem",
+          "non-finite components"
+        ]
+      },
+      "x0": {
+        "precise_description": "Initial position 3-vector r(t_start) in metres, the spatial part of the phase-space initial condition. Together with v0 it uniquely determines the deterministic trajectory of the second-order ODE.",
+        "canonical_names": [
+          "initial position x0",
+          "r(t0)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the initial velocity v0",
+          "not the final position",
+          "not a displacement (this is an absolute position vector)",
+          "not the center of force/origin unless coincident"
+        ],
+        "valid_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "each component a finite position in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "astronomical position scales"
+        },
+        "invalid_conditions": [
+          "non-finite components",
+          "position at a force-field singularity (e.g. r=0 for inverse-square)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Mass must be strictly positive (it divides the force in dv/dt = F/m).",
+        "binding": "hard",
+        "variables_bound": [
+          "mass"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "mass \u003e 0",
+        "judge_rubric": "Is the mass strictly positive? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Constant-mass, inertial-frame, non-relativistic dynamics; fictitious forces must be folded into F_func if a rotating frame is used.",
+        "binding": "soft",
+        "variables_bound": [
+          "F_func",
+          "mass",
+          "v0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the integration carried out for constant mass in an inertial frame at non-relativistic speeds? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "F_func must return finite forces along the trajectory and avoid singularities (e.g. r=0 in central forces) for RK45 to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "F_func",
+          "x0",
+          "v0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the force field stay finite and well-defined along the integrated trajectory (no encountered singularity)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "t_end must exceed t_start for forward integration and a unique IVP solution.",
+        "binding": "hard",
+        "variables_bound": [
+          "t_span"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is t_end greater than t_start (a valid forward integration window)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Stiff or chaotic force laws may require very small adaptive steps or fail to meet tolerances",
+      "Singular force (r-\u003e0 central force) causes blow-up/integration failure",
+      "mass-\u003e0 makes acceleration diverge",
+      "Zero net force gives uniform rectilinear motion (straight line)",
+      "n_eval=1 returns a single endpoint sample"
+    ]
+  },
+  {
+    "function_name": "newton_first_law_equilibrium",
+    "function_context": "Tests translational (first) equilibrium of a body by summing force 3-vectors and checking whether the resultant magnitude lies within an absolute tolerance, returning the boolean and the residual.",
+    "params": {
+      "force_vectors": {
+        "precise_description": "Sequence/array of applied force 3-vectors [Fx, Fy, Fz] in newtons acting on the body (weight, normals, tensions, frictions, applied loads, buoyancy, electromagnetic), reshaped to (N,3). Their componentwise sum is the resultant Sigma F whose magnitude determines equilibrium; signs follow the chosen axes.",
+        "canonical_names": [
+          "external force vectors F_i",
+          "free-body forces"
+        ],
+        "source_type": "measured",
+        "economic_type": "force",
+        "is_not": [
+          "not the resultant force (this is the list being summed)",
+          "not torques (rotational/second equilibrium condition not tested here)",
+          "not third-law reaction forces on other bodies",
+          "not the equilibrant (the single restoring -Sigma F)",
+          "not momentum"
+        ]
+      },
+      "tol": {
+        "precise_description": "Absolute tolerance on the residual magnitude |Sigma F| in newtons (default 1e-9 N) below which the net force is treated as zero and translational equilibrium declared. It absorbs floating-point round-off; should be set well below the smallest physically meaningful force yet above accumulated summation error.",
+        "canonical_names": [
+          "force tolerance tol",
+          "equilibrium threshold"
+        ],
+        "source_type": "defined",
+        "economic_type": "force",
+        "is_not": [
+          "not the residual force itself (it is the comparison threshold)",
+          "not a relative tolerance (this is absolute, in N)",
+          "not a torque tolerance",
+          "not the applied forces"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "small non-negative force threshold in newtons; default 1e-9"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "very loose tolerances risk false equilibrium positives"
+        },
+        "invalid_conditions": [
+          "tol \u003c 0",
+          "tol non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Tolerance must be non-negative to be a meaningful threshold.",
+        "binding": "hard",
+        "variables_bound": [
+          "tol"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "tol \u003e= 0",
+        "judge_rubric": "Is the tolerance non-negative? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Only the first (translational) equilibrium condition Sigma F = 0 is tested; balance of torques Sigma tau = 0 (rotational equilibrium) is a separate requirement not checked here.",
+        "binding": "soft",
+        "variables_bound": [
+          "force_vectors"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the conclusion limited to translational equilibrium only, without claiming full static equilibrium (which also needs torque balance)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Inertial-frame, point-particle or center-of-mass analysis; in non-inertial frames inertial forces must be included.",
+        "binding": "soft",
+        "variables_bound": [
+          "force_vectors"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the equilibrium assessed in an inertial frame (or are fictitious forces included)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Perfectly cancelling forces give residual 0 -\u003e equilibrium True",
+      "Residual just above tol returns False (sensitive to chosen tol)",
+      "tol set too large yields false positives",
+      "Single force input is never in equilibrium unless it is the zero vector"
+    ]
+  }
+]

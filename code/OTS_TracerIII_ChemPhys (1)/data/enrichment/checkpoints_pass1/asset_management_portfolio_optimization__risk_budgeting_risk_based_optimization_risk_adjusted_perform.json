@@ -1,0 +1,825 @@
+[
+  {
+    "function_name": "marginal_risk_contribution",
+    "function_context": "Computes the marginal risk contribution (MRC) of each asset in a portfolio, defined as the partial derivative of portfolio volatility with respect to each asset's weight, i.e., (Σw)_i / σ_p, which measures how much an infinitesimal increase in asset i's weight changes total portfolio volatility.",
+    "params": {
+      "cov_matrix": {
+        "precise_description": "The variance-covariance matrix of asset returns, a symmetric positive semi-definite n×n matrix where element (i,j) represents the covariance between asset i and asset j returns. This is the same Σ used in Markowitz mean-variance framework for computing portfolio variance as w'Σw.",
+        "canonical_names": [
+          "covariance matrix",
+          "variance-covariance matrix",
+          "Sigma",
+          "Σ"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a correlation matrix (which has ones on the diagonal)",
+          "not a single asset's variance",
+          "not the portfolio variance scalar",
+          "not a factor covariance matrix unless fully expanded to asset space"
+        ],
+        "valid_range": {
+          "note": "Must be symmetric positive semi-definite; diagonal elements (variances) must be non-negative"
+        },
+        "edge_range": {
+          "note": "Near-singular matrices may cause numerical instability in portfolio volatility computation"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Asymmetric matrix",
+          "Negative diagonal elements",
+          "Not positive semi-definite"
+        ]
+      },
+      "weights": {
+        "precise_description": "The portfolio weight vector w of length n, where each element w_i represents the fraction of total portfolio value allocated to asset i. These are the current or proposed portfolio weights for which marginal risk contributions are being evaluated.",
+        "canonical_names": [
+          "portfolio weights",
+          "asset weights",
+          "w"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not risk budget weights (target risk contribution fractions)",
+          "not benchmark weights",
+          "not the marginal risk contributions themselves",
+          "not dollar amounts invested"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Typically sum to 1; individual weights between 0 and 1 for long-only portfolios"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Leveraged or short portfolios may have weights outside [0,1]"
+        },
+        "invalid_conditions": [
+          "Length does not match dimension of cov_matrix",
+          "All weights zero (produces zero portfolio volatility, division by zero)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Portfolio volatility σ_p = sqrt(w'Σw) must be strictly positive to avoid division by zero. The sum of weight_i × MRC_i equals σ_p (Euler's theorem for homogeneous functions).",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix",
+          "weights"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The covariance matrix must be conformable with the weights vector: if weights has length n, cov_matrix must be n×n.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix",
+          "weights"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "MRC is defined as ∂σ_p/∂w_i. The risk contribution (RC) of asset i is w_i × MRC_i. In risk parity, all RC_i are set equal.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all weights are zero, portfolio volatility is zero, causing division by zero.",
+      "If the covariance matrix is singular and weights lie in the null space, portfolio volatility is zero, causing division by zero.",
+      "If a single asset has weight 1 and all others 0, MRC for that asset equals its own volatility (σ_i), and MRC for others equals their covariance with asset i divided by σ_i."
+    ]
+  },
+  {
+    "function_name": "mean_cvar_optimization",
+    "function_context": "Performs mean-CVaR portfolio optimization that minimizes Conditional Value-at-Risk (Expected Shortfall) at a given confidence level, subject to full-investment and optional minimum return constraints, using historical simulation on a returns matrix with long-only bounds.",
+    "params": {
+      "alpha": {
+        "precise_description": "The tail probability for CVaR computation, representing the fraction of worst-case returns used to compute the expected shortfall. For example, alpha=0.05 means the CVaR is computed as the average of returns in the worst 5th percentile. This is used directly as np.percentile(port_returns, alpha*100).",
+        "canonical_names": [
+          "CVaR tail probability",
+          "significance level",
+          "alpha",
+          "tail level"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the confidence level (which would be 1-alpha=0.95)",
+          "not VaR itself (which is the threshold quantile, not the tail average)",
+          "not a weight or return value",
+          "not the significance level in hypothesis testing sense"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "Typical values are 0.01, 0.025, or 0.05 representing 99%, 97.5%, or 95% CVaR"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 0.5,
+          "note": "Very small alpha with limited observations may yield empty or single-observation tails"
+        },
+        "invalid_conditions": [
+          "alpha \u003c= 0",
+          "alpha \u003e= 1",
+          "alpha * n_obs \u003c 1 (no observations in the tail)"
+        ]
+      },
+      "returns": {
+        "precise_description": "A matrix of historical asset returns with dimensions n_obs × n_assets, where each row is a time-period observation and each column represents a different asset. These are used both for estimating expected returns (column means) and for historical simulation of portfolio return distributions in the CVaR computation.",
+        "canonical_names": [
+          "returns matrix",
+          "historical returns",
+          "scenario returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not a single asset's return series (must be multi-asset)",
+          "not cumulative returns (must be periodic returns)",
+          "not a covariance matrix",
+          "not expected returns vector (the mean is computed internally)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Periodic returns; typically daily or monthly, bounded below by -1 (total loss)"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme daily returns rarely exceed ±50%"
+        },
+        "invalid_conditions": [
+          "Fewer observations than assets (underdetermined)",
+          "All identical rows (degenerate distribution)",
+          "Contains NaN or infinite values"
+        ]
+      },
+      "target_return": {
+        "precise_description": "The minimum acceptable expected portfolio return, expressed in the same units and periodicity as the returns matrix. When specified, an inequality constraint w'μ ≥ target_return is added to the optimization. When None, the optimizer minimizes CVaR without any return constraint.",
+        "canonical_names": [
+          "target return",
+          "minimum return constraint",
+          "required return"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the actual achieved portfolio return",
+          "not an annualized return unless the returns matrix is annualized",
+          "not the risk-free rate",
+          "not the benchmark return"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Must be achievable given the asset return means; depends on periodicity of returns"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme targets may make the optimization infeasible"
+        },
+        "invalid_conditions": [
+          "Target return exceeds the maximum individual asset mean return (infeasible with long-only constraints)",
+          "Not a scalar numeric value when not None"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Weights must sum to exactly 1.0 (full investment constraint) and each weight is bounded in [0, 1] (long-only constraint).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "CVaR (Expected Shortfall) is computed via historical simulation: the average of portfolio returns at or below the alpha-quantile. The returned 'cvar' value is the negative of this average (i.e., reported as a positive loss).",
+        "binding": "hard",
+        "variables_bound": [
+          "alpha",
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The number of observations n_obs should be sufficiently large relative to alpha so that alpha * n_obs yields a meaningful number of tail observations for CVaR estimation.",
+        "binding": "soft",
+        "variables_bound": [
+          "alpha",
+          "returns"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Long-only constraint (bounds=[0,1]) restricts this to traditional asset allocation; short selling is not permitted.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If alpha is very small and n_obs is limited, the tail may contain zero observations, in which case CVaR defaults to the negative of the VaR threshold.",
+      "If target_return is infeasible (higher than any achievable portfolio mean under long-only constraints), the optimizer may fail to converge.",
+      "If all assets have identical return distributions, the optimizer may return any valid weight combination.",
+      "SLSQP may converge to a local minimum since CVaR objective is not guaranteed smooth with historical simulation."
+    ]
+  },
+  {
+    "function_name": "sterling_ratio",
+    "function_context": "Computes the Sterling Ratio, a risk-adjusted performance metric defined as the compound annual growth rate (CAGR) divided by the average drawdown, providing a more stable alternative to the Calmar ratio which uses maximum drawdown.",
+    "params": {
+      "returns": {
+        "precise_description": "A time series of periodic portfolio returns (e.g., daily, monthly), passed to quantstats' sterling function which internally computes CAGR and average drawdown. Each element represents the simple return for one period, not log returns or cumulative returns.",
+        "canonical_names": [
+          "periodic returns",
+          "portfolio returns",
+          "return series"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not cumulative returns or wealth index values",
+          "not log returns",
+          "not annualized returns (periodicity is inferred by quantstats)",
+          "not excess returns over a benchmark"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Simple periodic returns; -1 represents total loss in a period"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 2,
+          "note": "Extreme returns possible in volatile assets or leveraged portfolios"
+        },
+        "invalid_conditions": [
+          "Empty series",
+          "All zero returns (zero CAGR and zero drawdown, undefined ratio)",
+          "Contains NaN values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The Sterling Ratio uses average drawdown in the denominator rather than maximum drawdown (which would be the Calmar ratio). The quantstats implementation may use a specific convention for averaging drawdowns.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The return series must be long enough to compute a meaningful CAGR and to experience drawdowns. A series with no drawdowns would produce a division by zero or undefined ratio.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Quantstats infers the periodicity (daily, monthly, etc.) from the index of the Series to annualize CAGR. If no datetime index is provided, it may default to daily frequency.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If the portfolio has no drawdowns (monotonically increasing), the average drawdown is zero, causing division by zero.",
+      "If CAGR is negative, the Sterling Ratio will be negative, indicating poor risk-adjusted performance.",
+      "Very short return series may produce unreliable CAGR and drawdown estimates.",
+      "A single large drawdown dominates the average drawdown less than it would dominate maximum drawdown (Calmar)."
+    ]
+  },
+  {
+    "function_name": "active_return",
+    "function_context": "Computes the active return of a portfolio, defined as the arithmetic difference between the portfolio return and the benchmark return over the same measurement period, representing the value added (or lost) by active management decisions.",
+    "params": {
+      "benchmark_return": {
+        "precise_description": "The return of the benchmark portfolio over the measurement period, expressed as a decimal (e.g., 0.08 for 8%). This is the passive reference return against which the portfolio manager's performance is evaluated. Must be measured over the same time period and using the same return convention as portfolio_return.",
+        "canonical_names": [
+          "benchmark return",
+          "R_b",
+          "index return",
+          "passive return"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the risk-free rate (which is used for excess return calculations)",
+          "not the benchmark weight vector",
+          "not an annualized return unless portfolio_return is also annualized",
+          "not the tracking error"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Typical single-period returns for broad market benchmarks"
+        },
+        "edge_range": {
+          "min": -0.8,
+          "max": 5,
+          "note": "Extreme values possible for sector or leveraged benchmarks over long periods"
+        },
+        "invalid_conditions": [
+          "Not a scalar numeric value",
+          "Measured over a different time period than portfolio_return"
+        ]
+      },
+      "portfolio_return": {
+        "precise_description": "The return of the managed portfolio over the measurement period, expressed as a decimal (e.g., 0.10 for 10%). This is the total return achieved by the portfolio, computed as the weighted sum of individual asset returns or from portfolio NAV changes. In the dependency graph, this can be the output of the portfolio_return function (w'μ).",
+        "canonical_names": [
+          "portfolio return",
+          "R_p",
+          "managed return",
+          "fund return"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the active return itself (which is the output)",
+          "not the excess return over the risk-free rate",
+          "not the expected return (unless used in an ex-ante context)",
+          "not an annualized return unless benchmark_return is also annualized"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Typical single-period portfolio returns"
+        },
+        "edge_range": {
+          "min": -0.9,
+          "max": 10,
+          "note": "Leveraged portfolios or long measurement periods can produce extreme values"
+        },
+        "invalid_conditions": [
+          "Not a scalar numeric value",
+          "Measured over a different time period than benchmark_return"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Active return is computed as an arithmetic difference (R_p - R_b), not a geometric difference ((1+R_p)/(1+R_b) - 1). For multi-period analysis, geometric active return may be more appropriate but is not used here.",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_return",
+          "benchmark_return"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both returns must be measured over the same time period and using the same return methodology (e.g., both total returns or both price returns) for the active return to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_return",
+          "benchmark_return"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The portfolio_return parameter can be the output of the portfolio_return function (w'μ), establishing a dependency chain in the knowledge graph.",
+        "binding": "soft",
+        "variables_bound": [
+          "portfolio_return"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If portfolio_return equals benchmark_return, active return is exactly zero (index-tracking portfolio).",
+      "Negative active return indicates underperformance relative to the benchmark.",
+      "No division or denominator involved, so no division-by-zero risk.",
+      "Extreme values are possible if portfolio and benchmark have very different risk profiles."
+    ]
+  },
+  {
+    "function_name": "oracle_approximating_shrinkage_oas",
+    "function_context": "Computes the Oracle Approximating Shrinkage (OAS) covariance estimator using scikit-learn's OAS class, which shrinks the sample covariance matrix toward a scaled identity matrix with an analytically derived optimal shrinkage intensity, following Chen, Wiesel, Eldar, and Hero (2010).",
+    "params": {
+      "X": {
+        "precise_description": "A matrix of asset returns with dimensions n_samples × n_features (n_observations × n_assets), where each row is a time-period observation and each column is an asset. This is the raw data matrix from which the sample covariance is computed and then shrunk. Scikit-learn's OAS internally centers the data (subtracts column means) before estimation.",
+        "canonical_names": [
+          "returns matrix",
+          "data matrix",
+          "observation matrix",
+          "X"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not a covariance matrix (the covariance is estimated from this data)",
+          "not a correlation matrix",
+          "not expected returns vector",
+          "not a single asset's return series"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Periodic asset returns; bounded below by -1 for simple returns"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily or monthly returns"
+        },
+        "invalid_conditions": [
+          "Fewer than 2 observations (cannot estimate covariance)",
+          "Single feature/asset (shrinkage is trivial)",
+          "Contains NaN or infinite values",
+          "All observations identical (zero variance)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The OAS estimator computes Σ_hat = (1-δ)*S + δ*μ*I, where S is the sample covariance, δ is the optimal shrinkage intensity, μ = trace(S)/p is the shrinkage target scalar, and I is the identity matrix. The shrinkage intensity δ is derived analytically to approximate the oracle (minimum Frobenius-norm) estimator.",
+        "binding": "hard",
+        "variables_bound": [
+          "X"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "OAS is particularly beneficial when n_samples is small relative to n_features (high-dimensional setting), where the sample covariance matrix is poorly conditioned or singular.",
+        "binding": "soft",
+        "variables_bound": [
+          "X"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Scikit-learn's OAS assumes data is drawn from a Gaussian distribution for the analytical shrinkage formula derivation, though it is often applied to non-Gaussian financial returns as a practical approximation.",
+        "binding": "soft",
+        "variables_bound": [
+          "X"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When n_samples \u003e\u003e n_features, the shrinkage intensity approaches zero and the estimator converges to the sample covariance matrix.",
+      "When n_samples \u003c n_features, the sample covariance is singular; OAS shrinkage regularizes it to produce a positive definite estimate.",
+      "If all features are perfectly correlated, the sample covariance has rank 1 and shrinkage adds diagonal structure.",
+      "With very few observations, the shrinkage intensity approaches 1, and the estimator converges to μ*I."
+    ]
+  },
+  {
+    "function_name": "risk_parity_objective",
+    "function_context": "Computes optimal risk parity portfolio weights where each asset contributes equally to total portfolio risk (measured by variance/volatility), using the riskfolio-lib library's Classic model with mean-variance risk measure, solving the equal risk contribution (ERC) optimization problem.",
+    "params": {
+      "cov_matrix": {
+        "precise_description": "An optional pre-computed covariance matrix of asset returns (n_assets × n_assets). If provided, it overrides the covariance estimated from the returns data. If None, the covariance matrix is estimated internally from the returns parameter using historical sample covariance. Must be symmetric positive semi-definite.",
+        "canonical_names": [
+          "covariance matrix",
+          "Sigma",
+          "Σ",
+          "variance-covariance matrix"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a correlation matrix",
+          "not a factor model covariance",
+          "not the portfolio variance scalar",
+          "not a shrinkage estimator output unless explicitly passed as such"
+        ],
+        "valid_range": {
+          "note": "Must be symmetric positive semi-definite; can be None to trigger internal estimation"
+        },
+        "edge_range": {
+          "note": "Near-singular matrices may cause optimization convergence issues"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Asymmetric matrix",
+          "Negative eigenvalues (not positive semi-definite)",
+          "Dimension mismatch with number of assets in returns"
+        ]
+      },
+      "returns": {
+        "precise_description": "A DataFrame or array of historical asset returns with dimensions n_observations × n_assets, used by riskfolio-lib to estimate expected returns and covariance matrix (when cov_matrix is None). Each column represents an asset and each row a time-period observation. Column names (if DataFrame) are used as asset identifiers in the output weights.",
+        "canonical_names": [
+          "asset returns",
+          "historical returns",
+          "return matrix"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not cumulative returns or price levels",
+          "not a single asset's return series",
+          "not expected returns (means are computed internally)",
+          "not excess returns unless pre-processed"
+        ],
+        "valid_range": {
+          "min": -1,
+          "note": "Periodic simple returns; -1 represents total loss"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily or monthly returns for diversified assets"
+        },
+        "invalid_conditions": [
+          "Empty DataFrame",
+          "Single asset (risk parity is trivial)",
+          "Contains NaN values that prevent covariance estimation",
+          "Fewer observations than assets when cov_matrix is None"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Risk parity (ERC) requires that w_i × (Σw)_i / (w'Σw) = 1/n for all assets i, meaning each asset's risk contribution equals 1/n of total portfolio variance. The optimization minimizes Σ_{i,j} (RC_i - RC_j)² over all pairs.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix",
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The 'Classic' model in riskfolio-lib uses the standard mean-variance framework with 'MV' (minimum variance) risk measure for defining risk contributions. Weights are typically constrained to be non-negative (long-only).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Risk parity is most meaningful for portfolios of assets with positive expected risk contributions. Assets with near-zero volatility or perfect correlation can cause numerical issues.",
+        "binding": "soft",
+        "variables_bound": [
+          "cov_matrix",
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all assets have identical volatilities and zero correlations, risk parity produces equal weights (1/n).",
+      "If one asset has much higher volatility than others, risk parity assigns it a much lower weight.",
+      "If the covariance matrix is singular, the optimization may fail to converge.",
+      "With only two assets, risk parity has a closed-form solution: w_i ∝ 1/σ_i when correlation is zero."
+    ]
+  },
+  {
+    "function_name": "portfolio_return",
+    "function_context": "Computes the expected portfolio return as the inner product of the portfolio weight vector and the expected asset return vector, E[R_p] = w'μ, which is the fundamental return calculation in Markowitz mean-variance portfolio theory.",
+    "params": {
+      "expected_returns": {
+        "precise_description": "A vector of expected returns for each asset in the portfolio, where element i represents the expected return μ_i of asset i over the relevant horizon. These may be derived from historical averages, CAPM, factor models, or analyst forecasts. Must have the same length as the weights vector.",
+        "canonical_names": [
+          "expected returns",
+          "mu",
+          "μ",
+          "mean returns",
+          "E[R]"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not realized/historical returns (though may be estimated from them)",
+          "not excess returns over the risk-free rate (unless explicitly defined as such)",
+          "not the portfolio return (which is the output)",
+          "not annualized returns unless weights correspond to the same horizon"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical expected periodic returns for standard asset classes"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Extreme expected returns for distressed assets or long horizons"
+        },
+        "invalid_conditions": [
+          "Length mismatch with weights vector",
+          "Contains NaN or infinite values"
+        ]
+      },
+      "weights": {
+        "precise_description": "The portfolio weight vector w of length n, where each element w_i represents the proportion of total portfolio value allocated to asset i. The inner product w'μ gives the expected portfolio return. Weights typically sum to 1 for a fully invested portfolio but this is not enforced in the function.",
+        "canonical_names": [
+          "portfolio weights",
+          "asset weights",
+          "w",
+          "allocation weights"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not dollar amounts invested (weights are proportions)",
+          "not risk budget weights",
+          "not benchmark weights",
+          "not the number of shares held"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Long-only portfolios have weights in [0,1] summing to 1"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Leveraged or long-short portfolios may have weights outside [0,1] and sums different from 1"
+        },
+        "invalid_conditions": [
+          "Length mismatch with expected_returns vector",
+          "Contains NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The computation is a simple dot product w'μ = Σ w_i × μ_i. No compounding or time-scaling is applied; the result is in the same periodicity as the expected returns.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights",
+          "expected_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "For a fully invested long-only portfolio, weights should sum to 1. The function does not enforce this constraint, so leveraged or partially invested portfolios are permitted.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The output of this function feeds into active_return (as portfolio_return), excess_return, mean_variance_utility, sharpe_ratio, and upside_capture, establishing it as a core node in the portfolio analytics dependency graph.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights",
+          "expected_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all weights are zero, the portfolio return is zero.",
+      "If weights sum to more than 1 (leveraged portfolio), the portfolio return is scaled accordingly.",
+      "Negative weights (short positions) contribute negatively when the corresponding expected return is positive.",
+      "No division involved, so no division-by-zero risk."
+    ]
+  },
+  {
+    "function_name": "ex_ante_tracking_error",
+    "function_context": "Computes the ex-ante (predicted/forward-looking) tracking error of a portfolio relative to a benchmark, defined as the standard deviation of the active weight vector's return, TE = sqrt((w - w_b)'Σ(w - w_b)), measuring the expected dispersion of active returns before they are realized.",
+    "params": {
+      "benchmark_weights": {
+        "precise_description": "The weight vector w_b of the benchmark portfolio, where each element represents the proportion of the benchmark allocated to asset i. This is subtracted from the portfolio weights to form the active weight vector (w - w_b). Must have the same length as the portfolio weights vector and correspond to the same asset universe.",
+        "canonical_names": [
+          "benchmark weights",
+          "w_b",
+          "index weights",
+          "passive weights"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "weight",
+        "is_not": [
+          "not the portfolio weights (which represent the managed portfolio)",
+          "not the benchmark return (a scalar)",
+          "not risk budget allocations",
+          "not the active weights themselves (which are w - w_b)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Benchmark weights are typically non-negative and sum to 1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Well-diversified benchmarks rarely have single-asset weights above 50%"
+        },
+        "invalid_conditions": [
+          "Length mismatch with weights or cov_matrix dimension",
+          "Contains NaN values",
+          "Negative weights (unusual for standard benchmarks)"
+        ]
+      },
+      "cov_matrix": {
+        "precise_description": "The covariance matrix Σ of asset returns, an n×n symmetric positive semi-definite matrix used to compute the variance of the active return as (w-w_b)'Σ(w-w_b). This should reflect the same asset universe and return frequency as the weights.",
+        "canonical_names": [
+          "covariance matrix",
+          "Sigma",
+          "Σ",
+          "variance-covariance matrix"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a tracking error covariance (it is the full asset covariance)",
+          "not a correlation matrix",
+          "not the active return variance (a scalar)",
+          "not a factor covariance matrix unless expanded to asset space"
+        ],
+        "valid_range": {
+          "note": "Must be symmetric positive semi-definite; diagonal elements non-negative"
+        },
+        "edge_range": {
+          "note": "Near-singular matrices are valid but may indicate multicollinearity"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Dimension mismatch with weight vectors",
+          "Not positive semi-definite"
+        ]
+      },
+      "weights": {
+        "precise_description": "The portfolio weight vector w of the managed portfolio, where each element represents the proportion allocated to asset i. The difference (w - w_b) forms the active weight vector whose volatility is the tracking error. Must correspond to the same asset universe as benchmark_weights.",
+        "canonical_names": [
+          "portfolio weights",
+          "w",
+          "managed portfolio weights",
+          "active weights vector (before subtraction)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not the benchmark weights",
+          "not the active weights (which are w - w_b, computed internally)",
+          "not dollar amounts",
+          "not risk contributions"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 2,
+          "note": "Long-only portfolios have weights in [0,1]; short positions possible"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Leveraged or long-short portfolios"
+        },
+        "invalid_conditions": [
+          "Length mismatch with benchmark_weights or cov_matrix dimension",
+          "Contains NaN values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "If both portfolio and benchmark weights sum to 1, the active weights (w - w_b) sum to 0, meaning the tracking error measures a dollar-neutral active bet's volatility.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights",
+          "benchmark_weights"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The result is always non-negative since it is a square root of a quadratic form with a positive semi-definite matrix. It equals zero if and only if w = w_b (perfect index tracking).",
+        "binding": "hard",
+        "variables_bound": [
+          "weights",
+          "benchmark_weights",
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is an ex-ante (forward-looking) measure using the covariance matrix, as opposed to ex-post tracking error which is computed from realized active return time series. The distinction is critical in active management and risk budgeting.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All three inputs must reference the same asset universe with consistent ordering. The covariance matrix dimensions must match the length of both weight vectors.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights",
+          "benchmark_weights",
+          "cov_matrix"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If weights equal benchmark_weights exactly, the active weight vector is zero and tracking error is zero.",
+      "If the covariance matrix is zero (all assets have zero variance), tracking error is zero regardless of active weights.",
+      "Very small active positions produce very small tracking error, approaching zero linearly.",
+      "If the active weight vector lies in the null space of the covariance matrix, tracking error is zero even with non-zero active weights."
+    ]
+  }
+]

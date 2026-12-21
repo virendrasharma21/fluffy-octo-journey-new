@@ -1,0 +1,435 @@
+[
+  {
+    "function_name": "covariance_matrix",
+    "function_context": "Estimates the sample covariance matrix of asset returns using the standard unbiased estimator (dividing by T-1), as implemented by PyPortfolioOpt's sample_cov function, which is the foundational input Σ for mean-variance portfolio optimization as described by Markowitz (1952).",
+    "params": {
+      "returns": {
+        "precise_description": "A Pandas DataFrame of historical asset returns where each column represents a distinct asset (security) and each row represents a time-period observation. These are typically simple or log returns computed from price data. The DataFrame must have at least two rows (observations) and two columns (assets) to produce a meaningful covariance estimate. As noted in the Encyclopedia of Financial Models, the sample covariance matrix is the unstructured estimator Σ̂ that serves as the baseline before any shrinkage or factor-model adjustments.",
+        "canonical_names": [
+          "asset return matrix",
+          "return series",
+          "historical returns matrix"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not excess returns (returns minus risk-free rate), though excess returns could be passed",
+          "not a price matrix (prices must be converted to returns first)",
+          "not a pre-computed covariance or correlation matrix",
+          "not a single asset's return series (must be multi-asset DataFrame)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": "Inf",
+          "note": "Individual return values typically between -1 (total loss) and +∞ for simple returns; log returns can be any real number"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme daily returns during crashes or penny stocks; returns beyond ±100% in a single period are unusual but valid for some assets"
+        },
+        "invalid_conditions": [
+          "DataFrame with fewer than 2 rows (insufficient observations for covariance estimation)",
+          "DataFrame with fewer than 2 columns (covariance requires at least 2 assets)",
+          "DataFrame containing NaN values without handling (will produce NaN covariance entries)",
+          "Non-numeric columns in the DataFrame"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The sample covariance matrix is computed as Σ̂ = (1/(T-1)) * (R - μ̂)ᵀ(R - μ̂), where T is the number of observations and μ̂ is the sample mean vector. This uses Bessel's correction (T-1 denominator) for an unbiased estimate.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The resulting covariance matrix must be symmetric and positive semi-definite. When T \u003c N (number of observations less than number of assets), the matrix will be singular (rank-deficient), which is the curse of dimensionality problem discussed extensively in the Encyclopedia of Financial Models.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "PyPortfolioOpt's sample_cov annualizes the covariance matrix by default (multiplying by 252 for daily data), assuming daily frequency. This convention must be understood when interpreting the output.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The sample covariance estimator assumes stationarity of the return distribution over the estimation window. As noted in the textbook passages, non-stationary risk parameters may require conditional models (e.g., GARCH) or regime-switching approaches.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If only 2 observations are provided, the covariance matrix is computed but has very high estimation error and the denominator is 1.",
+      "If all returns for an asset are identical (zero variance), the corresponding row and column in the covariance matrix will be all zeros, making the matrix singular.",
+      "If N \u003e T, the covariance matrix is rank-deficient (singular) and cannot be inverted, which is critical for mean-variance optimization requiring Σ⁻¹.",
+      "Perfectly correlated assets will produce a singular covariance matrix regardless of T."
+    ]
+  },
+  {
+    "function_name": "ledoit_wolf_covariance_shrinkage",
+    "function_context": "Computes the Ledoit-Wolf shrinkage estimator for the covariance matrix, which linearly combines the unstructured sample covariance matrix S with a structured target F as Σ̂_LW = (1-δ)S + δF, where δ is the analytically optimal shrinkage intensity that minimizes expected quadratic loss, as proposed by Ledoit and Wolf (2004) and discussed in the Encyclopedia of Financial Models as a key method for robust covariance estimation in portfolio optimization.",
+    "params": {
+      "returns": {
+        "precise_description": "A 2D array-like (n_obs × n_assets) matrix of historical asset returns, where rows are time-period observations and columns are distinct assets. This is converted to a NumPy array internally. The Ledoit-Wolf estimator from scikit-learn fits this data to produce a shrinkage covariance estimate. As described in the Encyclopedia of Financial Models, the shrinkage estimator Σ̂_LW = (1-w)Σ̂ + wΣ̂_target addresses the curse of dimensionality by reducing estimation error in the sample covariance matrix, particularly when the number of assets is large relative to the number of observations.",
+        "canonical_names": [
+          "asset return matrix",
+          "return observations matrix",
+          "sample returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not a pre-computed covariance matrix (the function estimates covariance from raw returns)",
+          "not excess returns specifically (though excess returns can be used)",
+          "not a 1D array of a single asset's returns (requires multiple assets)",
+          "not annualized returns necessarily; the output covariance will be in the same frequency as the input returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": "Inf",
+          "note": "Individual return values; simple returns bounded below by -1, log returns unbounded"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme returns during market dislocations"
+        },
+        "invalid_conditions": [
+          "Fewer than 2 observations (cannot estimate covariance)",
+          "Fewer than 2 assets (shrinkage is meaningless for a scalar variance)",
+          "Contains NaN or infinite values",
+          "All observations identical (zero variance, degenerate case)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Ledoit-Wolf estimator computes the optimal shrinkage intensity δ* analytically by minimizing the Frobenius norm of the expected loss E[||Σ̂_LW - Σ||²_F]. The shrinkage target in scikit-learn's implementation is a scaled identity matrix (μ·I where μ = tr(S)/p), not the constant correlation or single-factor model targets discussed by Ledoit and Wolf (2004) in the portfolio context.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The shrinkage intensity δ is bounded in [0, 1]. When δ = 0, the estimator equals the sample covariance; when δ = 1, it equals the structured target. Higher δ indicates more estimation noise in the sample covariance, as discussed in the Encyclopedia of Financial Models regarding the trade-off between sample risk and model risk.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The resulting shrunk covariance matrix is guaranteed to be symmetric positive definite (invertible), unlike the sample covariance which may be singular when N \u003e T. This is a key practical advantage for portfolio optimization requiring matrix inversion.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Unlike PyPortfolioOpt's sample_cov, scikit-learn's LedoitWolf does NOT annualize the covariance matrix. The output covariance is in the same frequency as the input returns.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The estimator assumes returns are drawn i.i.d. from a stationary distribution. The optimal shrinkage intensity is derived under this assumption; time-varying volatility or structural breaks may reduce the estimator's effectiveness.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When N \u003e\u003e T (many more assets than observations), the shrinkage intensity δ approaches 1, meaning the estimator relies almost entirely on the structured target, effectively ignoring the noisy sample covariance.",
+      "When T \u003e\u003e N (many more observations than assets), δ approaches 0, and the estimator converges to the sample covariance matrix as estimation error diminishes.",
+      "If all assets have identical returns, the sample covariance is zero and the shrinkage target dominates.",
+      "With only 2 observations, the sample covariance is extremely noisy and δ will be close to 1."
+    ]
+  },
+  {
+    "function_name": "equal_weight_portfolio",
+    "function_context": "Constructs a naïvely diversified equal-weight (1/N) portfolio by assigning identical weight w_i = 1/N to each of N assets, which as discussed in the Encyclopedia of Financial Models is optimal if and only if all securities have identical expected returns, identical volatilities, and all pairwise correlations are equal, and which has been shown by De Miguel et al. (2009) to dominate cap-weighted benchmarks out-of-sample due to its avoidance of estimation error.",
+    "params": {
+      "n": {
+        "precise_description": "The total number of assets (securities) in the portfolio universe. Each asset receives an equal allocation of 1/N. This is the dimensionality N of the portfolio weight vector. In the context of the Encyclopedia of Financial Models, this corresponds to the number of risky assets in the investment universe over which the equally weighted benchmark is constructed as a naïve diversification strategy.",
+        "canonical_names": [
+          "number of assets",
+          "portfolio size",
+          "N",
+          "number of securities"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time-period observations (T) used for estimation",
+          "not the number of risk factors (K) in a factor model",
+          "not a weight value itself",
+          "not the number of portfolios"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "Minimum 1 asset; upper bound reflects practical limits of investable universes (e.g., Russell 3000, global equity universe)"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 50000,
+          "note": "Very large universes possible in quantitative strategies covering global micro-caps"
+        },
+        "invalid_conditions": [
+          "n \u003c= 0 (must be a positive integer)",
+          "n is not an integer",
+          "n is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The weights sum to exactly 1: Σ w_i = N × (1/N) = 1. This is a fully invested, long-only portfolio with no leverage and no short positions.",
+        "binding": "hard",
+        "variables_bound": [
+          "n"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The equal-weight portfolio assumes all N assets are investable with equal dollar amounts. In practice, this may require periodic rebalancing as prices change, and may be impractical for illiquid assets or those with minimum lot sizes.",
+        "binding": "soft",
+        "variables_bound": [
+          "n"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "As noted in the Encyclopedia of Financial Models, the equal-weight portfolio is the maximum entropy portfolio and corresponds to the case of minimal information content about future price fluctuations (Bouchaud, Potters, and Aguilar, 1997). It is the benchmark against which more sophisticated portfolio construction methods are compared.",
+        "binding": "soft",
+        "variables_bound": [
+          "n"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The Herfindahl-Hirschman Index (HHI) of the equal-weight portfolio is exactly 1/N, which is the minimum possible concentration for N assets. This represents maximum diversification in the weight-space sense.",
+        "binding": "hard",
+        "variables_bound": [
+          "n"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When n = 1, the single asset receives weight 1.0, which is a fully concentrated portfolio.",
+      "As n → ∞, each weight w_i → 0, and the HHI → 0, representing maximum naive diversification.",
+      "When n = 2, each asset gets 0.5 weight, the simplest non-trivial diversification case.",
+      "For very large n, floating-point precision means weights may not sum to exactly 1.0 due to rounding."
+    ]
+  },
+  {
+    "function_name": "omega_ratio",
+    "function_context": "Computes the Omega ratio, defined as the ratio of the probability-weighted sum of returns above a threshold (gains) to the probability-weighted sum of returns below that threshold (losses), which provides a complete risk-reward characterization that incorporates all moments of the return distribution, unlike the Sharpe ratio which only uses the first two moments.",
+    "params": {
+      "required_return": {
+        "precise_description": "The threshold return level (also called the minimum acceptable return or MAR) that separates gains from losses in the Omega ratio calculation. Returns above this threshold contribute to the numerator (gains), and returns below contribute to the denominator (losses). Defaults to 0.0, meaning the ratio measures the probability-weighted gains versus losses relative to a zero return. This is analogous to the risk-free rate in the Sharpe ratio context but is more general—it can be set to any investor-specific benchmark return level. The parameter is passed as 'risk_free' to empyrical's omega_ratio function.",
+        "canonical_names": [
+          "minimum acceptable return",
+          "MAR",
+          "threshold return",
+          "target return"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the risk-free rate per se (though it can be set equal to the risk-free rate)",
+          "not an annualized return unless the input returns are annualized",
+          "not the expected return of the portfolio",
+          "not the benchmark return used in information ratio calculations"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Typically a per-period return threshold matching the frequency of the returns array; for daily returns, values near 0 are common"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Extreme thresholds for high-frequency or highly volatile strategies"
+        },
+        "invalid_conditions": [
+          "If set above the maximum observed return, the denominator captures all returns and the numerator is zero, yielding Omega = 0",
+          "If set below the minimum observed return, all returns are gains and the denominator is zero, yielding undefined/infinite Omega"
+        ]
+      },
+      "returns": {
+        "precise_description": "An array-like sequence of portfolio or asset returns over which the Omega ratio is computed. Each element represents the return for a single period (e.g., daily, monthly). The Omega ratio is computed empirically from this sample: Ω(L) = ∫_L^∞ (1-F(r))dr / ∫_{-∞}^L F(r)dr, where F is the empirical CDF of returns and L is the threshold. This captures all moments of the distribution including skewness and kurtosis, making it more comprehensive than the Sharpe ratio for non-normal return distributions.",
+        "canonical_names": [
+          "portfolio returns",
+          "realized returns",
+          "return series"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not cumulative returns (must be period-by-period returns)",
+          "not excess returns unless the threshold is adjusted accordingly",
+          "not annualized returns (should be in the same frequency as required_return)",
+          "not portfolio weights"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": "Inf",
+          "note": "Simple returns bounded below by -1; typical daily returns between -0.15 and 0.15"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme returns during market crises or for leveraged instruments"
+        },
+        "invalid_conditions": [
+          "Empty array (no returns to compute ratio from)",
+          "All returns equal to the threshold (both numerator and denominator approach zero)",
+          "Contains NaN values (will propagate to output)",
+          "Single observation (insufficient for meaningful ratio)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Omega ratio is always non-negative. When Ω \u003e 1, the expected gain above the threshold exceeds the expected loss below it, indicating favorable risk-adjusted performance. When Ω = 1, the mean return equals the threshold. When Ω \u003c 1, the investment underperforms the threshold on a probability-weighted basis.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "required_return"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The Omega ratio can be equivalently expressed as Ω(L) = (E[R] - L) / E[max(L - R, 0)] + 1 when the denominator is nonzero, showing it is related to the ratio of expected excess return to expected shortfall below the threshold.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "required_return"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The required_return and returns must be in the same frequency (e.g., both daily or both monthly). No annualization is performed internally by empyrical's omega_ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "required_return"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Unlike the Sharpe ratio, the Omega ratio does not assume normally distributed returns and captures the full distribution shape including fat tails and skewness, making it particularly useful for evaluating hedge fund strategies and options-based portfolios.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are above the threshold, the denominator integral is zero and the Omega ratio is infinite (or a very large number depending on implementation).",
+      "If all returns are below the threshold, the numerator integral is zero and the Omega ratio is 0.",
+      "If the threshold equals the mean return, the Omega ratio equals exactly 1.",
+      "For a single return observation equal to the threshold, the ratio is undefined (0/0).",
+      "empyrical may return NaN for edge cases with insufficient data or degenerate distributions."
+    ]
+  },
+  {
+    "function_name": "herfindahl_concentration_index",
+    "function_context": "Computes the Herfindahl-Hirschman Index (HHI) of a portfolio, defined as HHI = Σ_i w_i², which measures portfolio concentration and ranges from 1/N (equal-weight, maximum naive diversification) to 1 (single-asset concentration), as referenced in the Encyclopedia of Financial Models as a diversification indicator that can be used as a constraint in portfolio construction to limit concentration.",
+    "params": {
+      "weights": {
+        "precise_description": "An array-like of portfolio weights where each element w_i represents the fraction of total portfolio value allocated to asset i. The weights are squared and summed to produce the HHI. As discussed by Bouchaud, Potters, and Aguilar (1997) in the Encyclopedia of Financial Models, the HHI is related to the information content of the portfolio in the sense of information theory: a very concentrated portfolio (high HHI) corresponds to high information content (strong conviction), whereas an equally weighted portfolio (HHI = 1/N) indicates low information content. Weights typically sum to 1 for a fully invested portfolio, though the formula HHI = Σw_i² is computed regardless of whether weights sum to 1.",
+        "canonical_names": [
+          "portfolio weights",
+          "asset allocation weights",
+          "weight vector"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not market capitalizations or dollar amounts (must be fractional weights)",
+          "not portfolio returns",
+          "not market share percentages in the industrial organization HHI context (though the formula is identical)",
+          "not risk contributions or risk budgets"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "For long-only portfolios, each weight is in [0, 1]; for portfolios allowing short sales, weights can be negative"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Leveraged or heavily shorted portfolios may have individual weights outside [-1, 1]"
+        },
+        "invalid_conditions": [
+          "Empty array (no weights to compute HHI)",
+          "All weights are zero (degenerate portfolio with HHI = 0, which is not meaningful)",
+          "Contains NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "For a fully invested long-only portfolio where Σw_i = 1 and w_i ≥ 0, the HHI is bounded: 1/N ≤ HHI ≤ 1. The minimum 1/N is achieved by the equal-weight portfolio; the maximum 1 is achieved when all capital is in a single asset.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The effective number of assets (ENB) is the reciprocal of HHI: ENB = 1/HHI. This provides an intuitive interpretation: an HHI of 0.1 corresponds to an effective portfolio of 10 equally weighted assets.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The HHI does not account for correlations between assets. Two portfolios with identical HHI can have very different risk profiles if their assets have different correlation structures. For risk-based concentration measures, one should use risk contribution or diversification ratio metrics instead.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "If short positions are allowed (negative weights), HHI can exceed 1. For example, weights of [1.5, -0.5] give HHI = 1.5² + 0.5² = 2.5. The standard [1/N, 1] bounds only apply to long-only, fully invested portfolios.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "weights"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When all weight is in a single asset (w_i = 1, all others 0), HHI = 1, indicating maximum concentration.",
+      "When weights are equal (w_i = 1/N for all i), HHI = 1/N, indicating minimum concentration for N assets.",
+      "When weights are all zero, HHI = 0, which is a degenerate case (no portfolio).",
+      "For a two-asset portfolio with weights [w, 1-w], HHI = w² + (1-w)² = 2w² - 2w + 1, minimized at w = 0.5 giving HHI = 0.5.",
+      "Negative weights (short positions) increase HHI since squaring makes them positive, reflecting that short positions add to concentration."
+    ]
+  }
+]

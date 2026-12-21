@@ -1,0 +1,958 @@
+[
+  {
+    "function_name": "grb_afterglow_lightcurve",
+    "function_context": "Computes the observed synchrotron flux density F_nu(t) in mJy of a decelerating relativistic GRB blast wave in a constant-density ISM, including the achromatic jet break at t_jet, by evaluating the time-dependent nu_m, nu_c and F_max and selecting the slow/fast-cooling broken-power-law spectral regime (SPN98-class normalizations).",
+    "params": {
+      "E_iso_erg": {
+        "precise_description": "Isotropic-equivalent kinetic energy of the GRB blast wave in erg (CGS energy, not SI joules). Scales the break frequencies and peak flux and enters the jet-break time as E_iso^(1/3); it is the apparent isotropic energy, reduced to the true energy by the beaming factor (1-cos theta_jet).",
+        "canonical_names": [
+          "isotropic-equivalent energy E_iso",
+          "E_52 (in units of 1e52 erg)"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the beaming/collimation-corrected true energy E_true = E_iso(1-cos theta_jet)",
+          "not the radiated gamma-ray energy E_gamma",
+          "not in SI joules (this is erg)",
+          "not the per-solid-angle energy dE/dOmega"
+        ],
+        "valid_range": {
+          "min": 1e+48,
+          "max": 1e+55,
+          "note": "erg; typical GRB isotropic energies 1e50-1e54"
+        },
+        "edge_range": {
+          "min": 1e+46,
+          "max": 1e+56,
+          "note": "low-luminosity GRBs to extreme bursts"
+        },
+        "invalid_conditions": [
+          "E_iso \u003c= 0",
+          "non-finite energy"
+        ]
+      },
+      "d_L_cm": {
+        "precise_description": "Luminosity distance to the burst in centimetres (CGS length). The peak flux scales as d_L^(-2); must correspond to the source redshift z and assumed cosmology used elsewhere.",
+        "canonical_names": [
+          "luminosity distance d_L",
+          "d_L28 (in units of 1e28 cm)"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the comoving distance",
+          "not the angular-diameter distance d_A = d_L/(1+z)^2",
+          "not the proper distance",
+          "not in metres (this is cm)"
+        ],
+        "valid_range": {
+          "min": 1e+26,
+          "max": 1e+30,
+          "note": "cm; ~z=0.01 to z~10"
+        },
+        "edge_range": {
+          "min": 1e+25,
+          "max": 1e+31,
+          "note": "very nearby to highest-redshift GRBs"
+        },
+        "invalid_conditions": [
+          "d_L \u003c= 0"
+        ]
+      },
+      "eps_B": {
+        "precise_description": "Dimensionless fraction of the post-shock energy density in the amplified magnetic field (equipartition parameter). Sets the field strength so nu_m ~ eps_B^(1/2), nu_c ~ eps_B^(-3/2), F_max ~ eps_B^(1/2).",
+        "canonical_names": [
+          "magnetic equipartition fraction epsilon_B"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the electron energy fraction eps_e",
+          "not the magnetic field B itself",
+          "not the equipartition Lorentz factor",
+          "not a percentage (this is a fraction 0-1)"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1,
+          "note": "fraction of shock energy; typical 1e-4 to 0.1"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 1,
+          "note": "very weak to full equipartition"
+        },
+        "invalid_conditions": [
+          "eps_B \u003c= 0",
+          "eps_B \u003e 1",
+          "eps_B + eps_e \u003e 1 (energy non-conservation)"
+        ]
+      },
+      "eps_e": {
+        "precise_description": "Dimensionless fraction of the post-shock energy density given to the relativistic electron population (equipartition parameter). Sets the electron Lorentz factors so nu_m ~ eps_e^2 (with the (p-2)/(p-1) factor).",
+        "canonical_names": [
+          "electron energy fraction epsilon_e"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the magnetic fraction eps_B",
+          "not the radiative efficiency",
+          "not the electron number fraction",
+          "not a percentage"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "fraction; typically 0.01-0.5"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "low to near-full electron energy share"
+        },
+        "invalid_conditions": [
+          "eps_e \u003c= 0",
+          "eps_e \u003e 1",
+          "eps_e + eps_B \u003e 1"
+        ]
+      },
+      "mode": {
+        "precise_description": "String output selector: 'flux' returns the scalar flux density in mJy; 'diagnostics' returns a dict with flux, current nu_m, nu_c (Hz), F_max (mJy), t_jet (days) and the pre/post-break temporal indices. Purely a control flag, not a physical quantity.",
+        "canonical_names": [
+          "output mode flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical parameter",
+          "not the spectral regime selector (that is computed internally)",
+          "not the cooling mode"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "categorical: 'flux' or 'diagnostics'"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "any other string falls through to scalar flux return"
+        },
+        "invalid_conditions": [
+          "non-string value"
+        ]
+      },
+      "n_ism_cm3": {
+        "precise_description": "Circumburst interstellar-medium number density in particles per cubic centimetre (CGS), assumed uniform (constant-density ISM case). Sets nu_c ~ 1/n, F_max ~ n^(1/2), and t_jet ~ n^(-1/3); a wind (r^-2) medium would give different scalings not handled here.",
+        "canonical_names": [
+          "circumburst number density n",
+          "ISM density n_0"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a wind-medium density profile A* (~r^-2)",
+          "not the mass density rho",
+          "not in SI m^-3 (this is cm^-3)",
+          "not the post-shock compressed density"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000,
+          "note": "cm^-3; typical ISM 0.1-10"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 100000,
+          "note": "rarefied bubbles to dense molecular environments"
+        },
+        "invalid_conditions": [
+          "n \u003c= 0"
+        ]
+      },
+      "nu_Hz": {
+        "precise_description": "Observer-frame observing frequency in Hz at which the flux density is evaluated. Compared against the time-dependent nu_m(t) and nu_c(t) to select the spectral power-law segment (radio ~1e9-1e10, optical ~5e14, X-ray ~1e18).",
+        "canonical_names": [
+          "observing frequency nu"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the injection frequency nu_m",
+          "not the cooling frequency nu_c",
+          "not the self-absorption frequency nu_a",
+          "not the rest-frame/comoving frequency"
+        ],
+        "valid_range": {
+          "min": 10000000,
+          "max": 1e+25,
+          "note": "Hz; radio through gamma-ray"
+        },
+        "edge_range": {
+          "min": 1000000,
+          "max": 1e+27,
+          "note": "low-frequency radio to TeV"
+        },
+        "invalid_conditions": [
+          "nu \u003c= 0"
+        ]
+      },
+      "p": {
+        "precise_description": "Power-law index of the shock-accelerated electron energy spectrum N(gamma) ~ gamma^(-p). Controls spectral slope (-(p-1)/2 above nu_m), temporal decay (3(p-1)/4 pre-break, p post-break) and enters nu_m via the (p-2)/(p-1) mean-energy factor, requiring p \u003e 2 for this normalization.",
+        "canonical_names": [
+          "electron spectral index p"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the photon spectral index",
+          "not the temporal decay index alpha",
+          "not the spectral flux index beta = (p-1)/2",
+          "not the pressure"
+        ],
+        "valid_range": {
+          "min": 2.01,
+          "max": 3,
+          "note": "typical 2.0-2.5; must exceed 2 for the (p-2)/(p-1) factor"
+        },
+        "edge_range": {
+          "min": 2.001,
+          "max": 3.5,
+          "note": "near-marginal injection to steep spectra"
+        },
+        "invalid_conditions": [
+          "p \u003c= 2 (divergent (p-2)/(p-1) normalization in this routine)"
+        ]
+      },
+      "t_obs_days": {
+        "precise_description": "Observer-frame time elapsed since the burst trigger, in days, at which the light curve is evaluated. The flux is a broken power law in t with the jet break at t_jet; pre-break decays as t^(-3(p-1)/4), post-break as t^(-p).",
+        "canonical_names": [
+          "observer-frame time t",
+          "afterglow age"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the burst-frame/comoving time (this includes 1+z dilation)",
+          "not the jet-break time t_jet (computed internally)",
+          "not the deceleration time",
+          "not in seconds (this is days)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000,
+          "note": "days; minutes after burst to ~years"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 10000,
+          "note": "very early afterglow to very late epochs"
+        },
+        "invalid_conditions": [
+          "t \u003c= 0 (power-law t^index diverges or is undefined)"
+        ]
+      },
+      "theta_jet_deg": {
+        "precise_description": "Jet half-opening angle in degrees (collimation angle of the relativistic outflow). Sets t_jet ~ theta_jet^(8/3) and the beaming correction; narrow jets break earlier, theta_jet -\u003e 90 deg approaches a quasi-spherical no-break outflow.",
+        "canonical_names": [
+          "jet half-opening angle theta_jet"
+        ],
+        "source_type": "measured",
+        "economic_type": "angle",
+        "is_not": [
+          "not the viewing/observer angle theta_obs",
+          "not the relativistic beaming angle 1/Gamma",
+          "not the full jet opening angle (this is the half-angle)",
+          "not in radians (this is degrees, converted internally)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 90,
+          "note": "degrees; typical GRB jets 2-10 deg"
+        },
+        "edge_range": {
+          "min": 0.3,
+          "max": 90,
+          "note": "ultra-narrow jets to quasi-isotropic"
+        },
+        "invalid_conditions": [
+          "theta_jet \u003c= 0",
+          "theta_jet \u003e 90"
+        ]
+      },
+      "z": {
+        "precise_description": "Source cosmological redshift (dimensionless). Applies (1+z) time-dilation and frequency-shift factors in the break frequencies, peak flux and t_jet; higher z dims and stretches the afterglow.",
+        "canonical_names": [
+          "redshift z"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the luminosity distance d_L (separate parameter)",
+          "not a velocity",
+          "not the Doppler factor",
+          "not the gravitational redshift"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "dimensionless; observed GRBs z~0.01-9.4"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 20,
+          "note": "local to first-stars epoch"
+        },
+        "invalid_conditions": [
+          "z \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Adiabatic, constant-density ISM forward-shock blast wave with relativistic deceleration Gamma ~ t^(-3/8); a wind medium or radiative phase gives different temporal indices not produced by this routine.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_ism_cm3",
+          "t_obs_days"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a constant-density ISM adiabatic forward shock (not a wind or radiative regime)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Electron index p must exceed 2 for the (p-2)/(p-1) mean-energy normalization to be finite and physical.",
+        "binding": "hard",
+        "variables_bound": [
+          "p"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "p \u003e 2",
+        "judge_rubric": "Is the electron index p greater than 2? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Microphysical equipartition fractions must obey eps_e + eps_B \u003c= 1 (post-shock energy budget).",
+        "binding": "soft",
+        "variables_bound": [
+          "eps_e",
+          "eps_B"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "eps_e + eps_B \u003c= 1.0",
+        "judge_rubric": "Do the electron and magnetic energy fractions sum to at most unity? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Jet break is well-defined only after the relativistic beaming angle 1/Gamma exceeds theta_jet; light curve is matched continuously at t_jet.",
+        "binding": "soft",
+        "variables_bound": [
+          "theta_jet_deg",
+          "t_obs_days"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the achromatic jet break treated as an achromatic continuous steepening at t_jet? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t_obs_days -\u003e 0: power-law t^(-index) diverges to infinity (early-time singularity)",
+      "nu exactly equal to nu_m or nu_c: continuous segment matching (no discontinuity)",
+      "theta_jet -\u003e 90 deg: t_jet pushed to large values, effectively no break in window",
+      "p -\u003e 2: (p-2)/(p-1) -\u003e 0 so nu_m -\u003e 0, breaking the normalization",
+      "very small n: nu_c and t_jet diverge",
+      "fast-cooling regime triggered when nu_c \u003c nu_m (early times, dense media)"
+    ]
+  },
+  {
+    "function_name": "solar_flare_energy",
+    "function_context": "Returns a fixed canonical fiducial total energy of a large X-class solar flare, 1e25 joules (1e32 erg), as a representative energy scale with no input parameters.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Represents a strong X-class flare's total energy budget (radiated + CME-kinetic + nonthermal); microflares (~1e17 J) and superflares (1e26-1e29 J) lie outside this single fiducial value.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat 1e25 J as a representative large-flare energy scale rather than an exact event-specific value? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Output is an energy in SI joules; 1 J = 1e7 erg.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the returned quantity an energy in joules? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Constant return value 1e25 J independent of any input; no singularities or limits"
+    ]
+  },
+  {
+    "function_name": "jeans_escape_flux",
+    "function_context": "Computes the upward Jeans thermal escape flux (particles per unit exobase area per second) by integrating the high-speed tail of the Maxwell-Boltzmann speed distribution above escape velocity, yielding Phi_J = n_exo*v_th/(2*sqrt(pi))*(1+lambda)*exp(-lambda).",
+    "params": {
+      "T": {
+        "precise_description": "Exobase (thermospheric) gas temperature in kelvin, assumed isothermal at the critical level. Sets the most-probable thermal speed v_th = sqrt(2*k_B*T/m) and, with gravity, the Jeans escape parameter lambda = m*g*r/(k_B*T).",
+        "canonical_names": [
+          "exobase temperature T",
+          "thermospheric temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the surface or effective planetary temperature",
+          "not the electron temperature",
+          "not the homopause temperature",
+          "not the bulk-flow kinetic temperature of a hydrodynamic wind"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 5000,
+          "note": "K; planetary exobase temperatures ~150-2000 K"
+        },
+        "edge_range": {
+          "min": 50,
+          "max": 20000,
+          "note": "cold airless bodies to highly irradiated exoplanet thermospheres"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (negative or zero absolute temperature)"
+        ]
+      },
+      "g_surface": {
+        "precise_description": "Local gravitational acceleration g(r) = G*M/r^2 evaluated at the exobase radius, in m/s^2, so that g_surface*r_exobase = G*M/r is the gravitational binding term. Larger g deepens the potential well, raises lambda, and exponentially suppresses escape.",
+        "canonical_names": [
+          "gravitational acceleration at exobase g",
+          "local g(r)"
+        ],
+        "source_type": "derived",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the surface gravity at the planet's solid radius (this is evaluated at the exobase)",
+          "not the escape velocity",
+          "not the gravitational potential",
+          "not the tidal acceleration"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 30,
+          "note": "m/s^2; Pluto ~0.6 to giant planets ~25"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "small bodies to massive exoplanets"
+        },
+        "invalid_conditions": [
+          "g \u003c= 0"
+        ]
+      },
+      "m_particle": {
+        "precise_description": "Mass of the individual escaping atom or molecule in kilograms. Lighter species (H, He) have larger v_th and smaller lambda, escaping far more readily; enters both v_th and lambda and drives mass/isotope fractionation.",
+        "canonical_names": [
+          "particle mass m",
+          "molecular/atomic mass"
+        ],
+        "source_type": "defined",
+        "economic_type": "mass",
+        "is_not": [
+          "not the planetary mass M",
+          "not the molar mass (per mole)",
+          "not the reduced mass",
+          "not the atomic mass number A (dimensionless)"
+        ],
+        "valid_range": {
+          "min": 1.6e-27,
+          "max": 1e-25,
+          "note": "kg; H (~1.67e-27) to heavy molecules"
+        },
+        "edge_range": {
+          "min": 9e-31,
+          "max": 1e-24,
+          "note": "electron mass (polar wind) to large clusters"
+        },
+        "invalid_conditions": [
+          "m \u003c= 0"
+        ]
+      },
+      "n_exo": {
+        "precise_description": "Number density of the escaping species at the exobase (the critical level where mean free path equals scale height), in particles per cubic metre. Sets the overall normalization of the escape flux as the boundary density feeding the high-speed tail.",
+        "canonical_names": [
+          "exobase number density n_exo"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the surface number density",
+          "not the total atmospheric column density",
+          "not the mass density",
+          "not the homopause density",
+          "not in cm^-3 (this is SI m^-3)"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 10000000000000000,
+          "note": "m^-3; tenuous exobase densities"
+        },
+        "edge_range": {
+          "min": 100,
+          "max": 100000000000000000000,
+          "note": "surface-bounded exospheres to dense thermospheres"
+        },
+        "invalid_conditions": [
+          "n_exo \u003c 0"
+        ]
+      },
+      "r_exobase": {
+        "precise_description": "Radial distance of the exobase from the planet's centre in metres. Combined with g it gives the gravitational potential per unit mass g*r = G*M/r setting lambda = v_esc^2/v_th^2 (with v_esc = sqrt(2*g*r)).",
+        "canonical_names": [
+          "exobase radius r_exobase"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the planetary solid radius (exobase lies above it)",
+          "not the homopause altitude",
+          "not an altitude above surface (this is from the centre)",
+          "not the scale height"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000,
+          "note": "m; small bodies to giant planets including exosphere"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 100000000000,
+          "note": "tiny moons to extended exoplanet exospheres"
+        },
+        "invalid_conditions": [
+          "r_exobase \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Jeans formula applies for escape parameter lambda \u003e~ 2-3; at small lambda hydrodynamic blow-off / transonic Parker outflow supersedes the effusive treatment.",
+        "binding": "soft",
+        "variables_bound": [
+          "m_particle",
+          "g_surface",
+          "r_exobase",
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(m_particle * g_surface * r_exobase / (1.380649e-23 * T)) \u003e= 2.0",
+        "judge_rubric": "Is the Jeans escape parameter lambda at least ~2-3 (collisionless effusive regime, not hydrodynamic blow-off)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Single-component isothermal gas in local thermodynamic equilibrium at the exobase, isotropic Maxwellian below v_esc, collisionless above; no charge or magnetic forces.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "n_exo"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a single-species collisionless Maxwellian exobase with no electromagnetic forces (classical Jeans escape)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Density and flux are evaluated exactly at the exobase critical level (mean free path = scale height).",
+        "binding": "hard",
+        "variables_bound": [
+          "n_exo",
+          "r_exobase"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were the input density and radius taken at the exobase critical level? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "lambda -\u003e 0 (T high, m small): tail -\u003e 1, flux approaches unobstructed effusion limit n_exo*v_th/(2*sqrt(pi))",
+      "lambda -\u003e infinity (cold heavy gas): (1+lambda)*exp(-lambda) -\u003e 0, escape exponentially suppressed",
+      "T -\u003e 0: v_th -\u003e 0 and lambda -\u003e infinity, flux -\u003e 0",
+      "n_exo = 0: flux = 0",
+      "quad integration may struggle for extremely large lambda where integrand underflows"
+    ]
+  },
+  {
+    "function_name": "chapman_layer_peak_density",
+    "function_context": "Computes the equilibrium peak electron number density of an alpha-Chapman ionospheric layer in photochemical (production-loss) balance, n_e_max = sqrt(q_max/alpha), for quadratic recombination loss.",
+    "params": {
+      "alpha_recomb": {
+        "precise_description": "Effective recombination (loss) coefficient for the quadratic loss term L = alpha*n_e^2, governing dissociative/radiative electron-ion recombination, in m^3 s^-1 (volumetric rate coefficient). Positive and mildly temperature-dependent; the defining parameter of an alpha-Chapman quadratic-loss layer.",
+        "canonical_names": [
+          "recombination coefficient alpha",
+          "effective dissociative recombination rate"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the linear-loss rate beta (s^-1) of a beta-Chapman layer",
+          "not the ionization rate",
+          "not the attachment coefficient",
+          "not the diffusion coefficient",
+          "not the Saha ionization fraction"
+        ],
+        "valid_range": {
+          "min": 1e-14,
+          "max": 1e-11,
+          "note": "m^3 s^-1; typical ionospheric dissociative recombination ~1e-13"
+        },
+        "edge_range": {
+          "min": 1e-16,
+          "max": 1e-10,
+          "note": "radiative (slow) to fast dissociative recombination"
+        },
+        "invalid_conditions": [
+          "alpha \u003c= 0 (division/sqrt undefined or negative)"
+        ]
+      },
+      "q_ionization": {
+        "precise_description": "Peak photoionization production rate q at the Chapman production maximum, the number of ion-electron pairs created per unit volume per unit time, in m^-3 s^-1. The source term in the production-loss balance; proportional to solar EUV/X-ray flux and largest at small solar zenith angle near unit optical depth.",
+        "canonical_names": [
+          "ionization production rate q",
+          "Chapman production maximum q_max"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the resulting electron density n_e",
+          "not the recombination loss rate L",
+          "not the photon flux itself",
+          "not the column ionization rate",
+          "not the heating rate"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 1000000000000,
+          "note": "m^-3 s^-1; ionospheric production rates"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 100000000000000,
+          "note": "deep night residual to intense flare ionization"
+        },
+        "invalid_conditions": [
+          "q \u003c 0 (negative production unphysical; q=0 gives n_e=0)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Photochemical (production-loss) equilibrium with quadratic loss, valid in the E and F1 regions; breaks down in the diffusion-dominated F2 region where ambipolar transport and beta-Chapman linear loss dominate.",
+        "binding": "hard",
+        "variables_bound": [
+          "q_ionization",
+          "alpha_recomb"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume local photochemical equilibrium with quadratic (alpha-Chapman) loss, not diffusion-dominated F2 transport? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Quasi-neutrality n_e approx n_i and a single dominant ion species are assumed.",
+        "binding": "hard",
+        "variables_bound": [
+          "q_ionization",
+          "alpha_recomb"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was quasi-neutrality (n_e = n_i) with a single dominant ion species assumed? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "q in m^-3 s^-1 and alpha in m^3 s^-1 so that sqrt(q/alpha) has units of m^-3 (number density).",
+        "binding": "hard",
+        "variables_bound": [
+          "q_ionization",
+          "alpha_recomb"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "q_ionization \u003e= 0 and alpha_recomb \u003e 0",
+        "judge_rubric": "Are q nonnegative and alpha strictly positive so the square root is real? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "q = 0: n_e_max = 0 (no ionization)",
+      "alpha -\u003e 0: n_e_max -\u003e infinity (no loss, unbounded buildup)",
+      "q \u003c 0 or alpha \u003c 0: sqrt of negative -\u003e NaN/complex",
+      "very large q (flare): density rises only as sqrt(q)"
+    ]
+  },
+  {
+    "function_name": "magnetopause_distance",
+    "function_context": "Computes the dimensionless subsolar magnetopause standoff distance in planetary radii from bare Chapman-Ferraro dipole pressure balance, R_mp/R_p = (B^2/(2*mu_0*n*m_p*v^2))^(1/6), omitting the compression and 1/2 ram factors.",
+    "params": {
+      "B_planet": {
+        "precise_description": "Planetary surface (equatorial) magnetic dipole field strength in tesla. Sets the surface magnetic pressure B^2/(2*mu_0) which falls as (R_p/r)^6; appears squared so standoff scales as B^(1/3). Sign/orientation is irrelevant to pressure balance.",
+        "canonical_names": [
+          "surface equatorial dipole field B_0",
+          "B_planet"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the interplanetary magnetic field (IMF) of the solar wind",
+          "not the field at the magnetopause itself",
+          "not the magnetic dipole moment",
+          "not the magnetosheath field"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.01,
+          "note": "T; Mercury ~3e-7 to Jupiter ~4e-4"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.1,
+          "note": "weakly magnetized bodies to magnetic stars"
+        },
+        "invalid_conditions": [
+          "B_planet = 0 (no magnetosphere, standoff undefined/zero)"
+        ]
+      },
+      "n_sw": {
+        "precise_description": "Solar wind proton number density at the planet, in particles per cubic metre (SI). Combined with proton mass m_p gives mass density rho = n_sw*m_p for the ram pressure; enters linearly so standoff scales as n_sw^(-1/6).",
+        "canonical_names": [
+          "solar wind number density n_sw"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetospheric plasma density",
+          "not the electron density (assumed equal in pure-proton plasma)",
+          "not in cm^-3 (this is SI m^-3)",
+          "not the mass density rho"
+        ],
+        "valid_range": {
+          "min": 100000,
+          "max": 100000000,
+          "note": "m^-3; nominal solar wind at 1 AU ~5e6"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 10000000000,
+          "note": "rarefied high-speed streams to dense CME sheaths"
+        },
+        "invalid_conditions": [
+          "n_sw \u003c= 0"
+        ]
+      },
+      "v_sw": {
+        "precise_description": "Solar wind bulk flow speed in m/s. Squared in the ram pressure n_sw*m_p*v_sw^2 so the standoff scales as v_sw^(-1/3); the positive magnitude of the radial outflow.",
+        "canonical_names": [
+          "solar wind speed v_sw"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the Alfven speed",
+          "not the sound/fast-magnetosonic speed",
+          "not the thermal speed",
+          "not the spacecraft velocity",
+          "not the magnetosheath flow speed"
+        ],
+        "valid_range": {
+          "min": 250000,
+          "max": 1000000,
+          "note": "m/s; slow ~400 km/s to fast ~800 km/s wind"
+        },
+        "edge_range": {
+          "min": 100000,
+          "max": 3000000,
+          "note": "very slow streams to extreme CME shock speeds"
+        },
+        "invalid_conditions": [
+          "v_sw \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Bare dipole-vs-ram pressure balance omitting the Chapman-Ferraro compression factor (~2.44) and the conventional 1/2 ram-pressure prefactor; a refined estimate multiplies by ~1.16 and uses 0.5*rho*v^2.",
+        "binding": "soft",
+        "variables_bound": [
+          "B_planet",
+          "n_sw",
+          "v_sw"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the bare dipole pressure balance (no 1/2 ram factor, no compression factor) consistent with this routine? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Pure-proton solar wind plasma (rho = n*m_p), neglecting helium and heavier-ion mass loading.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_sw",
+          "v_sw"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the solar wind treated as pure protons (no helium mass correction)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Subsolar (nose) standoff only; assumes an intrinsic planetary dipole field and a supersonic solar wind forming a bow shock upstream.",
+        "binding": "hard",
+        "variables_bound": [
+          "B_planet",
+          "v_sw"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the computed distance the subsolar (nose) standoff for a dipole-magnetized planet? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "B_planet -\u003e 0: standoff -\u003e 0 (no magnetosphere, solar wind reaches surface)",
+      "n_sw or v_sw -\u003e 0: P_dyn -\u003e 0, standoff -\u003e infinity (no compression)",
+      "1/6 power makes the result very weakly sensitive to large swings in n and v",
+      "negative inputs yield complex/NaN from fractional power"
+    ]
+  },
+  {
+    "function_name": "kepler_orbital_elements_from_state",
+    "function_context": "Computes the Keplerian orbital semi-major axis a from instantaneous orbital radius and speed via the vis-viva specific-energy relation, a = -G*M/(2*epsilon) with epsilon = v^2/2 - G*M/r.",
+    "params": {
+      "M_central": {
+        "precise_description": "Mass of the dominant central body (Sun, planet, or star) in kilograms, in the test-mass limit M_central \u003e\u003e orbiter mass. Sets the standard gravitational parameter mu = G*M_central scaling both potential energy and the resulting semi-major axis.",
+        "canonical_names": [
+          "central body mass M",
+          "primary mass"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not the orbiter/test-particle mass m",
+          "not the total system mass M+m (test-mass limit assumed)",
+          "not the reduced mass",
+          "not the gravitational parameter mu itself (mu = G*M)"
+        ],
+        "valid_range": {
+          "min": 100000000000000000000,
+          "max": 1e+32,
+          "note": "kg; small moons to massive stars"
+        },
+        "edge_range": {
+          "min": 10000000000,
+          "max": 1e+41,
+          "note": "asteroids to supermassive black holes"
+        },
+        "invalid_conditions": [
+          "M_central \u003c= 0 (negative mass unphysical)"
+        ]
+      },
+      "r_vec": {
+        "precise_description": "Radial distance (orbital radius), the magnitude |r| of the position vector from the central body's centre to the orbiter, in metres. Enters the specific potential energy -mu/r; despite the _vec name the code uses it as a scalar magnitude.",
+        "canonical_names": [
+          "orbital radius r",
+          "position magnitude |r|"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the semi-major axis a (the output)",
+          "not the periapsis or apoapsis distance specifically",
+          "not a vector (used as scalar magnitude despite the name)",
+          "not the radius of the central body"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 100000000000000,
+          "note": "m; low orbits to outer solar system distances"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 1000000000000000000,
+          "note": "near-surface to interstellar separations"
+        },
+        "invalid_conditions": [
+          "r_vec \u003c= 0 (division by zero / unphysical position)"
+        ]
+      },
+      "v_vec": {
+        "precise_description": "Orbital speed, the magnitude |v| of the instantaneous velocity vector, in m/s. Enters the specific kinetic energy v^2/2; circular speed sqrt(mu/r) gives a=r, escape speed sqrt(2*mu/r) gives the parabolic boundary. Used as a scalar magnitude despite the _vec name.",
+        "canonical_names": [
+          "orbital speed v",
+          "velocity magnitude |v|"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the circular orbital velocity specifically",
+          "not the escape velocity",
+          "not the radial velocity component only",
+          "not a vector (used as scalar magnitude)",
+          "not the angular velocity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 300000,
+          "note": "m/s; bound orbital speeds well below c"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "slow distant orbits to fast close-in/hyperbolic encounters"
+        },
+        "invalid_conditions": [
+          "v_vec \u003c 0 (speed magnitude must be nonnegative)",
+          "v_vec \u003e= c (relativistic; Newtonian model invalid)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Newtonian point-mass (or spherically symmetric) two-body gravity with no third-body, oblateness (J2), drag, radiation pressure, or relativistic corrections.",
+        "binding": "hard",
+        "variables_bound": [
+          "M_central",
+          "r_vec",
+          "v_vec"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an unperturbed Newtonian two-body Keplerian orbit (no J2, drag, third-body, or relativity)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Test-mass limit: orbiter mass negligible versus M_central, so mu = G*M_central rather than G*(M+m).",
+        "binding": "soft",
+        "variables_bound": [
+          "M_central"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the orbiter mass neglected relative to the central mass (test-mass approximation)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Specific orbital energy epsilon = v^2/2 - mu/r must be nonzero; epsilon = 0 (exact parabolic escape) makes a -\u003e infinity (division by zero).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "M_central",
+          "r_vec",
+          "v_vec"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(0.5*v_vec**2 - 6.674e-11*M_central/r_vec) \u003e 0",
+        "judge_rubric": "Is the specific orbital energy nonzero (not exactly parabolic)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "epsilon = 0 (v = escape speed sqrt(2*mu/r)): a -\u003e +/-infinity (parabolic boundary, division by zero)",
+      "epsilon \u003c 0 (bound): a \u003e 0 elliptical, equals r at circular orbit",
+      "epsilon \u003e 0 (unbound): a \u003c 0 hyperbolic",
+      "r_vec -\u003e 0: potential term diverges, epsilon -\u003e -infinity, a -\u003e 0",
+      "v_vec = 0: epsilon = -mu/r, a = r/2 (degenerate radial fall)"
+    ]
+  }
+]

@@ -1,0 +1,725 @@
+[
+  {
+    "function_name": "fama_macbeth_cross_sectional_regression",
+    "function_context": "Performs the Fama-MacBeth (1973) two-pass cross-sectional regression procedure to estimate risk premia: in the second pass, asset returns are regressed cross-sectionally on pre-estimated factor betas at each time period, and the resulting time series of estimated risk premia (lambdas) are averaged to obtain point estimates and Fama-MacBeth standard errors.",
+    "params": {
+      "betas_panel": {
+        "precise_description": "An N × K matrix of pre-estimated factor loadings (betas) for N assets on K risk factors, typically obtained from a first-pass time-series regression of each asset's returns on factor returns. These betas are treated as fixed regressors in every cross-sectional regression at each time t. In the CAPM context (K=1), each row is a single asset's market beta; in a multifactor model (e.g., Fama-French), each row contains the asset's sensitivities to each factor.",
+        "canonical_names": [
+          "factor betas",
+          "factor loadings",
+          "risk factor sensitivities",
+          "first-pass betas"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the returns of the factors themselves (which are time-varying market observables)",
+          "not the estimated risk premia (lambdas), which are the output of the cross-sectional regression",
+          "not portfolio weights",
+          "not the residuals from the first-pass time-series regression",
+          "not the cross-sectional regression coefficients"
+        ],
+        "valid_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Typical factor betas for equities range from -2 to 3, but extreme values possible for leveraged or hedged portfolios"
+        },
+        "edge_range": {
+          "min": -50,
+          "max": 50,
+          "note": "Highly leveraged or synthetic instruments could have extreme betas"
+        },
+        "invalid_conditions": [
+          "Array has fewer rows (N) than columns (K)+1, making cross-sectional regression underdetermined",
+          "Contains NaN or infinite values",
+          "All betas identical across assets (no cross-sectional variation)"
+        ]
+      },
+      "returns_panel": {
+        "precise_description": "A T × N matrix of asset returns where T is the number of time periods and N is the number of assets. Each row t contains the cross-section of returns for all N assets at time t. These are the dependent variables in the cross-sectional regressions. Typically excess returns (returns minus the risk-free rate) when testing asset pricing models like the CAPM, as described in Fama and MacBeth (1973) and referenced in Rachev et al. (Ch. 5) for tests of the CAPM.",
+        "canonical_names": [
+          "cross-sectional returns",
+          "asset returns panel",
+          "excess returns panel"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not factor returns (which are the returns on the risk factors themselves)",
+          "not the betas (factor loadings) used as regressors",
+          "not cumulative returns or price levels",
+          "not a single asset's time series of returns (that would be a column, not the full panel)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 5,
+          "note": "Single-period returns for equities; -100% to +500% covers most cases for monthly/daily data"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 100,
+          "note": "Extreme returns possible during crises or for highly volatile assets"
+        },
+        "invalid_conditions": [
+          "Number of columns N does not match number of rows in betas_panel",
+          "Contains NaN values",
+          "T \u003c 2 (need at least two time periods to compute standard errors)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The number of assets N (columns of returns_panel) must equal the number of rows in betas_panel, so that each asset's return can be matched to its factor betas in the cross-sectional regression.",
+        "binding": "hard",
+        "variables_bound": [
+          "betas_panel",
+          "returns_panel"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Fama-MacBeth procedure assumes betas are estimated in a prior first-pass time-series regression and are treated as known constants in the second-pass cross-sectional regressions. This introduces an errors-in-variables problem (Shanken correction may be needed) that is not addressed in this implementation.",
+        "binding": "soft",
+        "variables_bound": [
+          "betas_panel"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Standard errors are computed as the cross-temporal standard deviation of the lambda estimates divided by sqrt(T), which assumes the time-series of lambdas are approximately i.i.d. This is the classic Fama-MacBeth standard error and does not apply Newey-West or other HAC corrections for serial correlation in the lambda estimates.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns_panel"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This procedure is designed for testing cross-sectional asset pricing models (CAPM, APT, Fama-French) where the null hypothesis is that factor betas explain cross-sectional variation in expected returns. The intercept lambda_0 should be zero (or equal to the risk-free rate) under the null of a correctly specified model.",
+        "binding": "soft",
+        "variables_bound": [
+          "betas_panel",
+          "returns_panel"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The design matrix X includes an intercept column (ones) prepended to betas_panel, so the output lambda_mean has K+1 elements: lambda_mean[0] is the estimated intercept (pricing error) and lambda_mean[1:] are the estimated risk premia for each factor.",
+        "binding": "hard",
+        "variables_bound": [
+          "betas_panel"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If T=1, lambda_se involves division by sqrt(1)=1 and ddof=1 yields std of 0/NaN for a single observation, producing undefined t-statistics.",
+      "If all assets have identical betas, the cross-sectional regression is collinear and np.linalg.lstsq will return a least-norm solution but risk premia will be meaningless.",
+      "If N \u003c= K+1, the cross-sectional regression is exactly determined or underdetermined, yielding perfect fit at each t but no meaningful cross-sectional test.",
+      "If betas are all zero for a factor, the corresponding lambda is unidentified."
+    ]
+  },
+  {
+    "function_name": "adf_unit_root_test",
+    "function_context": "Performs the Augmented Dickey-Fuller (ADF) test for a unit root in a univariate time series, testing the null hypothesis H₀: the series has a unit root (is non-stationary) against the alternative H₁: the series is stationary, as described in Rachev et al. (Ch. 7, pp. 244-250) and originally developed by Dickey and Fuller with augmentation lags to account for serial correlation in the residuals.",
+    "params": {
+      "max_lags": {
+        "precise_description": "The maximum number of lagged difference terms (Δy_{t-i}) to include in the ADF test regression to absorb serial correlation in the residuals. If set to None, the statsmodels implementation automatically selects the maximum lag based on the sample size (typically using the rule 12*(T/100)^{1/4}). The actual number of lags used is then chosen by an information criterion (AIC by default). As discussed in Rachev et al. (Ch. 7), proper lag selection is critical: too few lags leave serial correlation in residuals biasing the test, while too many lags reduce power.",
+        "canonical_names": [
+          "maximum lag order",
+          "maxlag",
+          "p_max",
+          "augmentation lags"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the actual number of lags used (which is selected by information criterion up to this maximum)",
+          "not the order of integration being tested",
+          "not the number of observations in the series",
+          "not the lag order of an ARMA model"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Typically 1 to ~20 for financial time series at daily or monthly frequency"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 500,
+          "note": "Very high lags possible for high-frequency data with persistent autocorrelation"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Exceeds T-2 where T is the series length (insufficient degrees of freedom)",
+          "Non-integer values (when not None)"
+        ]
+      },
+      "regression": {
+        "precise_description": "A string specifying the deterministic components included in the ADF test regression. 'c' includes only a constant (intercept), testing for stationarity around a non-zero mean; 'ct' includes a constant and a linear time trend, testing for trend-stationarity; 'ctt' includes a constant, linear trend, and quadratic trend; 'n' includes no deterministic terms, testing for stationarity around zero. The choice affects the critical values of the test, as tabulated by Dickey and Fuller. As noted in Rachev et al. (Ch. 7), including unnecessary deterministic terms reduces test power.",
+        "canonical_names": [
+          "deterministic terms",
+          "trend specification",
+          "regression type",
+          "test regression specification"
+        ],
+        "source_type": "assumed",
+        "economic_type": "indicator",
+        "is_not": [
+          "not a regression model object or fitted result",
+          "not the type of regression estimator (OLS vs GLS)",
+          "not the alternative hypothesis specification",
+          "not the information criterion used for lag selection"
+        ],
+        "valid_range": {
+          "note": "One of {'c', 'ct', 'ctt', 'n'}"
+        },
+        "edge_range": {
+          "note": "'ctt' is rarely used in practice; 'n' is appropriate only when the series is known to have zero mean under the alternative"
+        },
+        "invalid_conditions": [
+          "Any string not in {'c', 'ct', 'ctt', 'n'}",
+          "Numeric values"
+        ]
+      },
+      "time_series": {
+        "precise_description": "A one-dimensional array-like of observed values of a univariate time series, ordered chronologically, on which the ADF unit root test is performed. This is the raw series (e.g., log prices, interest rates, exchange rates) whose stationarity is being assessed. The ADF test regression is: Δy_t = α + βt + γy_{t-1} + Σδ_i Δy_{t-i} + ε_t, where γ=0 under the null of a unit root.",
+        "canonical_names": [
+          "time series",
+          "y_t",
+          "observed series"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the first-differenced series (the test internally computes differences)",
+          "not the residuals from a regression (though ADF can be applied to residuals in cointegration testing, here it is the raw input)",
+          "not a panel of multiple time series",
+          "not the test statistic itself"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued time series; financial series like log prices, yields, or returns"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extremely large values possible for nominal price series or hyperinflationary data"
+        },
+        "invalid_conditions": [
+          "Fewer than ~10 observations (insufficient for meaningful ADF test)",
+          "Contains NaN or infinite values",
+          "Constant series (zero variance)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "The ADF test has low power against near-unit-root alternatives and against fractionally integrated processes. Rejection of the null does not imply strong stationarity; failure to reject does not prove a unit root exists.",
+        "binding": "soft",
+        "variables_bound": [
+          "time_series"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Critical values for the ADF test are non-standard (not from the normal or chi-squared distribution) and depend on the 'regression' specification. They are tabulated by Dickey-Fuller and interpolated by statsmodels.",
+        "binding": "hard",
+        "variables_bound": [
+          "regression"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The series should not contain structural breaks, as these can cause the ADF test to fail to reject the unit root null even when the series is stationary within each regime.",
+        "binding": "soft",
+        "variables_bound": [
+          "time_series"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The number of usable observations (nobs) equals T - lags_used - 1, where T is the length of time_series. The test requires nobs to be sufficiently large for asymptotic critical values to be valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "time_series",
+          "max_lags"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If the series is constant (zero variance), the test statistic is undefined due to division by zero in the regression.",
+      "If max_lags is 0, the test reduces to the basic (non-augmented) Dickey-Fuller test, which may be biased if residuals are serially correlated.",
+      "If max_lags is very large relative to T, degrees of freedom become insufficient and the test loses power or fails.",
+      "For very short series (T \u003c 20), asymptotic critical values are unreliable.",
+      "If the series has a deterministic trend but regression='c' is used, the test may fail to reject the null spuriously."
+    ]
+  },
+  {
+    "function_name": "weighted_least_squares_wls",
+    "function_context": "Estimates a linear regression model using Weighted Least Squares (WLS), which addresses heteroskedasticity by weighting each observation inversely proportional to its error variance, yielding the BLUE estimator β̂ = (X'WX)⁻¹X'Wy when the weight matrix W correctly reflects the inverse of the error variance structure, as discussed in the context of GLS estimation in Rachev et al. (Ch. 3).",
+    "params": {
+      "X": {
+        "precise_description": "A 2D array-like of independent variable observations (the regressor matrix), where each row corresponds to an observation and each column to a predictor variable. The implementation automatically prepends a column of ones (constant/intercept term) via sm.add_constant, so the user should NOT include an intercept column. In financial econometrics, columns might represent factor exposures, macroeconomic variables, or firm characteristics.",
+        "canonical_names": [
+          "independent variables",
+          "regressor matrix",
+          "design matrix",
+          "explanatory variables"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the weight matrix W (which is a separate diagonal matrix)",
+          "not the dependent variable y",
+          "not the coefficient vector beta",
+          "not the instrument matrix Z used in IV estimation"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued regressors"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values possible; may cause numerical instability"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Number of rows does not match length of y",
+          "Perfectly collinear columns (singular X'WX)",
+          "User includes an intercept column (would create duplicate constant)"
+        ]
+      },
+      "weights": {
+        "precise_description": "A one-dimensional array-like of non-negative weights for each observation, where weight_i is ideally proportional to 1/Var(ε_i), the inverse of the error variance for observation i. In statsmodels WLS, the weight enters as: the model minimizes Σ w_i * (y_i - x_i'β)². If None, defaults to equal weights (equivalent to OLS). Larger weights give more influence to observations believed to have smaller error variance.",
+        "canonical_names": [
+          "WLS weights",
+          "regression weights",
+          "inverse variance weights",
+          "w_i"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not portfolio weights or asset allocation weights",
+          "not the diagonal elements of the hat matrix",
+          "not the residuals or squared residuals",
+          "not the coefficients of the regression",
+          "not frequency weights or sampling weights (though mathematically similar)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Must be non-negative; typically positive. Zero weight effectively drops the observation."
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Very large weights possible if some observations have very small estimated variance"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "All weights are zero",
+          "Length does not match length of y",
+          "Contains NaN or infinite values"
+        ]
+      },
+      "y": {
+        "precise_description": "A one-dimensional array-like of dependent variable observations (the regressand). Each element y_i is the observed value of the response variable for observation i. In financial applications, this could be asset returns, yield spreads, or any continuous variable being modeled as a linear function of the independent variables X.",
+        "canonical_names": [
+          "dependent variable",
+          "regressand",
+          "response variable",
+          "y"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the fitted/predicted values from the regression",
+          "not the residuals (y - X*beta)",
+          "not the weights used in the WLS estimation",
+          "not the independent variables"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued observations; scale depends on the application"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values possible for unscaled financial variables"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Length does not match number of rows in X",
+          "Zero-length array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The implementation automatically adds a constant (intercept) column to X via sm.add_constant. If X already contains a constant column, this will create perfect multicollinearity and the regression will fail or produce unreliable results.",
+        "binding": "hard",
+        "variables_bound": [
+          "X"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In statsmodels WLS, the weights parameter represents w_i directly (not 1/w_i). The model minimizes Σ w_i*(y_i - x_i'β)², so larger weights mean MORE influence, consistent with w_i = 1/σ²_i where σ²_i is the error variance of observation i.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "WLS produces the BLUE (Best Linear Unbiased Estimator) only if the weights correctly specify the relative error variances. If the heteroskedasticity structure is misspecified, WLS is still consistent but not efficient, and standard errors may be incorrect.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "When weights is None, the function defaults to uniform weights (all ones), making WLS equivalent to OLS.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If weights is None, the function defaults to OLS (all weights equal to 1).",
+      "If any weight is zero, that observation is effectively excluded from the estimation.",
+      "If weights vary by many orders of magnitude, numerical instability may occur in (X'WX)⁻¹.",
+      "If X has fewer observations than parameters (after adding constant), the system is underdetermined.",
+      "If all y values are identical, the regression coefficients on X will be zero with the intercept equal to that constant value."
+    ]
+  },
+  {
+    "function_name": "instrumental_variables_over_2sls",
+    "function_context": "Implements the Two-Stage Least Squares (2SLS) instrumental variables estimator, which projects the endogenous regressors X onto the column space of instruments Z in the first stage, then regresses y on the projected X in the second stage, yielding β̂ = (X'P_Z X)⁻¹ X'P_Z y where P_Z = Z(Z'Z)⁻¹Z' is the projection matrix onto the instrument space.",
+    "params": {
+      "X": {
+        "precise_description": "An n × k matrix of endogenous regressors (explanatory variables) that are potentially correlated with the structural error term ε. These are the variables whose coefficients β are being estimated. In the 2SLS procedure, X is projected onto the instrument space Z in the first stage. Note: this implementation does NOT automatically add a constant; if an intercept is desired, it must be included in X (and correspondingly in Z).",
+        "canonical_names": [
+          "endogenous regressors",
+          "endogenous variables",
+          "X",
+          "right-hand-side variables"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the instrument matrix Z (which must be exogenous)",
+          "not the dependent variable y",
+          "not the first-stage fitted values X̂ = P_Z X",
+          "not the coefficient vector β"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued regressors"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values may cause numerical issues in matrix inversion"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Number of rows does not match length of y",
+          "More columns k than instruments l in Z (under-identification)",
+          "Perfectly collinear columns"
+        ]
+      },
+      "Z": {
+        "precise_description": "An n × l instrument matrix where l ≥ k (the number of endogenous regressors). Each column is an instrumental variable that must satisfy two conditions: (1) relevance—correlated with the endogenous regressors X (Cov(Z,X) ≠ 0), and (2) exogeneity—uncorrelated with the structural error ε (Cov(Z,ε) = 0). When l = k the model is exactly identified; when l \u003e k it is over-identified. The projection matrix P_Z = Z(Z'Z)⁻¹Z' is computed from this matrix.",
+        "canonical_names": [
+          "instrument matrix",
+          "instruments",
+          "instrumental variables",
+          "Z",
+          "excluded instruments"
+        ],
+        "source_type": "assumed",
+        "economic_type": "array",
+        "is_not": [
+          "not the endogenous regressors X (instruments must be exogenous)",
+          "not the dependent variable y",
+          "not the projection matrix P_Z (which is derived from Z)",
+          "not the weight matrix in GMM estimation"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued instruments"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values may cause numerical issues"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Number of rows does not match length of y",
+          "Fewer columns l than columns k in X (under-identification)",
+          "Z'Z is singular (collinear instruments)",
+          "Instruments are uncorrelated with X (weak instruments)"
+        ]
+      },
+      "y": {
+        "precise_description": "A one-dimensional array of n observations of the dependent variable in the structural equation y = Xβ + ε, where some or all regressors in X are endogenous (correlated with ε). In financial applications, y might be asset returns, prices, or other outcomes where OLS would be biased due to simultaneity or omitted variable bias.",
+        "canonical_names": [
+          "dependent variable",
+          "regressand",
+          "response variable",
+          "y"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the fitted values from the 2SLS regression",
+          "not the endogenous regressors X",
+          "not the instruments Z",
+          "not the first-stage predicted values of X"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued dependent variable"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values possible for unscaled financial data"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Length does not match number of rows in X and Z",
+          "Zero-length array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The order condition for identification requires l ≥ k, i.e., the number of instruments must be at least as large as the number of endogenous regressors. When l = k, the estimator is exactly identified and equivalent to indirect least squares; when l \u003e k, it is over-identified.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "Z"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The rank condition requires that Z'X has rank k (full column rank of X), ensuring that the instruments are sufficiently correlated with the endogenous regressors. Weak instruments (low correlation) lead to biased and inconsistent 2SLS estimates.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "Z"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This implementation does not add a constant term. If the structural model includes an intercept, a column of ones must be included in both X and Z.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "Z"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The implementation computes P_Z = Z(Z'Z)⁻¹Z' directly, which requires Z'Z to be invertible. This fails if instruments are perfectly collinear.",
+        "binding": "hard",
+        "variables_bound": [
+          "Z"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "2SLS is consistent but not efficient when errors are heteroskedastic. For efficient estimation under heteroskedasticity, GMM with an optimal weight matrix should be used instead.",
+        "binding": "soft",
+        "variables_bound": [
+          "y",
+          "X",
+          "Z"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If l = k (exact identification), 2SLS reduces to simple IV and the projection P_Z X perfectly spans X's column space projected onto Z.",
+      "If Z'Z is singular (collinear instruments), np.linalg.inv will raise a LinAlgError.",
+      "If X'P_Z X is singular (instruments do not identify all endogenous regressors), np.linalg.inv will fail.",
+      "If n is very small relative to l, the projection matrix P_Z approaches the identity and 2SLS approaches OLS, losing the IV correction.",
+      "The implementation transposes X and Z if they appear to be row vectors (shape[0]==1 and shape[1]\u003e1), which is a convenience but may mask dimensionality errors."
+    ]
+  },
+  {
+    "function_name": "gmm_moment_condition",
+    "function_context": "Implements a two-step Generalized Method of Moments (GMM) estimator for the linear model y = Xθ + ε with instrument matrix Z, where the moment conditions are E[Z'ε] = 0; the first step uses 2SLS (identity-like weighting via (Z'Z)⁻¹), then constructs the optimal weight matrix from first-step residuals as the inverse of the estimated long-run variance of the moment conditions, and re-estimates θ, also computing the Hansen J-statistic for overidentification.",
+    "params": {
+      "X": {
+        "precise_description": "An N × K matrix of endogenous regressors (right-hand-side variables) in the structural equation y = Xθ + ε. These variables may be correlated with the error term ε, necessitating the use of instruments Z and GMM estimation rather than OLS. The parameter vector θ has K elements corresponding to the K columns of X. If an intercept is desired, it must be explicitly included as a column of ones.",
+        "canonical_names": [
+          "endogenous regressors",
+          "endogenous variables",
+          "regressor matrix"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the instrument matrix Z",
+          "not the dependent variable y",
+          "not the estimated coefficient vector θ",
+          "not the moment condition matrix Z'ε"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued regressors"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values may cause numerical instability"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Number of rows does not match length of y",
+          "More columns K than columns L in Z (under-identification)",
+          "Perfectly collinear columns"
+        ]
+      },
+      "Z": {
+        "precise_description": "An N × L instrument matrix where L ≥ K, containing variables that satisfy the GMM moment conditions E[Z'(y - Xθ)] = 0. Each instrument must be exogenous (uncorrelated with ε) and relevant (correlated with X). When L \u003e K, the model is over-identified and the Hansen J-statistic tests the validity of the over-identifying restrictions. The optimal weight matrix is constructed as the inverse of Ŝ = (1/N) Σ (z_t * ε̂_t)(z_t * ε̂_t)', which is the estimated variance of the sample moment conditions.",
+        "canonical_names": [
+          "instrument matrix",
+          "instruments",
+          "instrumental variables",
+          "moment condition variables"
+        ],
+        "source_type": "assumed",
+        "economic_type": "array",
+        "is_not": [
+          "not the endogenous regressors X",
+          "not the weight matrix W in the GMM objective (which is derived from Z and residuals)",
+          "not the dependent variable y",
+          "not the optimal weighting matrix S⁻¹"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued instruments"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values may cause numerical issues in matrix inversions"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Number of rows does not match length of y",
+          "Fewer columns L than columns K in X (under-identification)",
+          "Z'Z is singular",
+          "Estimated S matrix is singular (degenerate moment conditions)"
+        ]
+      },
+      "y": {
+        "precise_description": "A one-dimensional array of N observations of the dependent variable in the linear structural equation y = Xθ + ε. This is the variable whose relationship to the endogenous regressors X is being estimated via GMM moment conditions E[Z'(y - Xθ)] = 0. In financial applications, this could be asset returns in an asset pricing test or any outcome variable in a structural model.",
+        "canonical_names": [
+          "dependent variable",
+          "regressand",
+          "response variable"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the endogenous regressors X",
+          "not the instruments Z",
+          "not the GMM residuals (y - Xθ̂)",
+          "not the moment conditions g(z_t, θ)"
+        ],
+        "valid_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Any real-valued dependent variable"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Extreme values possible for unscaled data"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Length does not match number of rows in X and Z",
+          "Zero-length array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The order condition L ≥ K must hold for identification. When L = K (exact identification), the J-statistic is zero by construction and the GMM estimator coincides with 2SLS/IV.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "Z"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The J-statistic = N * ḡ' Ŝ⁻¹ ḡ is asymptotically distributed as χ²(L-K) under the null that all moment conditions are valid. A large J-statistic indicates misspecification or invalid instruments.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "Z",
+          "y"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The optimal weight matrix Ŝ is estimated using first-step residuals without HAC (Newey-West) correction, assuming the moment conditions are serially uncorrelated. For time-series data with autocorrelated errors, this may produce inconsistent standard errors.",
+        "binding": "soft",
+        "variables_bound": [
+          "Z",
+          "y"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Instruments must satisfy both the relevance condition (Cov(Z,X) ≠ 0, i.e., rank(Z'X) = K) and the exclusion restriction (Cov(Z,ε) = 0). Weak instruments lead to biased GMM estimates with poor finite-sample properties.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "Z"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Standard errors are computed as sqrt(diag((X'Z Ŝ⁻¹ Z'X / N)⁻¹) / N), which is the asymptotic variance of the two-step GMM estimator under correct specification.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "Z",
+          "y"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When L = K (exact identification), the J-statistic is numerically zero (or near-zero due to floating point) and the two-step GMM reduces to 2SLS.",
+      "If the estimated S matrix is singular (e.g., due to collinear instruments or degenerate residuals), np.linalg.inv(S) will fail.",
+      "If N is small relative to L, the S matrix estimate is noisy and may be near-singular, leading to unstable second-step estimates.",
+      "If all residuals from the first step are zero (perfect fit), S is a zero matrix and inversion fails.",
+      "If instruments are weak (low correlation with X), the first-step IV estimates are biased toward OLS, contaminating the optimal weight matrix and second-step estimates."
+    ]
+  }
+]

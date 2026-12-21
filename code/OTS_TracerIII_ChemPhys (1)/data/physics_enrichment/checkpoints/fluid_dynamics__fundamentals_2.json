@@ -1,0 +1,981 @@
+[
+  {
+    "function_name": "mass_conservation_incompressible",
+    "function_context": "Computes the local divergence of a 3D Cartesian velocity field, div(V)=du/dx+dv/dy+dw/dz, at a single point by adaptive numerical differentiation of three velocity-component callables, serving as the incompressible-continuity (solenoidal) diagnostic.",
+    "params": {
+      "h": {
+        "precise_description": "Initial finite-difference step length in metres seeding scipy's adaptive error-controlled derivative routine; it is a starting spatial scale, not the final step, since the algorithm refines it. Should be small relative to the velocity field's spatial variation scale.",
+        "canonical_names": [
+          "finite-difference step h",
+          "step size delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale of the flow (purely numerical)",
+          "not the boundary-layer thickness",
+          "not the grid spacing of a mesh (it is a per-call differentiation seed)",
+          "not the evaluation point coordinate"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "small positive step in metres relative to field variation"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "very small risks roundoff cancellation; large risks truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite",
+          "h comparable to or larger than the field's variation length"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 sequence (x,y,z) in metres giving the spatial location at which the local divergence is evaluated; it is the base point about which each adaptive finite-difference stencil is centered. It is a physical position, not a displacement.",
+        "canonical_names": [
+          "evaluation position (x,y,z)",
+          "field point r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity or displacement vector",
+          "not a time coordinate",
+          "not a normalized/dimensionless coordinate",
+          "not a material-particle label (this is an Eulerian field point)"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any finite Cartesian coordinates in metres within the domain of the callables"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "far-field locations where callables remain defined"
+        },
+        "invalid_conditions": [
+          "non-finite coordinates",
+          "point outside the domain where u,v,w are defined",
+          "length != 3"
+        ]
+      },
+      "u": {
+        "precise_description": "Callable u(x,y,z)-\u003efloat returning the x-component of the fluid velocity field in m/s; it is differentiated only with respect to x to form the du/dx term of the divergence. Represents the Eulerian Cartesian velocity component along x.",
+        "canonical_names": [
+          "velocity x-component u",
+          "u(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the speed magnitude |V|",
+          "not a vorticity or potential",
+          "not the y- or z-component",
+          "not a momentum (no density factor)"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "any finite speed below light speed; typically \u003c\u003c speed of sound for incompressible validity"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "high-speed flows where compressibility may matter"
+        },
+        "invalid_conditions": [
+          "non-differentiable / discontinuous callable",
+          "returns non-finite values",
+          "|u| \u003e c"
+        ]
+      },
+      "v": {
+        "precise_description": "Callable v(x,y,z)-\u003efloat returning the y-component of the fluid velocity field in m/s; differentiated only with respect to y to form the dv/dy term of the divergence.",
+        "canonical_names": [
+          "velocity y-component v",
+          "v(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the x- or z-component",
+          "not kinematic viscosity nu",
+          "not specific volume",
+          "not the speed magnitude"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "any finite speed below light speed"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "high-speed flows"
+        },
+        "invalid_conditions": [
+          "non-differentiable callable",
+          "returns non-finite values",
+          "|v| \u003e c"
+        ]
+      },
+      "w": {
+        "precise_description": "Callable w(x,y,z)-\u003efloat returning the z-component of the fluid velocity field in m/s; differentiated only with respect to z to form the dw/dz term of the divergence.",
+        "canonical_names": [
+          "velocity z-component w",
+          "w(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the x- or y-component",
+          "not the out-of-plane vorticity omega_z",
+          "not a vertical coordinate z",
+          "not the speed magnitude"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "any finite speed below light speed"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "high-speed flows"
+        },
+        "invalid_conditions": [
+          "non-differentiable callable",
+          "returns non-finite values",
+          "|w| \u003e c"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Velocity field must be smooth and differentiable in a neighborhood of the evaluation point for finite differencing to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "v",
+          "w",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied velocity field continuously differentiable (C1) at the evaluation point? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Incompressible idealization requires low Mach number (Ma \u003c\u003c 1, typically below ~0.3) with negligible acoustic/thermodynamic density changes; a zero result certifies continuity.",
+        "binding": "soft",
+        "variables_bound": [
+          "u",
+          "v",
+          "w"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the analysis treat the flow as low-Mach incompressible (Ma\u003c0.3) so that div(V)=0 represents mass conservation? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Continuum hypothesis: the field point and step h are far above molecular mean-free-path scales.",
+        "binding": "soft",
+        "variables_bound": [
+          "h",
+          "point"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the continuum hypothesis valid (length scales \u003e\u003e mean free path)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Exactly solenoidal field returns 0 (machine-precision noise possible from finite differencing).",
+      "Step h too small leads to floating-point cancellation; too large leads to truncation bias.",
+      "Non-smooth or discontinuous velocity callable yields ill-defined/diverging derivative estimates.",
+      "Strongly compressible (high-Mach) flows produce a physically nonzero divergence that no longer equals zero."
+    ]
+  },
+  {
+    "function_name": "kinematic_viscosity",
+    "function_context": "Computes kinematic viscosity (momentum diffusivity) nu = mu/rho in m^2/s as the ratio of dynamic viscosity to mass density of a Newtonian single-phase fluid.",
+    "params": {
+      "mu_visc": {
+        "precise_description": "Dynamic (absolute, shear) viscosity mu of the fluid in pascal-seconds (Pa*s = kg/(m*s)), the proportionality constant in Newton's law tau = mu*(du/dy) relating shear stress to velocity gradient. It is the numerator of the ratio and directly scales nu; strongly temperature dependent.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "absolute viscosity mu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not kinematic viscosity nu (that is the result, m^2/s)",
+          "not bulk/second viscosity",
+          "not the shear stress tau",
+          "not a turbulent eddy viscosity"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "gases ~1e-5, water ~1e-3, heavy oils/honey up to ~10-1e3 Pa*s"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 1000000000000,
+          "note": "superfluid-near-zero limits to glassy/tar viscosities"
+        },
+        "invalid_conditions": [
+          "mu_visc \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "rho": {
+        "precise_description": "Mass density rho of the fluid in kg/m^3, the mass per unit volume of local fluid that inertia must accelerate. It is the denominator, so nu falls as the fluid gets denser at fixed mu; pressure- and temperature-dependent via the equation of state.",
+        "canonical_names": [
+          "mass density rho",
+          "fluid density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not specific weight rho*g (N/m^3)",
+          "not relative density / specific gravity (dimensionless)",
+          "not number density",
+          "not a column or areal density"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 20000,
+          "note": "low-pressure gases ~0.01-1.2, liquids ~700-1400, mercury ~13600"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 200000,
+          "note": "rarefied gas to compressed/exotic fluids"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Density must be strictly positive and nonzero to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Newtonian fluid assumption: mu is independent of strain rate (no shear-thinning/thickening).",
+        "binding": "soft",
+        "variables_bound": [
+          "mu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the fluid treated as Newtonian (strain-rate-independent viscosity)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Both inputs must be at the same thermodynamic state (matched temperature and pressure) for nu to be physically meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu_visc",
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were mu and rho evaluated at the same temperature and pressure state? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho -\u003e 0 produces a diverging (infinite) kinematic viscosity.",
+      "mu_visc -\u003e 0 (inviscid/ideal-fluid limit) gives nu -\u003e 0.",
+      "Negative inputs are unphysical and would produce a negative diffusivity.",
+      "Gases counterintuitively yield higher nu than water despite lower mu because of much lower rho."
+    ]
+  },
+  {
+    "function_name": "total_head_fn",
+    "function_context": "Computes the total hydraulic head H = P/(rho*g) + v^2/(2g) + z in metres, the Bernoulli mechanical energy per unit weight summing pressure, velocity, and elevation heads.",
+    "params": {
+      "P_fl": {
+        "precise_description": "Static fluid pressure at the point in pascals (Pa = N/m^2); divided by specific weight rho*g it yields the pressure head P/(rho*g) in metres. May be gauge (for HGL relative to atmosphere) or absolute (for cavitation checks).",
+        "canonical_names": [
+          "static pressure P",
+          "fluid pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not stagnation/total pressure P0",
+          "not dynamic pressure (1/2)rho v^2",
+          "not the pressure head in metres (this is in Pa)",
+          "not a pressure difference"
+        ],
+        "valid_range": {
+          "min": -100000,
+          "max": 100000000,
+          "note": "gauge can be negative (suction); absolute must be \u003e=0"
+        },
+        "edge_range": {
+          "min": -101300,
+          "max": 1000000000,
+          "note": "near vacuum to high-pressure systems"
+        },
+        "invalid_conditions": [
+          "absolute pressure \u003c 0",
+          "non-finite value"
+        ]
+      },
+      "g_fl": {
+        "precise_description": "Gravitational acceleration in m/s^2, defaulting to standard gravity 9.80665; it appears in both the pressure-head and velocity-head denominators and implicitly sets the specific weight rho*g. Adjust for other planetary bodies or microgravity.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "standard gravity g0"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a flow acceleration dv/dt",
+          "not the specific weight rho*g (N/m^3)",
+          "not a gravitational potential",
+          "not a body-force per unit volume"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 30,
+          "note": "planetary surface gravities (Moon ~1.62, Earth 9.81, Jupiter ~24.8)"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 100,
+          "note": "microgravity to high effective acceleration in centrifuges/accelerating frames"
+        },
+        "invalid_conditions": [
+          "g_fl \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "rho_fl": {
+        "precise_description": "Fluid mass density in kg/m^3, assumed constant for incompressible flow; it sets the specific weight gamma = rho*g that converts pressure to head and weights the inertial term. Water ~1000, air ~1.2.",
+        "canonical_names": [
+          "mass density rho",
+          "fluid density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not specific weight rho*g",
+          "not relative density (dimensionless)",
+          "not a dynamic viscosity",
+          "not a number density"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 20000,
+          "note": "gases ~1, liquids ~700-1400, mercury ~13600"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 200000,
+          "note": "rarefied gas to dense/exotic fluids"
+        },
+        "invalid_conditions": [
+          "rho_fl \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "v_fl": {
+        "precise_description": "Local flow speed (streamline velocity magnitude) in m/s; enters as the dynamic/velocity head v^2/(2g), so head varies quadratically with speed. Should be a cross-section-representative (mean) velocity.",
+        "canonical_names": [
+          "flow speed v",
+          "mean velocity"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a velocity component (this is the magnitude)",
+          "not the kinematic viscosity nu",
+          "not the celerity/wave speed",
+          "not the volumetric flow rate Q"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "typical liquid/gas pipe and channel speeds; only v^2 matters so sign irrelevant"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 340,
+          "note": "near sonic where incompressible Bernoulli breaks down"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "speeds where Mach \u003e ~0.3 invalidate incompressibility"
+        ]
+      },
+      "z_fl": {
+        "precise_description": "Elevation of the point above an arbitrary horizontal datum in metres; it is itself the elevation (potential) head z, gravitational potential energy per unit weight, added directly into H.",
+        "canonical_names": [
+          "elevation head z",
+          "geometric height z"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the pressure head P/(rho*g)",
+          "not the total head H (this is one term of it)",
+          "not a depth below a free surface",
+          "not a vertical velocity"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 10000,
+          "note": "relative to chosen datum; sign indicates above/below datum"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 100000,
+          "note": "deep subsurface to high-altitude systems"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Density and gravitational acceleration must be strictly positive to avoid division by zero in the head terms.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_fl",
+          "g_fl"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho_fl \u003e 0 and g_fl \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Bernoulli head validity: steady, incompressible, inviscid (frictionless), barotropic flow with gravity-only conservative body force; H constant along a streamline only under these assumptions.",
+        "binding": "soft",
+        "variables_bound": [
+          "P_fl",
+          "v_fl",
+          "z_fl",
+          "rho_fl",
+          "g_fl"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the flow treated as steady, incompressible, and inviscid (no friction/head loss) so that total head is the Bernoulli invariant? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "v_fl = 0 leaves only static + elevation head (stagnation/static condition).",
+      "rho_fl -\u003e 0 or g_fl -\u003e 0 makes the pressure and velocity heads diverge.",
+      "Negative gauge pressure reduces head and can indicate cavitation risk when absolute pressure nears vapor pressure.",
+      "All terms share units of metres so they sum directly without conversion."
+    ]
+  },
+  {
+    "function_name": "torricelli",
+    "function_context": "Computes the ideal efflux (jet) speed v = sqrt(2*g*h) of an inviscid incompressible liquid draining through a small orifice at depth h below a free surface, a special case of Bernoulli's equation.",
+    "params": {
+      "g_t": {
+        "precise_description": "Gravitational acceleration g in m/s^2, the body force per unit mass that converts potential head into kinetic energy; defaults to standard gravity 9.80665. Enters as sqrt(g), so efflux speed scales with the square root of gravity; fluid density cancels.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "standard gravity g0"
+        ],
+        "source_type": "defined",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not a flow/jet acceleration",
+          "not a gravitational potential",
+          "not specific weight rho*g",
+          "not an effective net acceleration including buoyancy"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 30,
+          "note": "planetary surface gravities (Moon ~1.62, Earth 9.81, Mars 3.71)"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 100,
+          "note": "microgravity to centrifugal/accelerating-frame effective gravity"
+        },
+        "invalid_conditions": [
+          "g_t \u003c 0 (yields imaginary speed)",
+          "non-finite value"
+        ]
+      },
+      "h_t": {
+        "precise_description": "Hydrostatic head h: the vertical depth in metres of the orifice center below the reservoir free surface, the liquid column height driving efflux. Enters as sqrt(h); must be non-negative, with v=0 at h=0. Physically equals the free-fall drop height that produces the same speed.",
+        "canonical_names": [
+          "hydrostatic head h",
+          "drop height h"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the total head H including velocity/pressure terms",
+          "not the tank height itself (this is depth below the surface)",
+          "not an elevation above a datum",
+          "not the orifice diameter"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "non-negative depth of orifice below free surface"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "very large dam/reservoir heads"
+        },
+        "invalid_conditions": [
+          "h_t \u003c 0 (yields imaginary speed)",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Arguments must be non-negative so the square root is real.",
+        "binding": "hard",
+        "variables_bound": [
+          "g_t",
+          "h_t"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "g_t \u003e= 0 and h_t \u003e= 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Ideal Torricelli regime: incompressible, inviscid, steady irrotational flow, equal ambient pressure on both surfaces, orifice small relative to tank (negligible surface descent speed v1~0), no surface tension; real orifices reduce v by velocity coefficient C_v ~0.97-0.99.",
+        "binding": "soft",
+        "variables_bound": [
+          "g_t",
+          "h_t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the efflux treated as ideal (inviscid, small orifice, equal ambient pressure) without applying viscous/discharge coefficients? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Reservoir cross-section must be vastly larger than the orifice so the free-surface velocity is negligible.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the reservoir cross-section much larger than the orifice (quasi-static free surface) assumed? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "h_t = 0 gives v = 0 (no head, no efflux).",
+      "Negative g_t or h_t produces NaN from the square root.",
+      "As a tank drains h decreases over time, so v falls monotonically; coupling with continuity yields the nonlinear emptying-time ODE.",
+      "Density independence: all ideal liquids exit at the same speed for a given head."
+    ]
+  },
+  {
+    "function_name": "vorticity_2d",
+    "function_context": "Computes the curl of a velocity field at a point: the scalar out-of-plane vorticity omega_z = dv/dx - du/dy in 2D, or the full 3D vorticity vector when a z-component callable and z0 are supplied, via adaptive numerical differentiation.",
+    "params": {
+      "h": {
+        "precise_description": "Initial finite-difference step length in metres handed to scipy's adaptive derivative routine for the spatial partial derivatives (default 1e-5); small enough to resolve local gradients yet large enough to avoid floating-point cancellation.",
+        "canonical_names": [
+          "finite-difference step h",
+          "step size delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical flow length scale",
+          "not the evaluation coordinate",
+          "not a vortex core radius",
+          "not a grid spacing of a stored field"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "small positive seeding step in metres"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "too small risks roundoff, too large risks truncation"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "u_func": {
+        "precise_description": "Callable u(x,y[,z]) returning the x-component of the velocity field in m/s; differentiated with respect to y (and z in 3D) to supply du/dy and du/dz to the curl.",
+        "canonical_names": [
+          "velocity x-component u",
+          "u(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the speed magnitude",
+          "not vorticity itself",
+          "not the y- or z-component",
+          "not a stream function"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "any finite subluminal speed"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "high-speed flows"
+        },
+        "invalid_conditions": [
+          "non-differentiable callable",
+          "returns non-finite values"
+        ]
+      },
+      "v_func": {
+        "precise_description": "Callable v(x,y[,z]) returning the y-component of the velocity field in m/s; differentiated with respect to x (and z in 3D) to supply dv/dx and dv/dz to the curl.",
+        "canonical_names": [
+          "velocity y-component v",
+          "v(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the x- or z-component",
+          "not kinematic viscosity nu",
+          "not the out-of-plane vorticity result",
+          "not a stream function"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "any finite subluminal speed"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "high-speed flows"
+        },
+        "invalid_conditions": [
+          "non-differentiable callable",
+          "returns non-finite values"
+        ]
+      },
+      "w_func": {
+        "precise_description": "Optional callable w(x,y,z) returning the z-component of velocity in m/s; when provided the routine switches from the 2D scalar curl to the full 3D vorticity vector and requires z0. Default None means 2D evaluation.",
+        "canonical_names": [
+          "velocity z-component w",
+          "w(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the out-of-plane vorticity omega_z",
+          "not the x- or y-component",
+          "not a vertical coordinate",
+          "not the speed magnitude"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "any finite subluminal speed when supplied"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "high-speed 3D flows"
+        },
+        "invalid_conditions": [
+          "non-differentiable callable",
+          "returns non-finite values",
+          "supplied without z0"
+        ]
+      },
+      "x0": {
+        "precise_description": "x-coordinate in metres of the spatial point at which vorticity is evaluated; velocity gradients are taken locally about this position.",
+        "canonical_names": [
+          "evaluation x-coordinate x0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity component",
+          "not the step size h",
+          "not a displacement",
+          "not a time"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any finite coordinate in callable domain"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "far-field positions"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "outside callable domain"
+        ]
+      },
+      "y0": {
+        "precise_description": "y-coordinate in metres of the spatial point at which vorticity is evaluated; velocity gradients are taken locally about this position.",
+        "canonical_names": [
+          "evaluation y-coordinate y0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity component",
+          "not the step size h",
+          "not a displacement",
+          "not a time"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any finite coordinate in callable domain"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "far-field positions"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "outside callable domain"
+        ]
+      },
+      "z0": {
+        "precise_description": "Optional z-coordinate in metres of the evaluation point, required whenever w_func is supplied so the z-derivatives du/dz, dv/dz, dw/dx, dw/dy can be taken about the 3D point. Default None for 2D.",
+        "canonical_names": [
+          "evaluation z-coordinate z0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the z-velocity component w",
+          "not the step size h",
+          "not an elevation head",
+          "not a time"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "any finite coordinate in callable domain when 3D"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "far-field positions"
+        },
+        "invalid_conditions": [
+          "w_func supplied but z0 is None (raises ValueError)",
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "If w_func is provided, z0 must also be provided (otherwise ValueError).",
+        "binding": "hard",
+        "variables_bound": [
+          "w_func",
+          "z0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "When a z-velocity callable is supplied, was a z0 coordinate also supplied? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Velocity callables must be continuously differentiable at the evaluation point for the finite-difference curl to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "u_func",
+          "v_func",
+          "w_func",
+          "x0",
+          "y0",
+          "z0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the velocity field C1-differentiable at the evaluation point (away from any singular vortex core)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Continuum, single-valued differentiable velocity field; irrotational/potential flow gives omega=0 except at singular vortex cores.",
+        "binding": "soft",
+        "variables_bound": [
+          "u_func",
+          "v_func",
+          "w_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the evaluation point away from singular vortex-core points where vorticity is undefined? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Irrotational flow returns omega ~ 0 (to numerical precision).",
+      "Solid-body rotation at angular rate Omega returns uniform vorticity 2*Omega.",
+      "w_func supplied without z0 raises ValueError.",
+      "Singular vortex-core points yield diverging finite-difference estimates.",
+      "Step h too small/large degrades derivative accuracy via roundoff/truncation."
+    ]
+  },
+  {
+    "function_name": "stagnation_pressure_fn",
+    "function_context": "Computes the incompressible stagnation (total) pressure P0 = P_s + (1/2)*rho*v^2 in pascals, the Bernoulli head equal to static plus dynamic pressure, valid for Mach \u003c ~0.3.",
+    "params": {
+      "P_s": {
+        "precise_description": "Static pressure of the flowing fluid in pascals, the thermodynamic pressure sensed normal to the streamlines (or at a wall tap); it is the baseline to which the dynamic term is added and equals the local pressure away from any stagnation point.",
+        "canonical_names": [
+          "static pressure P_s",
+          "freestream static pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the stagnation/total pressure P0 (this is the result)",
+          "not the dynamic pressure (1/2)rho v^2",
+          "not a pressure difference P0-P_s",
+          "not absolute vs gauge distinction enforced here"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "absolute static pressures; gauge usage permitted contextually"
+        },
+        "edge_range": {
+          "min": -100000,
+          "max": 1000000000,
+          "note": "near-vacuum to high-pressure flows"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "absolute pressure \u003c 0"
+        ]
+      },
+      "rho_s": {
+        "precise_description": "Mass density rho of the fluid in kg/m^3, assumed constant in the incompressible approximation (valid for liquids and gases at Ma \u003c ~0.3); it weights the kinetic-energy term. Air ~1.225 at sea level, water ~1000.",
+        "canonical_names": [
+          "mass density rho",
+          "fluid density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not specific weight rho*g",
+          "not relative density (dimensionless)",
+          "not dynamic viscosity",
+          "not a stagnation density"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 20000,
+          "note": "gases ~1, liquids ~700-1400, mercury ~13600"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 200000,
+          "note": "rarefied gas to dense fluids"
+        },
+        "invalid_conditions": [
+          "rho_s \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "v_s": {
+        "precise_description": "Flow speed v relative to the body or measuring frame in m/s; enters quadratically as (1/2)rho v^2 (dynamic pressure), so stagnation pressure rises with the square of speed. Sign is irrelevant since only v^2 appears; v-\u003e0 recovers P0=P_s.",
+        "canonical_names": [
+          "flow speed v",
+          "relative velocity magnitude"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a velocity component",
+          "not the speed of sound (Ma reference)",
+          "not kinematic viscosity nu",
+          "not the lab-frame value if a moving body frame is used"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "low-speed flows; incompressible form valid up to Ma~0.3"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 340,
+          "note": "near sonic where compressible correction is required"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "speeds with Mach \u003e ~0.3 invalidate the incompressible form"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Incompressible Bernoulli limit valid only for low Mach number (Ma \u003c ~0.3); above this the full compressible isentropic relation P0 = P_s(1+(gamma-1)/2 Ma^2)^(gamma/(gamma-1)) must be used.",
+        "binding": "soft",
+        "variables_bound": [
+          "P_s",
+          "rho_s",
+          "v_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the flow low-Mach (Ma\u003c0.3) so the incompressible P0=P_s+0.5*rho*v^2 form applies? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Steady, inviscid, incompressible, irrotational flow along a streamline with no body-force change (isentropic deceleration to stagnation).",
+        "binding": "soft",
+        "variables_bound": [
+          "P_s",
+          "rho_s",
+          "v_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the deceleration to rest treated as isentropic/lossless along a streamline (no friction or shocks)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Density must be positive for a physically meaningful dynamic pressure.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_s"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho_s \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "v_s = 0 returns P0 = P_s (stagnation point condition).",
+      "Negative v_s gives the same result since only v^2 appears.",
+      "Large v_s where Ma \u003e 0.3 yields an under-predicted P0 because compressibility is neglected.",
+      "rho_s = 0 collapses the dynamic term so P0 = P_s regardless of speed."
+    ]
+  }
+]

@@ -1,0 +1,911 @@
+[
+  {
+    "function_name": "principal_payment_portion_ppmt",
+    "function_context": "Computes the principal portion of a loan payment for a specific period in a fully amortizing loan with level payments, where PPMT_t = PMT - IPMT_t, using the standard annuity framework (discrete compounding per period).",
+    "params": {
+      "fv": {
+        "precise_description": "Future value remaining after the last payment, representing a balloon payment or residual value at the end of the loan term. Default of 0.0 indicates a fully amortizing loan where the entire principal is repaid through periodic payments.",
+        "canonical_names": [
+          "future value",
+          "balloon payment",
+          "residual value"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the present value or initial loan amount (that is pv)",
+          "not the accumulated interest",
+          "not the total payments made over the life of the loan"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Zero for fully amortizing; positive for balloon loans"
+        },
+        "edge_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "Negative fv in savings/investment contexts"
+        }
+      },
+      "nper": {
+        "precise_description": "Total number of equal payment periods over the life of the loan. For a 30-year monthly mortgage, nper = 360. Determines the amortization schedule length and the level payment amount.",
+        "canonical_names": [
+          "number of periods",
+          "total payment periods",
+          "loan term in periods"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the term in years (unless payments are annual)",
+          "not the remaining number of periods",
+          "not the specific period index (that is per)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "1 period to 50-year monthly loan"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1200,
+          "note": "Very long amortization schedules"
+        },
+        "invalid_conditions": [
+          "nper \u003c= 0",
+          "non-positive integer"
+        ]
+      },
+      "per": {
+        "precise_description": "The specific payment period (1-indexed) for which the principal payment portion is being calculated. Period 1 is the first payment date. In early periods, the principal portion is smaller; in later periods, it is larger for a standard amortizing loan.",
+        "canonical_names": [
+          "payment period number",
+          "period index"
+        ],
+        "source_type": "temporal",
+        "economic_type": "count",
+        "is_not": [
+          "not 0-indexed (period 1 is the first payment)",
+          "not the total number of periods (that is nper)",
+          "not a time in years"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "1 through nper; 600 corresponds to a 50-year monthly loan"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1200,
+          "note": "Extremely long amortization schedules"
+        },
+        "invalid_conditions": [
+          "per \u003c 1",
+          "per \u003e nper",
+          "non-integer values"
+        ]
+      },
+      "pv": {
+        "precise_description": "Present value of the loan, representing the initial principal amount borrowed. In numpy_financial convention, a loan received by the borrower is typically entered as a positive value, and the resulting PPMT will be negative (cash outflow). This is the outstanding loan balance at origination.",
+        "canonical_names": [
+          "present value",
+          "loan principal",
+          "loan amount"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the future value or balloon payment (that is fv)",
+          "not the periodic payment amount",
+          "not the outstanding balance at period per"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Typical consumer and commercial loan amounts"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Large project finance or syndicated loans"
+        },
+        "invalid_conditions": [
+          "Negative pv when representing a standard loan to the borrower (convention-dependent)"
+        ]
+      },
+      "rate": {
+        "precise_description": "Interest rate per payment period applied to the outstanding balance to compute the interest portion. For a monthly-pay loan with an annual rate of 6%, this would be 0.005. This is the periodic rate used in the standard annuity payment formula PMT = PV × r(1+r)^n / ((1+r)^n - 1).",
+        "canonical_names": [
+          "periodic interest rate",
+          "coupon rate per period",
+          "rate per period"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual percentage rate (APR) unless payments are annual",
+          "not a continuously compounded rate",
+          "not the yield to maturity of a bond",
+          "not a spread or margin above a reference rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "Typical monthly rates for consumer loans (0% to ~60% annualized)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Very high-rate short-term loans or hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "Negative rate (not supported by standard annuity formula in this context)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "PPMT_t + IPMT_t = PMT (the level payment), where IPMT_t = rate × remaining_balance_{t-1}. The sum of all PPMT over periods 1 to nper equals -(pv + fv/(1+rate)^nper × (1+rate)^nper) effectively repaying the difference between pv and the present value of fv.",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "per",
+          "nper",
+          "pv",
+          "fv"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Uses discrete compounding per period (not continuous). The sign convention follows numpy_financial: positive pv (loan received) yields negative PPMT (payment outflow).",
+        "binding": "hard",
+        "variables_bound": [
+          "rate",
+          "pv"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "per must be between 1 and nper inclusive for meaningful results.",
+        "binding": "hard",
+        "variables_bound": [
+          "per",
+          "nper"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When rate = 0, each period's principal payment is simply (pv + fv) / nper (equal principal repayment).",
+      "When per = 1, the principal portion is at its minimum for a standard amortizing loan (most of the payment is interest).",
+      "When per = nper, the principal portion is at its maximum, paying off the remaining balance.",
+      "When fv = 0 and nper = 1, the entire payment is principal plus one period of interest."
+    ]
+  },
+  {
+    "function_name": "loss_given_default",
+    "function_context": "Computes Loss Given Default (LGD) as the complement of the recovery rate, representing the fraction of exposure that is lost when a borrower defaults, a key parameter in the Basel II/III IRB approach and IFRS 9 expected credit loss framework.",
+    "params": {
+      "recovery_rate": {
+        "precise_description": "The proportion of the exposure at default (EAD) that is expected to be recovered through liquidation of collateral, workout processes, or other recovery mechanisms after a default event. A recovery rate of 0.40 means 40% of the exposure is recovered. This is the complement of LGD in credit risk modeling as defined in Basel II/III frameworks.",
+        "canonical_names": [
+          "recovery rate",
+          "RR",
+          "recovery ratio"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the loss given default itself (LGD = 1 - RR)",
+          "not the probability of default (PD)",
+          "not the cure rate (probability of returning to performing status)",
+          "not the collateral coverage ratio"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 = total loss, 1 = full recovery"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Recovery rates above 1.0 are theoretically impossible; values near 0 occur for unsecured subordinated debt"
+        },
+        "invalid_conditions": [
+          "recovery_rate \u003c 0",
+          "recovery_rate \u003e 1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "LGD + Recovery Rate = 1 by definition. This is an identity, not an empirical relationship.",
+        "binding": "hard",
+        "variables_bound": [
+          "recovery_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Under Basel II IRB Foundation approach, LGD is set at 45% for senior unsecured claims and 75% for subordinated claims. Under Advanced IRB, banks estimate their own LGD. This function computes the general-purpose LGD = 1 - RR.",
+        "binding": "soft",
+        "variables_bound": [
+          "recovery_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Recovery rates vary significantly by seniority, collateral type, jurisdiction, and economic cycle. Secured senior debt typically has higher recovery rates than unsecured subordinated debt.",
+        "binding": "soft",
+        "variables_bound": [
+          "recovery_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When recovery_rate = 0, LGD = 1.0 (total loss on default, e.g., completely unsecured with no recovery).",
+      "When recovery_rate = 1, LGD = 0.0 (full recovery, no economic loss despite technical default).",
+      "When recovery_rate = 0.5, LGD = 0.5 (typical assumption for some modeling exercises)."
+    ]
+  },
+  {
+    "function_name": "funding_spread",
+    "function_context": "Computes the funding spread as the arithmetic difference between the yield earned on a loan portfolio and the institution's cost of funding (borrowing rate), representing the gross interest margin before operating costs and credit losses.",
+    "params": {
+      "funding_cost": {
+        "precise_description": "The cost of funds used to finance the loan portfolio, expressed as a decimal rate per the same period as loan_yield. This includes the blended cost of deposits, wholesale funding, interbank borrowing, and any other funding sources. For example, 0.025 represents a 2.5% funding cost.",
+        "canonical_names": [
+          "cost of funds",
+          "funding cost",
+          "borrowing rate",
+          "cost of funding"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the risk-free rate (though it may be close for well-capitalized banks)",
+          "not the loan yield (that is the earning rate)",
+          "not the operating cost ratio",
+          "not the transfer pricing rate (though related)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.15,
+          "note": "Typical funding costs from near-zero to 15% in high-rate environments"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.25,
+          "note": "Negative rates occurred in some European markets; very high in emerging markets"
+        }
+      },
+      "loan_yield": {
+        "precise_description": "The yield earned on the loan portfolio, expressed as a decimal rate per the same period as funding_cost. This is the weighted average interest rate received on loans, including any fees amortized into yield. For example, 0.065 represents a 6.5% loan yield.",
+        "canonical_names": [
+          "loan yield",
+          "earning asset yield",
+          "loan portfolio yield",
+          "gross loan rate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the net interest margin (which accounts for the full balance sheet)",
+          "not the coupon rate on a single loan (this is portfolio-level)",
+          "not the spread itself (this is the gross yield before subtracting funding cost)",
+          "not a risk-adjusted return"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Typical loan yields from near-zero to 30% for high-yield consumer lending"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Microfinance or payday lending can have very high yields"
+        },
+        "invalid_conditions": [
+          "Negative loan yield (would imply paying borrowers to take loans)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both loan_yield and funding_cost must be expressed on the same basis (same periodicity and compounding convention) for the subtraction to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_yield",
+          "funding_cost"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "A negative funding spread (loan_yield \u003c funding_cost) implies the institution is lending at a loss before considering any other income, which is unsustainable long-term.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_yield",
+          "funding_cost"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When loan_yield equals funding_cost, the funding spread is zero (breakeven before operating costs and credit losses).",
+      "When funding_cost is zero, the funding spread equals the loan yield entirely.",
+      "Negative funding spread is mathematically valid but economically indicates unprofitable lending."
+    ]
+  },
+  {
+    "function_name": "amortization_factor",
+    "function_context": "Computes the capital recovery factor (amortization factor) AF = r(1+r)^n / ((1+r)^n - 1), which converts a unit present value into a level periodic payment under discrete compounding, equivalent to the reciprocal of the present value annuity factor.",
+    "params": {
+      "interest_rate": {
+        "precise_description": "The periodic interest rate applied each payment period, expressed as a decimal. For a monthly payment schedule with a 6% annual rate, this would be 0.005. This rate is used in the discrete compounding annuity formula to determine the payment per unit of present value. It is the same 'r' in the capital recovery factor formula AF = r(1+r)^n / ((1+r)^n - 1).",
+        "canonical_names": [
+          "periodic interest rate",
+          "rate per period",
+          "discount rate per period"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the annual nominal rate (unless payments are annual)",
+          "not a continuously compounded rate",
+          "not the effective annual rate",
+          "not the amortization factor itself (which is the output)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "Typical monthly rates for consumer loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Very high periodic rates for short-term or high-interest products"
+        },
+        "invalid_conditions": [
+          "Negative interest rate (formula behavior undefined in standard implementation)"
+        ]
+      },
+      "n_periods": {
+        "precise_description": "Total number of equal payment periods over the life of the loan or annuity. For a 30-year monthly mortgage, n_periods = 360. This is the exponent 'n' in the capital recovery factor formula AF = r(1+r)^n / ((1+r)^n - 1).",
+        "canonical_names": [
+          "number of periods",
+          "total payment periods",
+          "n",
+          "loan term in periods"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the term in years (unless payments are annual)",
+          "not the remaining periods",
+          "not a specific period index"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 600,
+          "note": "1 period to 50-year monthly loan"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1200,
+          "note": "Very long amortization schedules"
+        },
+        "invalid_conditions": [
+          "n_periods \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The amortization factor is the reciprocal of the present value interest factor of an annuity (PVIFA): AF = 1 / PVIFA(r, n). Equivalently, PMT = PV × AF for a fully amortizing loan with no balloon payment.",
+        "binding": "hard",
+        "variables_bound": [
+          "interest_rate",
+          "n_periods"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "When interest_rate = 0, the formula degenerates (0/0), and the function correctly handles this by returning 1/n_periods (equal principal payments with no interest).",
+        "binding": "hard",
+        "variables_bound": [
+          "interest_rate",
+          "n_periods"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Uses discrete (not continuous) compounding. The factor assumes ordinary annuity (payments at end of period), not annuity due.",
+        "binding": "hard",
+        "variables_bound": [
+          "interest_rate",
+          "n_periods"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When interest_rate = 0, returns 1/n_periods (pure principal repayment, no interest component).",
+      "When n_periods = 1, returns (1 + interest_rate), meaning the single payment covers principal plus one period of interest.",
+      "As n_periods → ∞, the amortization factor approaches interest_rate (interest-only perpetuity).",
+      "As interest_rate → ∞, the amortization factor approaches interest_rate (first period interest dominates)."
+    ]
+  },
+  {
+    "function_name": "installment_to_income_ratio",
+    "function_context": "Computes the installment-to-income ratio (ITI), a consumer credit affordability metric that measures the proportion of a borrower's monthly income consumed by a specific loan installment payment, used in underwriting and credit scoring.",
+    "params": {
+      "income": {
+        "precise_description": "The borrower's gross or net monthly income, depending on the lender's convention. This is the denominator in the affordability ratio and represents the borrower's capacity to service debt. Typically gross monthly income is used in US mortgage underwriting, while net income may be used in other jurisdictions.",
+        "canonical_names": [
+          "monthly income",
+          "gross monthly income",
+          "borrower income"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not annual income (must be on the same periodic basis as the installment)",
+          "not household income unless explicitly aggregated",
+          "not disposable income after taxes (unless net income convention is used)",
+          "not the loan amount"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Monthly income for typical borrowers"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 10000000,
+          "note": "Very low income or ultra-high-net-worth individuals"
+        },
+        "invalid_conditions": [
+          "income = 0 (division by zero)",
+          "income \u003c 0 (negative income is not meaningful in this context)"
+        ]
+      },
+      "installment_payment": {
+        "precise_description": "The fixed periodic (typically monthly) installment payment amount on a specific loan or credit obligation. This includes both principal and interest components of the payment (P\u0026I). It does not include taxes, insurance, or other escrow items (which would be part of a broader debt-to-income or housing expense ratio).",
+        "canonical_names": [
+          "installment payment",
+          "monthly installment",
+          "EMI",
+          "equated monthly installment",
+          "periodic payment"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total monthly debt service across all obligations (that would be used in debt-to-income ratio)",
+          "not the principal-only portion of the payment",
+          "not the interest-only portion of the payment",
+          "not the loan balance"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "Typical monthly installments for consumer loans"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Very large installments for high-value properties or commercial loans"
+        },
+        "invalid_conditions": [
+          "Negative installment payment"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both installment_payment and income must be on the same periodic basis (e.g., both monthly). Mixing annual income with monthly payment without conversion produces a meaningless ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "installment_payment",
+          "income"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Lenders typically require ITI ratios below certain thresholds (e.g., 28% for housing expense in US QM rules, or 30-40% in various jurisdictions). Ratios above 1.0 indicate the installment exceeds income.",
+        "binding": "soft",
+        "variables_bound": [
+          "installment_payment",
+          "income"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This ratio measures a single installment against income, unlike the debt-to-income (DTI) ratio which aggregates all debt obligations. It is specific to one loan facility.",
+        "binding": "soft",
+        "variables_bound": [
+          "installment_payment",
+          "income"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When installment_payment = 0, the ratio is 0 (no debt burden).",
+      "When income approaches 0, the ratio approaches infinity (division by zero).",
+      "When installment_payment \u003e income, the ratio exceeds 1.0, indicating the borrower cannot cover the installment from income alone.",
+      "When income = 0, a ZeroDivisionError is raised."
+    ]
+  },
+  {
+    "function_name": "exposure_at_default_ead",
+    "function_context": "Computes Exposure at Default (EAD) as the sum of the current outstanding drawn balance and the credit conversion factor (CCF) applied to the undrawn committed amount, following the Basel II/III framework for estimating the total credit exposure at the time of default.",
+    "params": {
+      "credit_conversion_factor_ccf": {
+        "precise_description": "The credit conversion factor (CCF) representing the expected proportion of the undrawn commitment that will be drawn down by the borrower prior to or at the time of default. Under Basel II Foundation IRB, CCF is set at 75% for commitments with original maturity over one year. Under Advanced IRB, banks estimate their own CCFs. A CCF of 1.0 assumes full drawdown of the undrawn amount before default.",
+        "canonical_names": [
+          "credit conversion factor",
+          "CCF",
+          "loan equivalency factor",
+          "LEQ"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the utilization rate (which is outstanding/limit)",
+          "not the probability of default",
+          "not the loss given default",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 = no additional drawdown expected, 1 = full drawdown expected"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Regulatory floors and caps typically keep CCF within [0, 1]"
+        },
+        "invalid_conditions": [
+          "CCF \u003c 0",
+          "CCF \u003e 1 (would imply drawdown exceeding the commitment)"
+        ]
+      },
+      "outstanding": {
+        "precise_description": "The current outstanding drawn balance on the credit facility, representing the amount already disbursed and owed by the borrower. This is the on-balance-sheet exposure component of EAD. In the context of a revolving credit facility, this is the utilized portion of the credit line.",
+        "canonical_names": [
+          "outstanding balance",
+          "drawn amount",
+          "current exposure",
+          "on-balance-sheet exposure"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the total credit limit (which includes undrawn)",
+          "not the undrawn commitment amount",
+          "not the EAD itself (which includes the CCF-adjusted undrawn portion)",
+          "not the original loan amount at origination"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "From zero (fully undrawn) to very large corporate exposures"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Sovereign or mega-project exposures"
+        },
+        "invalid_conditions": [
+          "Negative outstanding balance"
+        ]
+      },
+      "undrawn": {
+        "precise_description": "The undrawn committed amount on the credit facility, representing the portion of the approved credit limit that has not yet been drawn by the borrower. Under Basel II/III, a credit conversion factor is applied to this amount to estimate the expected additional drawdown before default. Undrawn = Credit Limit - Outstanding.",
+        "canonical_names": [
+          "undrawn commitment",
+          "unused credit line",
+          "off-balance-sheet exposure",
+          "undrawn amount"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the outstanding drawn balance",
+          "not the total credit limit",
+          "not the EAD",
+          "not the credit conversion factor"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "From zero (fully drawn) to very large undrawn commitments"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Large revolving credit facilities"
+        },
+        "invalid_conditions": [
+          "Negative undrawn amount"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "EAD = Outstanding + CCF × Undrawn. When CCF = 1, EAD equals the full credit limit (Outstanding + Undrawn). When CCF = 0, EAD equals only the outstanding balance.",
+        "binding": "hard",
+        "variables_bound": [
+          "outstanding",
+          "undrawn",
+          "credit_conversion_factor_ccf"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Outstanding + Undrawn = Credit Limit. The utilization_rate function in this batch computes outstanding_balance / credit_limit, and undrawn = credit_limit × (1 - utilization_rate).",
+        "binding": "hard",
+        "variables_bound": [
+          "outstanding",
+          "undrawn"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Under Basel II Standardized Approach, CCF values are prescribed by regulation (e.g., 20% for short-term commitments, 50% for NIF/RUF, 75% for other commitments). Under Advanced IRB, banks use internal estimates.",
+        "binding": "soft",
+        "variables_bound": [
+          "credit_conversion_factor_ccf"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When undrawn = 0 (fully drawn facility), EAD = outstanding regardless of CCF.",
+      "When outstanding = 0 (fully undrawn), EAD = CCF × undrawn.",
+      "When CCF = 0, EAD = outstanding (no expected additional drawdown).",
+      "When CCF = 1, EAD = outstanding + undrawn = total credit limit."
+    ]
+  },
+  {
+    "function_name": "utilization_rate",
+    "function_context": "Computes the credit utilization rate as the ratio of the current outstanding balance to the total approved credit limit, a key metric in credit scoring (e.g., FICO) and credit risk assessment that measures how much of available credit is currently being used.",
+    "params": {
+      "credit_limit": {
+        "precise_description": "The total approved credit limit on the facility, representing the maximum amount the borrower is authorized to draw. This is the denominator in the utilization calculation. For a credit card, this is the card's credit limit; for a revolving credit facility, this is the committed facility amount.",
+        "canonical_names": [
+          "credit limit",
+          "credit line",
+          "facility limit",
+          "approved limit",
+          "commitment amount"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the outstanding balance (that is the numerator)",
+          "not the available credit (which is limit minus balance)",
+          "not the original loan amount for a term loan",
+          "not the EAD"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Typical consumer credit limits; must be positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000,
+          "note": "Very small limits for secured cards; very large for corporate facilities"
+        },
+        "invalid_conditions": [
+          "credit_limit = 0 (division by zero)",
+          "credit_limit \u003c 0"
+        ]
+      },
+      "outstanding_balance": {
+        "precise_description": "The current outstanding drawn balance on the credit facility, representing the total amount currently owed by the borrower on this credit line. For a credit card, this is the current statement balance or real-time balance. This is the numerator in the utilization calculation.",
+        "canonical_names": [
+          "outstanding balance",
+          "current balance",
+          "drawn amount",
+          "amount owed"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the credit limit (that is the denominator)",
+          "not the minimum payment due",
+          "not the available credit (which is limit minus balance)",
+          "not the original loan amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "From zero to the credit limit for typical consumer credit"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Large commercial revolving facilities; can exceed limit if over-limit fees apply"
+        },
+        "invalid_conditions": [
+          "Negative outstanding balance"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Utilization Rate = Outstanding Balance / Credit Limit. The undrawn amount = Credit Limit × (1 - Utilization Rate). This feeds into EAD calculation where undrawn = credit_limit - outstanding_balance.",
+        "binding": "hard",
+        "variables_bound": [
+          "outstanding_balance",
+          "credit_limit"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In credit scoring models (e.g., FICO), utilization rates above 30% are generally considered to negatively impact credit scores. Utilization above 100% indicates an over-limit condition.",
+        "binding": "soft",
+        "variables_bound": [
+          "outstanding_balance",
+          "credit_limit"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "This function's output can be used to derive the undrawn amount for the exposure_at_default_ead function: undrawn = credit_limit × (1 - utilization_rate).",
+        "binding": "hard",
+        "variables_bound": [
+          "outstanding_balance",
+          "credit_limit"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When outstanding_balance = 0, utilization rate is 0 (no credit used).",
+      "When outstanding_balance = credit_limit, utilization rate is 1.0 (fully drawn).",
+      "When outstanding_balance \u003e credit_limit, utilization rate exceeds 1.0 (over-limit condition, possible with grace periods or over-limit fees).",
+      "When credit_limit = 0, a ZeroDivisionError is raised."
+    ]
+  },
+  {
+    "function_name": "net_charge_off_ratio",
+    "function_context": "Computes the net charge-off (NCO) ratio as the difference between gross charge-offs and recoveries divided by average outstanding loans, measuring the net credit losses realized by a lending institution over a period as a proportion of its loan portfolio.",
+    "params": {
+      "average_loans": {
+        "precise_description": "Average outstanding loan balance over the measurement period, typically computed as the simple average of beginning and ending loan balances, or as a daily/monthly average. This serves as the denominator to normalize net charge-offs into a ratio that is comparable across institutions of different sizes.",
+        "canonical_names": [
+          "average loans",
+          "average outstanding loans",
+          "average loan portfolio",
+          "average earning assets"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the ending loan balance (which is a point-in-time figure)",
+          "not the total assets of the institution",
+          "not the original loan amount",
+          "not the charge-off amount"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000000000,
+          "note": "Must be positive; ranges from small community banks to global systemically important banks"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000000000,
+          "note": "Very small portfolios or mega-banks"
+        },
+        "invalid_conditions": [
+          "average_loans = 0 (division by zero)",
+          "average_loans \u003c 0"
+        ]
+      },
+      "charge_offs": {
+        "precise_description": "Total gross charge-offs during the measurement period, representing the aggregate principal amount of loans that the institution has written off as uncollectible. Under US GAAP, loans are typically charged off when they are deemed uncollectible (e.g., 120-180 days past due for consumer loans). This is a flow variable for the period, not a cumulative stock.",
+        "canonical_names": [
+          "gross charge-offs",
+          "charge-offs",
+          "write-offs",
+          "loan losses"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not the provision for loan losses (which is an income statement expense)",
+          "not the allowance for loan losses (which is a balance sheet reserve)",
+          "not net charge-offs (which subtracts recoveries)",
+          "not the loss given default (which is a rate, not a dollar amount)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Non-negative; represents actual losses recognized"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000,
+          "note": "Systemic crisis periods can produce very large charge-offs"
+        },
+        "invalid_conditions": [
+          "Negative charge-offs (charge-offs are by definition non-negative; recoveries are separate)"
+        ]
+      },
+      "recoveries": {
+        "precise_description": "Total recoveries during the measurement period, representing amounts collected on loans that were previously charged off. This includes proceeds from collateral liquidation, collections on defaulted accounts, and any other recovery of previously written-off principal. This is a flow variable for the period.",
+        "canonical_names": [
+          "recoveries",
+          "loan recoveries",
+          "collections on charged-off loans"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "not the recovery rate (which is a ratio)",
+          "not regular loan payments on performing loans",
+          "not the charge-off amount",
+          "not the allowance for loan losses"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5000000000,
+          "note": "Non-negative; typically less than charge-offs"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50000000000,
+          "note": "Large recoveries possible in workout of previously charged-off portfolios"
+        },
+        "invalid_conditions": [
+          "Negative recoveries"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "NCO Ratio = (Charge-offs - Recoveries) / Average Loans. Net charge-offs can be negative if recoveries exceed charge-offs in a given period (net recovery), though this is uncommon.",
+        "binding": "hard",
+        "variables_bound": [
+          "charge_offs",
+          "recoveries",
+          "average_loans"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The ratio is typically annualized if the measurement period is less than one year. For example, quarterly NCOs would be multiplied by 4 to produce an annualized NCO ratio. This function does not perform annualization.",
+        "binding": "soft",
+        "variables_bound": [
+          "charge_offs",
+          "recoveries",
+          "average_loans"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "US commercial banks typically report NCO ratios between 0.2% and 2.0% in normal economic conditions. During severe recessions (e.g., 2008-2009), NCO ratios can exceed 3-5% for consumer portfolios.",
+        "binding": "soft",
+        "variables_bound": [
+          "charge_offs",
+          "recoveries",
+          "average_loans"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When charge_offs = recoveries, the NCO ratio is 0 (losses fully offset by recoveries).",
+      "When recoveries \u003e charge_offs, the NCO ratio is negative (net recovery position).",
+      "When average_loans = 0, a ZeroDivisionError is raised.",
+      "When charge_offs = 0 and recoveries = 0, the NCO ratio is 0 (no credit losses or recoveries)."
+    ]
+  }
+]

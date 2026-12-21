@@ -1,0 +1,2214 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Mathematical specification of all graph-slicing algorithms for TRACER KB. Every formula is stated in implementable notation suitable for direct translation to Rust (petgraph, nalgebra) or Go (gonum/graph). Node and edge type names match the TRACER KB constraint graph schema.",
+  "graph_schema": {
+    "node_types": [
+      "PROCEDURE_STEP",
+      "BRANCH_CONDITION",
+      "EDGE_CASE",
+      "THRESHOLD",
+      "TERM_DISTINCTION",
+      "CROSS_PROCEDURE",
+      "COMMON_ERROR_AVOIDANCE",
+      "OVERLAY"
+    ],
+    "edge_types": [
+      "DEPENDENCY",
+      "FEEDS_INTO",
+      "CONSISTENCY",
+      "SHARED_INPUT",
+      "ENABLES",
+      "REQUIRES",
+      "CONFLICTS",
+      "OVERRIDES",
+      "TEMPORAL_BEFORE",
+      "PROCEDURE_CONTAINS",
+      "EQUATION_CONTAINS",
+      "BLOCK_IMPLEMENTS"
+    ],
+    "primary_node": "PROCEDURE_STEP",
+    "topology_edges": [
+      "FEEDS_INTO",
+      "DEPENDENCY"
+    ],
+    "conflict_edges": [
+      "CONFLICTS"
+    ],
+    "containment_edges": [
+      "PROCEDURE_CONTAINS",
+      "EQUATION_CONTAINS"
+    ],
+    "hidden_node_types": [
+      "TERM_DISTINCTION",
+      "CROSS_PROCEDURE",
+      "COMMON_ERROR_AVOIDANCE"
+    ]
+  },
+  "algorithms": {
+    "centrality": [
+      {
+        "id": "pagerank",
+        "name": "PageRank",
+        "family": "centrality",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY"
+        ],
+        "formula": {
+          "iterative": "PR[t+1](u) = (1 - d) / N  +  d * SUM_{v in In(u)} PR[t](v) / out_degree(v)",
+          "parameters": {
+            "d": {
+              "value": 0.85,
+              "description": "Damping factor"
+            },
+            "N": "Total number of PROCEDURE_STEP nodes in graph",
+            "convergence_eps": 1e-06,
+            "max_iter": 100
+          },
+          "init": "PR[0](u) = 1 / N  for all u",
+          "stop": "|PR[t+1] - PR[t]|_1 < eps",
+          "output": "PR(u) in [0, 1], normalized so SUM PR(u) = 1"
+        },
+        "complexity": {
+          "time": "O(iter * (|V| + |E|))",
+          "space": "O(|V|)"
+        },
+        "notes": "Use only edges of type FEEDS_INTO and DEPENDENCY. Dangling nodes (out_degree=0) redistribute mass uniformly. In Rust: petgraph::algo does not include PageRank natively; implement power-iteration directly with Vec<f64>. In Go: gonum/graph has no built-in PageRank; same approach."
+      },
+      {
+        "id": "betweenness",
+        "name": "Betweenness Centrality",
+        "family": "centrality",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONSISTENCY"
+        ],
+        "formula": {
+          "definition": "BC(v) = SUM_{s != v != t}  sigma(s,t|v) / sigma(s,t)",
+          "variables": {
+            "sigma(s,t)": "Number of shortest paths from s to t (BFS count)",
+            "sigma(s,t|v)": "Number of those shortest paths passing through v"
+          },
+          "normalized": "BC_norm(v) = BC(v) / ((n-1)*(n-2))  [directed]",
+          "algorithm": "Brandes 2001: single-pass BFS + backpropagation. O(|V||E|) for unweighted."
+        },
+        "complexity": {
+          "time": "O(|V| * |E|)",
+          "space": "O(|V| + |E|)"
+        },
+        "notes": "Run on the subgraph induced by all PROCEDURE_STEP nodes. High betweenness identifies steps that bridge procedure clusters — the BETWEENNESS_BRIDGE selection strategy."
+      },
+      {
+        "id": "eigenvector",
+        "name": "Eigenvector Centrality",
+        "family": "centrality",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY"
+        ],
+        "formula": {
+          "definition": "x_i = (1/lambda) * SUM_j A[i][j] * x_j",
+          "matrix_form": "A * x = lambda * x  where lambda = largest eigenvalue",
+          "power_iteration": [
+            "x[0] = [1/sqrt(N)] * N  (uniform init)",
+            "x[k+1] = A * x[k]",
+            "x[k+1] = x[k+1] / ||x[k+1]||_2",
+            "stop when ||x[k+1] - x[k]||_2 < eps"
+          ],
+          "parameters": {
+            "eps": 1e-06,
+            "max_iter": 100
+          },
+          "output": "x_i in [0, 1], normalized to unit L2 norm"
+        },
+        "complexity": {
+          "time": "O(iter * |E|)",
+          "space": "O(|V|)"
+        },
+        "notes": "A[i][j] = 1 if edge (j -> i) exists in {FEEDS_INTO, DEPENDENCY}. In Rust: use nalgebra sparse matrix multiply. In Go: gonum/mat dense or manual sparse multiply."
+      },
+      {
+        "id": "katz",
+        "name": "Katz Centrality",
+        "family": "centrality",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY"
+        ],
+        "formula": {
+          "definition": "K = (I - alpha * A^T)^{-1} * beta_vec  -  beta_vec",
+          "series_form": "K(i) = SUM_{k=1}^{inf} SUM_j  alpha^k * (A^k)[j][i] * beta",
+          "parameters": {
+            "alpha": {
+              "formula": "alpha = 0.1 / lambda_max(A)",
+              "constraint": "alpha < 1 / lambda_max  to ensure convergence",
+              "description": "Attenuation factor per hop"
+            },
+            "beta": {
+              "value": 1.0,
+              "description": "Baseline centrality per node"
+            }
+          },
+          "power_iteration": [
+            "K[0] = beta_vec",
+            "K[t+1] = alpha * A^T * K[t] + beta_vec",
+            "stop when ||K[t+1] - K[t]||_2 < eps"
+          ],
+          "output": "K(i) >= 0; normalize to [0,1] by dividing by max(K)"
+        },
+        "complexity": {
+          "time": "O(iter * |E|)",
+          "space": "O(|V|)"
+        },
+        "notes": "More stable than eigenvector centrality on sparse graphs. Preferred for shallow procedure DAGs where lambda_max may be small. Compute lambda_max via power iteration on A before setting alpha."
+      },
+      {
+        "id": "harmonic",
+        "name": "Harmonic Centrality",
+        "family": "centrality",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONSISTENCY"
+        ],
+        "formula": {
+          "definition": "H(v) = SUM_{u != v}  1 / d(u, v)",
+          "convention": "If d(u,v) = inf (unreachable), the term contributes 0",
+          "normalized": "H_norm(v) = H(v) / (|V| - 1)",
+          "algorithm": "BFS from each node v; accumulate reciprocal distances"
+        },
+        "complexity": {
+          "time": "O(|V| * (|V| + |E|))",
+          "space": "O(|V|)"
+        },
+        "notes": "Handles disconnected graphs naturally (unlike closeness centrality). Use for graphs where some PROCEDURE_STEP nodes are isolated (no DEPENDENCY edges)."
+      },
+      {
+        "id": "k_core",
+        "name": "k-Core Decomposition",
+        "family": "centrality",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONSISTENCY",
+          "CONFLICTS"
+        ],
+        "formula": {
+          "definition": "The k-core of G is the maximal induced subgraph where every node has degree >= k",
+          "core_number": "core(v) = max k such that v belongs to the k-core of G",
+          "algorithm": [
+            "1. Compute degree d(v) for all v",
+            "2. Sort nodes by d(v) ascending",
+            "3. Process in order: assign core(v) = current k, decrement neighbors degrees",
+            "4. If neighbor degree falls below k, move to next bin"
+          ],
+          "output": "core(v) in {0, 1, 2, ...}; higher = more deeply embedded in dense region"
+        },
+        "complexity": {
+          "time": "O(|E|)",
+          "space": "O(|V| + |E|)"
+        },
+        "notes": "Treat graph as undirected for k-core (add both directions). High core number = node is in a dense dependency cluster. Used for CORE_PERIPHERY selection strategy."
+      }
+    ],
+    "structural_holes": [
+      {
+        "id": "burt_brokerage",
+        "name": "Burt Structural Hole Brokerage Score",
+        "family": "structural_holes",
+        "applies_to_edges": [
+          "CONSISTENCY",
+          "SHARED_INPUT",
+          "FEEDS_INTO"
+        ],
+        "formula": {
+          "proportion": "p[i][j] = w[i][j] / SUM_k w[i][k]",
+          "variables": {
+            "w[i][j]": "Edge weight between i and j (1.0 if unweighted)",
+            "p[i][j]": "Proportion of i's relational investment in j"
+          },
+          "constraint": "C[i] = SUM_j ( p[i][j] + SUM_{q != i,j} p[i][q] * p[q][j] )^2",
+          "brokerage": "B(i) = 1 - C[i]",
+          "effective_network_size": "ENS(i) = n_i - SUM_j p[i][j]^2 * m_j",
+          "variables2": {
+            "n_i": "Number of direct contacts of i",
+            "m_j": "Number of j's contacts who are also connected to i (redundancy)"
+          },
+          "output": "B(i) in [0, 1]; higher = more structural holes = more brokerage power"
+        },
+        "complexity": {
+          "time": "O(|V| * deg^2)",
+          "space": "O(|V| + |E|)"
+        },
+        "notes": "Identify PROCEDURE_STEP nodes that are the only connection between two otherwise disconnected procedure clusters. High brokerage = STRUCTURAL_HOLE selection strategy. Treat CONSISTENCY and SHARED_INPUT as undirected for this calculation."
+      }
+    ],
+    "topology": [
+      {
+        "id": "tree_likeness",
+        "name": "Tree-Likeness Score",
+        "family": "topology",
+        "applies_to_edges": [
+          "DEPENDENCY",
+          "FEEDS_INTO"
+        ],
+        "formula": {
+          "cyclomatic_number": "mu = |E| - |V| + c",
+          "variables": {
+            "E": "Edges of type DEPENDENCY and FEEDS_INTO",
+            "V": "PROCEDURE_STEP nodes",
+            "c": "Number of weakly connected components"
+          },
+          "tree_likeness": "T = max(0.0,  1.0 - mu / max(1, |E|))",
+          "range": "[0, 1]; T=1.0 means pure tree/DAG, T→0 means dense cyclic graph"
+        },
+        "complexity": {
+          "time": "O(|V| + |E|)",
+          "space": "O(|V|)"
+        },
+        "notes": "T > 0.8 → TREE_LIKE selection strategy. T < 0.3 → MINEFIELD_CLUSTER candidate. Use union-find for connected component count c."
+      },
+      {
+        "id": "minefield_score",
+        "name": "Minefield (Conflict Density) Score",
+        "family": "topology",
+        "applies_to_edges": [
+          "CONFLICTS"
+        ],
+        "formula": {
+          "definition": "M = |E_conflicts| / max(1, |E_total|)",
+          "variables": {
+            "E_conflicts": "Edges of type CONFLICTS within the candidate frame",
+            "E_total": "All edges within the candidate frame"
+          },
+          "range": "[0, 1]; M > 0.3 → minefield frame",
+          "compound_bonus": {
+            "description": "Non-additive difficulty bonus when multiple CONFLICTS clusters are simultaneously active",
+            "formula": "bonus(k) = {0.0 if k<=1, 0.10 if k=2, 0.25 if k=3, 0.45 if k>=4}",
+            "where": "k = number of distinct CONFLICTS-connected components in slice"
+          }
+        },
+        "complexity": {
+          "time": "O(|E|)",
+          "space": "O(1)"
+        }
+      },
+      {
+        "id": "motif_analysis",
+        "name": "3-Node Motif Analysis",
+        "family": "topology",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "TEMPORAL_BEFORE"
+        ],
+        "formula": {
+          "feedforward_loop": "FFL: edges (A->B), (A->C), (B->C) all present",
+          "feedback_loop": "FBL: edges (A->B), (B->C), (C->A) all present",
+          "cascade": "CAS: edges (A->B), (B->C) present, (A->C) absent",
+          "count_algorithm": "Enumerate all ordered triples (u,v,w); check adjacency for each motif pattern",
+          "output_per_node": {
+            "ffl_count": "Number of feedforward loops node participates in",
+            "fbl_count": "Number of feedback loops node participates in",
+            "cascade_depth": "Longest cascade chain through node via FEEDS_INTO"
+          }
+        },
+        "complexity": {
+          "time": "O(|V|^3) naive; O(|E|^1.5) with adjacency matrix",
+          "space": "O(|V|^2)"
+        },
+        "notes": "High fbl_count signals circular dependency risk. High ffl_count signals coherent procedure structure. cascade_depth feeds into D_C layer_depth term."
+      }
+    ],
+    "difficulty": [
+      {
+        "id": "dc_structural",
+        "name": "Structural Difficulty D_C",
+        "family": "difficulty",
+        "formula": {
+          "network_density": "nd = 1.0 + n_conflicts*0.40 + n_cascades*0.25 + n_consistency_clusters*0.20 + n_overlay*0.15",
+          "layer_depth": "ld = 1.0 + (connected_pairs / total_pairs) * 0.60",
+          "dc": "D_C = clamp(nd * ld, 1.0, 4.0)",
+          "variables": {
+            "n_conflicts": "Count of CONFLICTS edges in slice",
+            "n_cascades": "Count of FEEDS_INTO chains of length >= 2",
+            "n_consistency_clusters": "Number of weakly connected components via CONSISTENCY edges",
+            "n_overlay": "Count of OVERLAY nodes in slice",
+            "connected_pairs": "Number of (u,v) pairs where d(u,v) < inf in slice",
+            "total_pairs": "|V_slice| * (|V_slice| - 1)"
+          },
+          "output": "D_C in [1.0, 4.0]"
+        },
+        "notes": "Weights (0.40, 0.25, 0.20, 0.15) are author-initialized; marked swappable. CONFLICTS edges are weighted highest because they represent irreconcilable constraint tensions. Cascades second because they create hidden propagation."
+      },
+      {
+        "id": "dk_capability",
+        "name": "Capability Difficulty D_K",
+        "family": "difficulty",
+        "formula": {
+          "definition": "D_K = |{capability_family(t) : t in terms_referenced(slice)}|",
+          "where": "capability_family maps each term to its top-level financial domain (e.g. 'lending', 'derivatives', 'risk')",
+          "normalized": "D_K_norm = D_K / max_known_families",
+          "output": "D_K in {0, 1, 2, ...}; normalized to [0, 1]"
+        },
+        "notes": "Computed from KB metadata (terms_referenced on PROCEDURE_STEP nodes), not from graph topology. A slice touching both lending amortization and derivatives Greeks has high D_K."
+      }
+    ],
+    "diversity": [
+      {
+        "id": "mmr",
+        "name": "Maximal Marginal Relevance (MMR)",
+        "family": "diversity",
+        "formula": {
+          "definition": "MMR = argmax_{f in R \\ S}  [ lambda * Sim1(f, Q)  -  (1 - lambda) * max_{g in S} Sim2(f, g) ]",
+          "variables": {
+            "R": "Candidate frame set (all scored procedure-level subgraphs)",
+            "S": "Already-selected set (starts empty)",
+            "Q": "Query = intent's capability target set",
+            "Sim1(f, Q)": "Relevance: |caps(f) ∩ Q| / max(1, |Q|)  (Jaccard-like coverage)",
+            "Sim2(f, g)": "Redundancy: Jaccard(caps(f), caps(g)) = |caps(f) ∩ caps(g)| / |caps(f) ∪ caps(g)|",
+            "lambda": "Diversity weight in [0,1]; default 0.3 (higher = more relevant, less diverse)"
+          },
+          "algorithm": [
+            "1. Score all f in R by Sim1(f, Q)",
+            "2. S = {}",
+            "3. While |S| < k:",
+            "   a. For each f in R \\ S compute MMR score",
+            "   b. S = S ∪ { argmax MMR }",
+            "4. Return S"
+          ],
+          "adaptive_lambda": "lambda = base_lambda - 0.1 * (coverage_gap_ratio)",
+          "output": "Ordered list of k frames, balancing relevance and diversity"
+        },
+        "complexity": {
+          "time": "O(k * |R| * |S|)",
+          "space": "O(|R|)"
+        }
+      },
+      {
+        "id": "dpp",
+        "name": "Determinantal Point Process (DPP)",
+        "family": "diversity",
+        "formula": {
+          "kernel": "L[i][j] = q_i * phi_i^T * phi_j * q_j",
+          "variables": {
+            "q_i": "Quality score of frame i (hybrid score, see scoring.hybrid_scored)",
+            "phi_i": "Feature vector of frame i = normalized capability-tag embedding (unit L2 norm)"
+          },
+          "probability": "P(S) proportional to det(L_S)",
+          "greedy_map_inference": [
+            "S = {}",
+            "While |S| < k:",
+            "  score(i) = det(L_{S ∪ {i}}) / det(L_S)",
+            "  Use matrix determinant lemma: score(i) = L[i][i] - L[i,S] * L_S^{-1} * L[S,i]",
+            "  S = S ∪ { argmax score(i) }"
+          ],
+          "matrix_determinant_lemma": "det(L_{S∪{i}}) = det(L_S) * (L[i][i] - L_{i,S} * inv(L_S) * L_{S,i})",
+          "output": "Set S of k frames with maximum joint diversity"
+        },
+        "complexity": {
+          "time": "O(k * |R|^2 + k^3)",
+          "space": "O(|R|^2)"
+        },
+        "notes": "DPP gives mathematically strongest diversity guarantee. Prefer over MMR when battery must cover all capability families. Expensive for large R; use MMR for R > 200 frames."
+      }
+    ],
+    "exploration": [
+      {
+        "id": "ucb1",
+        "name": "Upper Confidence Bound (UCB1)",
+        "family": "exploration",
+        "formula": {
+          "definition": "UCB(i) = mu_i + sqrt( 2 * ln(N) / n_i )",
+          "variables": {
+            "mu_i": "Mean observed reward from procedure frame i (running average of D_C achieved)",
+            "N": "Total visits across all frames (SUM_j n_j)",
+            "n_i": "Number of times frame i has been selected"
+          },
+          "blended_score": "score_final(i) = (1 - w_ucb) * score_base(i) + w_ucb * UCB(i)",
+          "parameters": {
+            "w_ucb": {
+              "value": 0.25,
+              "description": "UCB blend weight"
+            },
+            "init": "n_i = 1, mu_i = 0.5 for all i (avoid division by zero)"
+          },
+          "update": "After selecting frame i: n_i += 1; mu_i = mu_i + (reward - mu_i) / n_i",
+          "reward": "Measured as fraction of rubric criteria the generated case actually exercises"
+        },
+        "complexity": {
+          "time": "O(|R|) per selection",
+          "space": "O(|R|)"
+        },
+        "notes": "UCB state is persistent across the battery generation session. Reset per training run. In Rust: store as HashMap<FrameId, (f64, u64)> (mu, n). In Go: sync.Map or plain map with mutex."
+      }
+    ],
+    "subgraph_extraction": [
+      {
+        "id": "ego_bfs",
+        "name": "Ego-Network Extraction with Depth-Bounded BFS",
+        "family": "subgraph_extraction",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONSISTENCY",
+          "CONFLICTS",
+          "SHARED_INPUT",
+          "ENABLES",
+          "REQUIRES"
+        ],
+        "formula": {
+          "bfs_frontier": [
+            "V_0 = {s}",
+            "V_{i+1} = V_i  ∪  { v : ∃ u ∈ V_i, edge(u,v) ∈ traversal_edges }",
+            "V_k = BFS closure after k rounds",
+            "Slice = G[ V_k ] — induced subgraph on V_k"
+          ],
+          "local_density_seed_score": "LocalDensity(v) = 2 * |E( N_1(v) )| / max(1, deg(v) * (deg(v) - 1))",
+          "conflict_seed_score": "ConflictSeed(v) = LocalDensity(v) * (1 + n_conflicts(v))",
+          "variables": {
+            "s": "Seed PROCEDURE_STEP node",
+            "k": "Depth bound; controls reasoning chain length and D_C",
+            "N_1(v)": "1-hop neighborhood of v over traversal_edges",
+            "n_conflicts(v)": "Count of CONFLICTS edges incident to v"
+          },
+          "depth_to_difficulty_guide": {
+            "k=1": "Single-hop; D_C ~ 1.0–1.5; isolated formula application",
+            "k=2": "Two-hop; D_C ~ 1.5–2.5; requires chaining two procedures",
+            "k=3": "Three-hop; D_C ~ 2.5–3.5; genuine multi-step causal chain",
+            "k=4": "Four-hop; D_C ~ 3.0–4.0; adversarial complexity; use sparingly"
+          },
+          "output": "SliceBundle with V_k as PROCEDURE_STEP node set, all incident edges within V_k"
+        },
+        "seed_strategies": {
+          "max_local_density": "Seed = argmax_v LocalDensity(v); gives tightly coupled neighborhoods",
+          "max_conflict_seed": "Seed = argmax_v ConflictSeed(v); biases toward minefield cores",
+          "max_pagerank": "Seed = argmax_v PR(v); gives globally central starting points",
+          "capability_targeted": "Seed = node with highest coverage of target capability tag set T",
+          "random": "Seed sampled uniformly from all PROCEDURE_STEP nodes"
+        },
+        "complexity": {
+          "time": "O(k * (|V| + |E|)) per slice",
+          "space": "O(|V_k|)"
+        },
+        "notes": "Primary workhorse for operational step 1 (Slice). k is the single strongest lever for D_C. Run multiple ego-BFS from different seeds to produce a battery; combine with MMR to ensure seed diversity across battery."
+      },
+      {
+        "id": "steiner_tree",
+        "name": "Steiner Tree over Target Capability Set",
+        "family": "subgraph_extraction",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONSISTENCY",
+          "SHARED_INPUT"
+        ],
+        "formula": {
+          "problem": "Given terminal set T ⊆ V_PROCEDURE_STEP (nodes instantiating target capabilities), find minimum-weight connected subgraph of G containing all t ∈ T",
+          "edge_weights": {
+            "FEEDS_INTO": 1,
+            "DEPENDENCY": 1,
+            "CONSISTENCY": 2,
+            "SHARED_INPUT": 2,
+            "default": "Infinity (edge not traversable)"
+          },
+          "kmb_approximation": {
+            "name": "Kou-Markowsky-Berman 2-approximation",
+            "guarantee": "Weight(KMB) <= 2 * (1 - 1/|T|) * OPT",
+            "steps": [
+              "1. All-pairs shortest paths among terminals: for each (t_i, t_j) in T×T, run Dijkstra → d(t_i, t_j)",
+              "2. Build complete graph G_T on T: edge weight w'(t_i, t_j) = d(t_i, t_j)",
+              "3. Compute MST(G_T) via Prim or Kruskal",
+              "4. Replace each MST edge (t_i, t_j) with its actual shortest path in G",
+              "5. Build induced subgraph on union of all shortest-path nodes",
+              "6. Compute MST of this subgraph (remove redundant edges)",
+              "7. Optional pruning: iteratively remove leaf nodes v ∉ T"
+            ]
+          },
+          "terminal_identification": "T = { v ∈ PROCEDURE_STEP : terms_referenced(v) ∩ target_capabilities ≠ ∅ }",
+          "output": "Minimum connected subgraph forcing model to reason across all target capabilities simultaneously"
+        },
+        "complexity": {
+          "dijkstra_per_terminal": "O(|T| * (|V| + |E|) log |V|)",
+          "mst": "O(|T|^2 log |T|)",
+          "total": "O(|T| * (|V| + |E|) log |V|)",
+          "note": "NP-hardness irrelevant at TRACER KB graph sizes (~50–500 nodes); KMB is exact for |T|=2"
+        },
+        "notes": "Use when intent specifies exactly which financial capabilities must be exercised together. The Steiner tree is the minimal subgraph that makes all of them obligatory — no node can be removed without disconnecting at least one terminal. Naturally produces cross-procedure slices when target capabilities span multiple procedures."
+      },
+      {
+        "id": "max_density_subgraph",
+        "name": "Max-Density Subgraph (Charikar Greedy Peeling)",
+        "family": "subgraph_extraction",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONFLICTS"
+        ],
+        "formula": {
+          "density_definition": "rho(S) = |E(S)| / |S|",
+          "variables": {
+            "E(S)": "Edges with both endpoints in S (count CONFLICTS at weight w_c=1.5; others at 1.0)",
+            "|S|": "Number of PROCEDURE_STEP nodes in S"
+          },
+          "weighted_density": "rho_w(S) = SUM_{(u,v) in E(S)} w(u,v) / |S|",
+          "charikar_greedy": {
+            "guarantee": "rho(S_greedy) >= (1/2) * rho(S_opt)",
+            "algorithm": [
+              "1. S = V_PROCEDURE_STEP; best_rho = rho(S); best_S = S",
+              "2. While |S| > 1:",
+              "   a. v* = argmin_{v in S} deg_S(v)  (min weighted degree in induced subgraph)",
+              "   b. S = S \\ {v*}",
+              "   c. If rho_w(S) > best_rho: best_rho = rho_w(S); best_S = S",
+              "3. Return best_S"
+            ],
+            "implementation_note": "Maintain a min-heap of (weighted_degree, node_id). On removal of v*, decrement all neighbors' degrees in heap: O(deg(v)) heap updates per step."
+          },
+          "goldberg_exact": {
+            "description": "Exact max-density via parametric max-flow. Use only if 1/2-approx insufficient.",
+            "complexity": "O(|V| * |E| * log(|V|^2 / |E|))",
+            "when_to_use": "When adversarial test cases require provably densest constraint cluster"
+          },
+          "output": "S with maximum rho_w(S); represents most tightly coupled constraint cluster"
+        },
+        "complexity": {
+          "greedy": "O((|V| + |E|) log |V|) with binary heap",
+          "exact": "O(|V| * |E| * log(|V|^2 / |E|))"
+        },
+        "notes": "This is the difficulty maximizer. Density × depth replaces additive feature scoring: a model cannot satisfy any single constraint in a dense slice without reasoning about its neighbors. Weight CONFLICTS edges at 1.5 to bias the greedy peeling toward conflict-rich cores. Pair with ego_bfs (k=2) centered on the dense core to add causal depth."
+      },
+      {
+        "id": "spectral_partitioning",
+        "name": "Spectral Partitioning with Fiedler Vector",
+        "family": "subgraph_extraction",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONSISTENCY",
+          "CONFLICTS"
+        ],
+        "purpose": "Curriculum construction: partition the full constraint graph into weakly-coupled communities, each forming a natural slice boundary. Recursive bisection produces a hierarchy of complementary slices at different granularities.",
+        "formula": {
+          "graph_laplacian": {
+            "adjacency_matrix": "A[i][j] = w(i,j) if edge (i,j) exists (treat directed as undirected: A = A + A^T)",
+            "degree_matrix": "D[i][i] = SUM_j A[i][j]",
+            "laplacian": "L = D - A",
+            "normalized_laplacian": "L_norm = D^{-1/2} * L * D^{-1/2} = I - D^{-1/2} * A * D^{-1/2}"
+          },
+          "eigenspectrum": {
+            "ordering": "0 = lambda_1 <= lambda_2 <= ... <= lambda_n",
+            "fiedler_value": "lambda_2 — algebraic connectivity; measures how well-connected the graph is",
+            "fiedler_vector": "v_2 — eigenvector of lambda_2; encodes community structure in its sign pattern",
+            "cheeger_bound": "h(G) <= sqrt(2 * lambda_2)  where h = edge expansion (cut quality guarantee)"
+          },
+          "partition": {
+            "bisection": "S_+ = { i : v_2[i] >= median(v_2) };  S_- = { i : v_2[i] < median(v_2) }",
+            "alternative": "S_+ = { i : v_2[i] >= 0 };  S_- = { i : v_2[i] < 0 }  (zero-crossing)",
+            "spectral_gap_interpretation": {
+              "lambda_2 > 0.5": "Clean separation; communities are genuinely independent reasoning domains",
+              "lambda_2 in [0.1, 0.5]": "Moderate coupling; some cross-community edges exist",
+              "lambda_2 < 0.1": "Near-disconnected; almost free partition",
+              "lambda_2 ≈ 0": "Graph is disconnected; trivial partition"
+            }
+          },
+          "recursive_bisection": {
+            "algorithm": [
+              "1. Compute Fiedler vector v_2 of L_norm for current subgraph",
+              "2. If lambda_2 < gap_threshold OR |V| <= min_slice_size: stop; emit current subgraph as leaf slice",
+              "3. Partition V into S_+ and S_- by median of v_2",
+              "4. Recurse on G[S_+] and G[S_-]"
+            ],
+            "parameters": {
+              "gap_threshold": 0.1,
+              "min_slice_size": 3
+            },
+            "output": "Binary tree of slices; leaves are complementary, non-overlapping subgraphs covering the full graph"
+          },
+          "fiedler_vector_computation": {
+            "method": "Inverse power iteration with shift",
+            "shift": "sigma = lambda_min_estimate (use Gershgorin circle theorem: sigma = min_i(D[i][i] - SUM_{j!=i} |A[i][j]|))",
+            "iteration": [
+              "x[0] = random unit vector",
+              "Solve (L - sigma*I) * y = x[k]  via conjugate gradient",
+              "x[k+1] = y / ||y||_2",
+              "Stop when ||x[k+1] - x[k]||_2 < eps"
+            ],
+            "lanczos": "Preferred for sparse graphs with |V| > 100: builds Krylov subspace, finds smallest eigenvalues in O(iter * |E|)",
+            "rust": "nalgebra sparse eigensolve or manual Lanczos; faer for dense fallback",
+            "go": "gonum/mat Eigen for dense; manual Lanczos for sparse"
+          },
+          "edge_weights_for_laplacian": {
+            "FEEDS_INTO": 1.0,
+            "DEPENDENCY": 1.0,
+            "CONSISTENCY": 1.5,
+            "CONFLICTS": 2.0,
+            "note": "Higher weight on CONFLICTS and CONSISTENCY makes the Fiedler cut prefer to keep conflicting nodes on the same side — they form a coherent minefield community."
+          }
+        },
+        "complexity": {
+          "laplacian_construction": "O(|V| + |E|)",
+          "fiedler_vector_power_iter": "O(iter * |E|) per level",
+          "lanczos": "O(iter * |E|) with iter typically 20–50",
+          "full_recursive": "O(log(|V|/min_size) * iter * |E|)"
+        },
+        "notes": "Use for curriculum generation: the recursive bisection tree gives a natural easy-to-hard ordering if leaf slices are sorted by their subtree depth (deeper = more isolated = easier; shallower = more connected = harder). The spectral gap lambda_2 at each level tells you how clean the curriculum boundary is. Large gap at the root means the KB has two genuinely independent reasoning domains (e.g. lending vs derivatives) — ideal for domain-specific capability testing."
+      },
+      {
+        "id": "cross_tree_bridge",
+        "name": "Cross-Tree Long-Range Bridge (Conjectural Link)",
+        "family": "subgraph_extraction",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY",
+          "CONSISTENCY",
+          "SHARED_INPUT"
+        ],
+        "purpose": "Draw a theoretical connection between two PROCEDURE_STEP nodes that live in entirely separate connected components (different procedure trees). The bridge is a synthetic CONJECTURAL_BRIDGE edge justified by term-level compatibility. The resulting slice forces the model to recognise and reason across a non-obvious cross-domain relationship — the shared financial variable appears in both trees under different names or conventions.",
+        "formula": {
+          "connected_components": "Compute weakly connected components C_1, C_2, ... over FEEDS_INTO + DEPENDENCY edges. Nodes in the same C_i are mutually reachable; nodes in different components have d(u,v) = inf.",
+          "term_compatibility": {
+            "definition": "TC(u,v) = |out_terms(u) ∩ in_terms(v)| / max(1, |out_terms(u) ∪ in_terms(v)|)  +  |out_terms(v) ∩ in_terms(u)| / max(1, |out_terms(v) ∪ in_terms(u)|)",
+            "variables": {
+              "out_terms(u)": "Financial term IDs produced as outputs by node u (terms_referenced where role=output)",
+              "in_terms(v)": "Financial term IDs consumed as inputs by node v (terms_referenced where role=input)"
+            },
+            "range": "[0, 2]; > 0.3 = plausible bridge; > 0.7 = structural siblings (same concept, different context)"
+          },
+          "structural_surprise": {
+            "definition": "SS(u,v) = BC(u) * BC(v)",
+            "rationale": "A bridge between two high-betweenness nodes propagates maximally through both trees."
+          },
+          "bridge_score": {
+            "definition": "BS(u,v) = alpha * TC(u,v)  +  (1 - alpha) * SS(u,v)",
+            "parameters": {
+              "alpha": {
+                "default": 0.7,
+                "description": "Term compatibility dominates. A bridge must be financially plausible before it is structurally interesting."
+              }
+            },
+            "candidate_filter": "Only evaluate cross-component pairs where TC(u,v) > min_TC"
+          },
+          "algorithm": [
+            "1. Compute weakly connected components over {FEEDS_INTO, DEPENDENCY}",
+            "2. Collect all cross-component PROCEDURE_STEP pairs (u, v)",
+            "3. Filter: keep only pairs where TC(u,v) > min_TC",
+            "4. Score remaining pairs by BS(u,v)",
+            "5. Select top-k pairs as bridge anchors",
+            "6. For each bridge (u, v):",
+            "   a. slice_u = ego_bfs(seed=u, k=k_bridge)",
+            "   b. slice_v = ego_bfs(seed=v, k=k_bridge)",
+            "   c. slice = slice_u ∪ slice_v",
+            "   d. Add synthetic CONJECTURAL_BRIDGE edge (u, v) to slice edge set",
+            "7. Annotate slice with bridge_score and shared term IDs for rubric generation"
+          ],
+          "conjectural_bridge_edge": {
+            "type": "CONJECTURAL_BRIDGE",
+            "visibility": "implicit",
+            "verification": "formula — the bridging term's value must be consistent across both trees",
+            "note": "Does not exist in the base graph. Created by the slice algorithm. The rubric will contain a CONSISTENCY criterion on the shared term."
+          },
+          "parameters": {
+            "k_bridge": {
+              "default": 2,
+              "description": "BFS depth from each endpoint. k=2 provides enough chain context to make the bridge non-trivial."
+            },
+            "alpha": {
+              "default": 0.7
+            },
+            "min_TC": {
+              "default": 0.1,
+              "description": "Minimum term compatibility threshold for candidate pairs."
+            },
+            "top_k_bridges": {
+              "default": 1,
+              "description": "Bridges to inject per slice. Multiple bridges create combinatorial complexity."
+            }
+          },
+          "output": "SliceBundle spanning two disconnected procedure trees connected by a CONJECTURAL_BRIDGE edge justified by shared financial term vocabulary."
+        },
+        "complexity": {
+          "component_detection": "O(|V| + |E|) via BFS/DFS",
+          "term_compatibility_scan": "O(n_cross_pairs * avg_terms^2) with TC > min_TC early filter",
+          "ego_bfs_per_endpoint": "O(k * (|V_component| + |E_component|))"
+        },
+        "notes": "The 'theoretical line' is the CONJECTURAL_BRIDGE edge. The 'story' is the financial narrative explaining why two distant procedures share a common variable — e.g., a mortgage prepayment model and an MBS duration model both reference CPR (conditional prepayment rate) but via different procedure trees. The model must recognise this structural sibling relationship without being told it exists."
+      },
+      {
+        "id": "multi_path_confluence",
+        "name": "Multi-Path Confluence — Fork-Join / Layered Diamond",
+        "family": "subgraph_extraction",
+        "applies_to_edges": [
+          "FEEDS_INTO",
+          "DEPENDENCY"
+        ],
+        "purpose": "Extract a subgraph with a root value X (fork node), whose computation diverges into two or more independent chains (each building on intermediate results), which then reconverge at a final synthesis node (join node). The model must track all in-flight intermediate values simultaneously and understand how each chain contributes to the final answer. Reasoning load = width * depth.",
+        "formula": {
+          "fork_node": {
+            "definition": "f is a fork node if out_degree(f, {FEEDS_INTO, DEPENDENCY}) >= 2",
+            "role": "Root computation X. Everything downstream depends on knowing X first."
+          },
+          "join_node": {
+            "definition": "j is a join node if in_degree(j, {FEEDS_INTO, DEPENDENCY}) >= 2",
+            "role": "Synthesis node — the final analysis requiring inputs from all upstream chains."
+          },
+          "vertex_disjoint_paths": {
+            "definition": "Paths P_1, ..., P_w from f to j are vertex-disjoint if they share no intermediate nodes (only f and j are shared across paths).",
+            "max_flow_reduction": [
+              "Split each node v into v_in and v_out with a capacity-1 internal edge",
+              "f_in is the source (infinite capacity); j_out is the sink (infinite capacity)",
+              "Each FEEDS_INTO / DEPENDENCY edge (u, v) becomes (u_out, v_in) with capacity 1",
+              "max_flow(f_out, j_in) = number of vertex-disjoint paths — Menger's theorem"
+            ],
+            "requirement": "Select (f, j) pairs where max_flow >= min_width"
+          },
+          "lattice_complexity": {
+            "width": "w = max_flow(f, j)",
+            "depth": "d = length of longest path from f to j",
+            "score": "LC(f, j) = w * d",
+            "hidden_values": "n_hidden = (total nodes on all paths) - 2  (excluding f and j)"
+          },
+          "algorithm": [
+            "1. Compute in_degree and out_degree over {FEEDS_INTO, DEPENDENCY} for all nodes",
+            "2. Fork candidates: F = {v : out_degree(v) >= min_width}",
+            "3. Join candidates: J = {v : in_degree(v) >= min_width}",
+            "4. For each (f, j) in F × J where f is an ancestor of j:",
+            "   a. Build node-split unit-capacity flow graph",
+            "   b. Run Dinic's algorithm — O(|V| + |E|) for unit capacities",
+            "   c. Skip if max_flow < min_width",
+            "   d. Extract all paths via DFS on residual graph",
+            "   e. Score: LC(f, j) = max_flow(f, j) * max_path_length(f, j)",
+            "5. Select (f*, j*) = argmax LC(f, j)",
+            "6. Slice = induced subgraph on union of all nodes on all paths from f* to j*",
+            "7. Annotate each path with its node sequence for rubric generation"
+          ],
+          "layered_structure": {
+            "description": "The X → (Y, Z=g(X,Y)) → ... → Analysis pattern.",
+            "level_0": "X = fork node. Must be computed first.",
+            "level_1": {
+              "Y": "Direct child of X via FEEDS_INTO. Computable from X alone.",
+              "Z": "Direct child of X where Z = g(X, Y) — has FEEDS_INTO edges from BOTH X and Y. Y must be computed before Z even though both are at level 1."
+            },
+            "level_2_plus": "Each of Y and Z spawns its own downstream chain: Y → Y1 → Y2 → ..., Z → Z1 → Z2 → ...",
+            "convergence": "Join node receives FEEDS_INTO from both chains. This is the analysis step that requires all upstream chains to be complete.",
+            "wrong_model_approach": "Computes Z from X only, ignoring Y dependency. Produces wrong Z, propagating errors through Z-chain to the join.",
+            "correct_model_approach": "Recognises Z = g(X, Y), computes Y first, then Z, then follows both chains to join."
+          },
+          "diamond_pattern": {
+            "description": "width=2, any depth. Minimal fork-join.",
+            "D_C_contribution": "Each intermediate node on the longer chain adds to n_cascades. Join node adds to n_consistency_clusters."
+          },
+          "lattice_pattern": {
+            "description": "width >= 3, depth >= 2. Model must juggle w independent in-flight values and understand their combined composition at the join.",
+            "D_C_contribution": "Contributes to cascades (depth), consistency clusters (each chain pair at join), and potentially conflicts if two chains produce values with a CONFLICTS constraint."
+          },
+          "parameters": {
+            "min_width": {
+              "default": 2,
+              "description": "Minimum disjoint paths. 2 = diamond; 3+ = lattice."
+            },
+            "min_depth": {
+              "default": 2,
+              "description": "Minimum path length fork to join. Depth 1 is trivial."
+            },
+            "max_slice_nodes": {
+              "default": 20,
+              "description": "Cap on total nodes across all paths."
+            },
+            "prefer_Z_depends_on_Y": {
+              "default": true,
+              "description": "Prefer fork configurations where one level-1 child depends on another (Z = g(X,Y)). Produces the asymmetric sequencing challenge."
+            }
+          },
+          "output": "SliceBundle containing all nodes on all vertex-disjoint paths from fork to join, annotated with path membership and depth level."
+        },
+        "complexity": {
+          "degree_computation": "O(|V| + |E|)",
+          "dinic_per_pair": "O(|V|^(2/3) * |E|) for unit-capacity graphs — tighter than general Dinic",
+          "ancestor_pruning": "Check f is ancestor of j via BFS reachability; skip non-ancestor pairs. Cache reachability matrix if |F| * |J| is large.",
+          "total": "O(|F| * |J| * |V|^(2/3) * |E|) worst case; typically fast due to ancestor pruning and small F, J sets"
+        },
+        "notes": "Directly implements the 'layered levels' pattern: find X, then X-Y=Z (Z depends on both X and Y), then Z and Y diverge into their own chains, and reconverge for final analysis. Width * depth is the direct complexity measure — a width-2 depth-3 diamond requires the model to maintain 4 hidden intermediate values simultaneously across two independent chains."
+      }
+    ],
+    "scoring": [
+      {
+        "id": "hybrid_scored",
+        "name": "Hybrid Composite Frame Score",
+        "family": "scoring",
+        "formula": {
+          "definition": "S(f) = w_cov * coverage(f,T) + w_dfit * difficulty_fit(f) + w_struct * structural(f) + w_conf * conflicts_load(f) + w_inh * inherent(f) + w_ns * never_stated_cov(f)",
+          "weights": {
+            "w_cov": 0.3,
+            "w_dfit": 0.2,
+            "w_struct": 0.2,
+            "w_conf": 0.15,
+            "w_inh": 0.1,
+            "w_ns": 0.05
+          },
+          "components": {
+            "coverage": "coverage(f, T) = |caps(f) ∩ T| / max(1, |T|)  where T = intent capability target set",
+            "difficulty_fit": "difficulty_fit(f, d_lo, d_hi) = 1.0 if d_lo <= D_C(f) <= d_hi  else max(0, 1 - min(|D_C(f)-d_lo|, |D_C(f)-d_hi|))",
+            "structural": "structural(f) = 0.25*PR_avg(f) + 0.20*BC_avg(f) + 0.15*EC_avg(f) + 0.15*KC_avg(f) + 0.15*Brok_avg(f) + 0.10*root_fraction(f)",
+            "conflicts_load": "conflicts_load(f) = |E_conflicts(f)| / max(1, |E_total(f)|)  (minefield_score)",
+            "inherent": "inherent(f) = fraction of PROCEDURE_STEP nodes in f with Tier-0 validation status in KB",
+            "never_stated_cov": "never_stated_cov(f) = (|TERM_DISTINCTION nodes in f| + |COMMON_ERROR_AVOIDANCE nodes in f|) / max(1, |V_never_stated_total|)"
+          },
+          "output": "S(f) in [0, 1]"
+        },
+        "notes": "Weights are marked swappable (see algorithm registry). structural(f) uses per-frame averages of node-level centrality scores pre-computed by centrality algorithms above."
+      },
+      {
+        "id": "node_score",
+        "name": "Node Selection Score (within-frame)",
+        "family": "scoring",
+        "formula": {
+          "definition": "NS(v) = 0.25*PR(v) + 0.20*BC(v) + 0.15*EC(v) + 0.15*KC(v) + 0.15*Brok(v) + 0.10*is_root(v)",
+          "variables": {
+            "PR(v)": "PageRank (all values normalized to [0,1])",
+            "BC(v)": "Betweenness centrality (normalized)",
+            "EC(v)": "Eigenvector centrality (normalized)",
+            "KC(v)": "Katz centrality (normalized)",
+            "Brok(v)": "Burt brokerage score",
+            "is_root(v)": "1.0 if in_degree(v) == 0 over {DEPENDENCY, FEEDS_INTO} edges, else 0.0"
+          },
+          "output": "NS(v) in [0, 1]"
+        }
+      }
+    ]
+  },
+  "selection_criteria": {
+    "description": "Composable criteria objects. Combine via mode: ranked | random | coverage_maximizing | mixed. Each criterion specifies a strategy, target parameters, and a weight used in mixed mode.",
+    "schema": {
+      "id": "string — unique criterion identifier",
+      "strategy": "string — one of the strategy ids below",
+      "mode": "ranked | random | coverage_maximizing | mixed",
+      "weight": "float in [0,1] — used only in mixed mode; weights are renormalized to sum to 1",
+      "params": "object — strategy-specific parameters",
+      "node_filter": "array of node_types to restrict selection to (empty = all)",
+      "edge_filter": "array of edge_types to use for graph traversal (empty = all)",
+      "min_nodes": "int — minimum PROCEDURE_STEP nodes in output slice",
+      "max_nodes": "int — maximum PROCEDURE_STEP nodes in output slice",
+      "pull_through": "boolean — if true, automatically include DEPENDENCY/REQUIRES predecessors of selected nodes"
+    },
+    "strategies": {
+      "pagerank_max": {
+        "description": "Select PROCEDURE_STEP nodes with highest PageRank over FEEDS_INTO + DEPENDENCY edges",
+        "params": {
+          "top_k": "int — number of nodes to select",
+          "damping": 0.85
+        }
+      },
+      "betweenness_bridge": {
+        "description": "Select nodes on most shortest paths between procedure clusters",
+        "params": {
+          "top_k": "int",
+          "normalized": true
+        }
+      },
+      "structural_hole": {
+        "description": "Select nodes with highest Burt brokerage score over CONSISTENCY + SHARED_INPUT",
+        "params": {
+          "top_k": "int",
+          "min_brokerage": 0.5
+        }
+      },
+      "minefield_cluster": {
+        "description": "Select subgraphs with high CONFLICTS edge density",
+        "params": {
+          "min_conflict_density": 0.3,
+          "include_conflict_neighbors": true
+        }
+      },
+      "tree_like": {
+        "description": "Select pure DAG subgraphs (no CONFLICTS, high tree-likeness)",
+        "params": {
+          "min_tree_likeness": 0.8,
+          "max_nodes": 8
+        }
+      },
+      "core_periphery": {
+        "description": "Select nodes in the k-core (core) and contrast with periphery nodes",
+        "params": {
+          "min_core_number": 2,
+          "include_periphery_fraction": 0.2
+        }
+      },
+      "difficulty_extreme": {
+        "description": "Maximize EDGE_CASE + BRANCH_CONDITION + CONFLICTS in slice",
+        "params": {
+          "target_dc_min": 3.0,
+          "target_dc_max": 4.0
+        }
+      },
+      "difficulty_gradient": {
+        "description": "Produce a sequence of slices ordered by ascending D_C for curriculum generation",
+        "params": {
+          "steps": 5,
+          "dc_range": [
+            1.0,
+            4.0
+          ]
+        }
+      },
+      "mmr_diversity": {
+        "description": "Maximal Marginal Relevance over capability-tag vectors",
+        "params": {
+          "lambda_diversity": 0.3,
+          "k": "int — number of frames to select"
+        }
+      },
+      "dpp_selection": {
+        "description": "Determinantal Point Process over capability-tag feature matrix",
+        "params": {
+          "k": "int",
+          "temperature": 1.0
+        }
+      },
+      "community_coverage": {
+        "description": "Greedy set cover — select frames that maximize coverage of distinct capability families",
+        "params": {
+          "target_families": "array of capability family strings (empty = all)"
+        }
+      },
+      "capability_coverage": {
+        "description": "Greedy set cover over individual capability tags from terms_referenced",
+        "params": {
+          "target_capabilities": "array of tag strings (empty = all KB tags)",
+          "min_coverage": 0.7
+        }
+      },
+      "rubric_alignment": {
+        "description": "Select nodes whose block execution strategy types match a target rubric parent category",
+        "params": {
+          "target_rubric_parents": "array of strings e.g. ['ALGEBRAIC','ROOT_FINDER']"
+        }
+      },
+      "hybrid_scored": {
+        "description": "Default composite score (see scoring.hybrid_scored). Weights are overridable.",
+        "params": {
+          "w_coverage": 0.3,
+          "w_difficulty_fit": 0.2,
+          "w_structural": 0.2,
+          "w_conflicts_load": 0.15,
+          "w_inherent": 0.1,
+          "w_never_stated": 0.05,
+          "target_capability_set": "array of capability tag strings from intent",
+          "target_dc_lo": 1.0,
+          "target_dc_hi": 4.0
+        }
+      },
+      "ucb_exploration": {
+        "description": "Upper Confidence Bound exploration bonus blended onto base score",
+        "params": {
+          "ucb_weight": 0.25,
+          "init_visits": 1,
+          "init_mu": 0.5
+        }
+      },
+      "random": {
+        "description": "Uniform random selection from all PROCEDURE_STEP subgraphs",
+        "params": {
+          "seed": "uint64 — 0 means system random",
+          "k": "int"
+        }
+      },
+      "ego_bfs": {
+        "description": "Depth-bounded BFS from a seed PROCEDURE_STEP node. k directly controls D_C and reasoning chain length.",
+        "params": {
+          "k": "int in {1,2,3,4} — BFS depth",
+          "seed_strategy": "max_local_density | max_conflict_seed | max_pagerank | capability_targeted | random",
+          "target_capabilities": "array of capability tags (used only when seed_strategy=capability_targeted)",
+          "traversal_edges": [
+            "FEEDS_INTO",
+            "DEPENDENCY",
+            "CONSISTENCY",
+            "CONFLICTS",
+            "SHARED_INPUT"
+          ]
+        }
+      },
+      "steiner_tree": {
+        "description": "Minimal connected subgraph spanning all terminal nodes that instantiate target capabilities. Forces simultaneous multi-capability reasoning.",
+        "params": {
+          "target_capabilities": "array of capability tag strings — required (min 2)",
+          "edge_weights": {
+            "FEEDS_INTO": 1,
+            "DEPENDENCY": 1,
+            "CONSISTENCY": 2,
+            "SHARED_INPUT": 2
+          },
+          "prune_leaves": "boolean — remove non-terminal leaf nodes after construction (default true)"
+        }
+      },
+      "max_density_subgraph": {
+        "description": "Charikar greedy peeling to 1/2-approximate the densest subgraph. Difficulty maximizer: density x depth replaces additive feature scoring.",
+        "params": {
+          "conflict_edge_weight": 1.5,
+          "min_nodes": 3,
+          "exact": "boolean — use Goldberg max-flow exact algorithm (default false)"
+        }
+      },
+      "spectral_partition": {
+        "description": "Fiedler vector partitioning of the full graph into complementary curriculum slices. Returns a tree of slices, not a single slice.",
+        "params": {
+          "gap_threshold": 0.1,
+          "min_slice_size": 3,
+          "laplacian_type": "normalized | unnormalized",
+          "eigen_method": "lanczos | power_iteration",
+          "conflict_edge_weight": 2.0,
+          "consistency_edge_weight": 1.5,
+          "max_depth": 5
+        }
+      },
+      "cross_tree_bridge": {
+        "description": "Connect two PROCEDURE_STEP nodes from different disconnected procedure trees via a synthetic CONJECTURAL_BRIDGE edge justified by shared financial term vocabulary. Forces cross-domain consistency reasoning.",
+        "params": {
+          "k_bridge": 2,
+          "alpha": 0.7,
+          "min_TC": 0.1,
+          "top_k_bridges": 1
+        }
+      },
+      "multi_path_confluence": {
+        "description": "Fork-join / layered diamond subgraph. Root X forks into parallel chains that reconverge at a synthesis join node. Complexity = width * depth.",
+        "params": {
+          "min_width": 2,
+          "min_depth": 2,
+          "max_slice_nodes": 20,
+          "prefer_Z_depends_on_Y": true
+        }
+      }
+    },
+    "presets": {
+      "deep_coverage": {
+        "description": "Maximize unique capability tag coverage across the battery. Use for broad SFT data.",
+        "mode": "coverage_maximizing",
+        "criteria": [
+          {
+            "id": "cap",
+            "strategy": "capability_coverage",
+            "params": {
+              "min_coverage": 0.9
+            }
+          },
+          {
+            "id": "mmr",
+            "strategy": "mmr_diversity",
+            "params": {
+              "lambda_diversity": 0.2,
+              "k": 10
+            }
+          }
+        ],
+        "min_nodes": 3,
+        "max_nodes": 10,
+        "pull_through": true
+      },
+      "max_difficulty": {
+        "description": "Select hardest structurally complex slices. Use for adversarial DPO pairs.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "diff",
+            "strategy": "difficulty_extreme",
+            "params": {
+              "target_dc_min": 3.0,
+              "target_dc_max": 4.0
+            }
+          },
+          {
+            "id": "mine",
+            "strategy": "minefield_cluster",
+            "params": {
+              "min_conflict_density": 0.4
+            }
+          }
+        ],
+        "min_nodes": 5,
+        "max_nodes": 15,
+        "pull_through": true
+      },
+      "curriculum": {
+        "description": "Ordered easy-to-hard progression. Use for GRPO curriculum training.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "grad",
+            "strategy": "difficulty_gradient",
+            "params": {
+              "steps": 5,
+              "dc_range": [
+                1.0,
+                4.0
+              ]
+            }
+          }
+        ],
+        "min_nodes": 3,
+        "max_nodes": 10,
+        "pull_through": true
+      },
+      "isolated_procedures": {
+        "description": "Single-procedure, tree-like slices. Use for clean SFT on individual financial calculations.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "tree",
+            "strategy": "tree_like",
+            "params": {
+              "min_tree_likeness": 0.8,
+              "max_nodes": 6
+            }
+          },
+          {
+            "id": "pr",
+            "strategy": "pagerank_max",
+            "params": {
+              "top_k": 6
+            }
+          }
+        ],
+        "min_nodes": 2,
+        "max_nodes": 6,
+        "pull_through": true
+      },
+      "cross_procedure_bridge": {
+        "description": "Slices that span multiple procedures via SHARED_INPUT or CONSISTENCY. Use for multi-step reasoning cases.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "hole",
+            "strategy": "structural_hole",
+            "params": {
+              "top_k": 3,
+              "min_brokerage": 0.4
+            }
+          },
+          {
+            "id": "bridge",
+            "strategy": "betweenness_bridge",
+            "params": {
+              "top_k": 5
+            }
+          }
+        ],
+        "min_nodes": 4,
+        "max_nodes": 12,
+        "pull_through": true
+      },
+      "diverse_battery": {
+        "description": "Maximum within-battery diversity. Use for GRPO group construction where cases must differ.",
+        "mode": "coverage_maximizing",
+        "criteria": [
+          {
+            "id": "dpp",
+            "strategy": "dpp_selection",
+            "params": {
+              "k": 8,
+              "temperature": 1.0
+            }
+          },
+          {
+            "id": "comm",
+            "strategy": "community_coverage",
+            "params": {
+              "target_families": []
+            }
+          }
+        ],
+        "min_nodes": 3,
+        "max_nodes": 10,
+        "pull_through": true
+      },
+      "explore_underused": {
+        "description": "UCB exploration of procedure frames not yet well-covered in training battery.",
+        "mode": "mixed",
+        "criteria": [
+          {
+            "id": "ucb",
+            "strategy": "ucb_exploration",
+            "weight": 0.6,
+            "params": {
+              "ucb_weight": 0.35
+            }
+          },
+          {
+            "id": "hyb",
+            "strategy": "hybrid_scored",
+            "weight": 0.4,
+            "params": {}
+          }
+        ],
+        "min_nodes": 3,
+        "max_nodes": 10,
+        "pull_through": true
+      },
+      "randomized_baseline": {
+        "description": "Uniform random selection. Used as baseline for measuring algorithm contribution.",
+        "mode": "random",
+        "criteria": [
+          {
+            "id": "rand",
+            "strategy": "random",
+            "params": {
+              "seed": 0,
+              "k": 6
+            }
+          }
+        ],
+        "min_nodes": 2,
+        "max_nodes": 10,
+        "pull_through": false
+      },
+      "ego_shallow": {
+        "description": "k=1 ego-BFS from high-density seeds. Single-hop reasoning, D_C~1.0–1.5. SFT warm-up cases.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "ego",
+            "strategy": "ego_bfs",
+            "params": {
+              "k": 1,
+              "seed_strategy": "max_local_density"
+            }
+          }
+        ],
+        "min_nodes": 2,
+        "max_nodes": 5,
+        "pull_through": true
+      },
+      "ego_deep": {
+        "description": "k=3 ego-BFS from conflict-heavy seeds. Three-hop causal chains, D_C~2.5–3.5. GRPO hard cases.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "ego",
+            "strategy": "ego_bfs",
+            "params": {
+              "k": 3,
+              "seed_strategy": "max_conflict_seed"
+            }
+          },
+          {
+            "id": "mine",
+            "strategy": "minefield_cluster",
+            "params": {
+              "min_conflict_density": 0.3
+            }
+          }
+        ],
+        "min_nodes": 4,
+        "max_nodes": 14,
+        "pull_through": true
+      },
+      "capability_steiner": {
+        "description": "Steiner tree forcing simultaneous reasoning across 2–4 target capabilities. Cross-procedure minimum subgraph.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "st",
+            "strategy": "steiner_tree",
+            "params": {
+              "target_capabilities": [],
+              "prune_leaves": true
+            }
+          }
+        ],
+        "min_nodes": 2,
+        "max_nodes": 12,
+        "pull_through": false
+      },
+      "adversarial_dense": {
+        "description": "Charikar max-density core + deep ego expansion. Densest constraint cluster with causal depth. Maximum D_C cases.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "dense",
+            "strategy": "max_density_subgraph",
+            "params": {
+              "conflict_edge_weight": 1.5,
+              "min_nodes": 4
+            }
+          },
+          {
+            "id": "ego",
+            "strategy": "ego_bfs",
+            "params": {
+              "k": 2,
+              "seed_strategy": "max_conflict_seed"
+            }
+          }
+        ],
+        "min_nodes": 4,
+        "max_nodes": 15,
+        "pull_through": true
+      },
+      "spectral_curriculum": {
+        "description": "Fiedler-vector recursive bisection producing a full curriculum hierarchy. Returns all leaf slices sorted by subtree depth (easy → hard).",
+        "mode": "coverage_maximizing",
+        "criteria": [
+          {
+            "id": "spec",
+            "strategy": "spectral_partition",
+            "params": {
+              "gap_threshold": 0.1,
+              "min_slice_size": 3,
+              "laplacian_type": "normalized",
+              "max_depth": 4
+            }
+          }
+        ],
+        "min_nodes": 3,
+        "max_nodes": 20,
+        "pull_through": true
+      },
+      "rubric_targeted": {
+        "description": "Select slices that match a specific rubric execution strategy family (e.g. all ROOT_FINDER cases).",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "rub",
+            "strategy": "rubric_alignment",
+            "params": {
+              "target_rubric_parents": [
+                "ROOT_FINDER",
+                "DISCRETE_BINNING"
+              ]
+            }
+          },
+          {
+            "id": "pr",
+            "strategy": "pagerank_max",
+            "params": {
+              "top_k": 5
+            }
+          }
+        ],
+        "min_nodes": 2,
+        "max_nodes": 8,
+        "pull_through": true
+      },
+      "cross_tree_surprise": {
+        "description": "Bridge two disconnected procedure trees via a conjectural term-compatible link. Forces recognition of non-obvious cross-domain financial relationships.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "bridge",
+            "strategy": "cross_tree_bridge",
+            "params": {
+              "k_bridge": 2,
+              "alpha": 0.7,
+              "top_k_bridges": 1
+            }
+          }
+        ],
+        "min_nodes": 4,
+        "max_nodes": 14,
+        "pull_through": true
+      },
+      "layered_analysis": {
+        "description": "Fork-join diamond or lattice: X → (Y, Z=g(X,Y)) → parallel chains → synthesis. Model must track width*depth intermediate values simultaneously.",
+        "mode": "ranked",
+        "criteria": [
+          {
+            "id": "conf",
+            "strategy": "multi_path_confluence",
+            "params": {
+              "min_width": 2,
+              "min_depth": 3,
+              "prefer_Z_depends_on_Y": true
+            }
+          }
+        ],
+        "min_nodes": 5,
+        "max_nodes": 20,
+        "pull_through": true
+      }
+    },
+    "modes": {
+      "ranked": "Apply criteria in list order; each criterion filters/ranks the candidate set produced by the previous. Final set = top-k from last criterion.",
+      "random": "Uniform random sample from all valid PROCEDURE_STEP subgraphs satisfying node count constraints.",
+      "coverage_maximizing": "Greedy set cover: repeatedly select the frame that maximizes marginal coverage of uncovered capability tags.",
+      "mixed": "Weighted linear combination of all criterion scores: S_final(f) = SUM_i weight_i * score_i(f) / SUM_i weight_i."
+    }
+  },
+  "variable_glossary": {
+    "description": "Every variable used across all algorithms. Each entry gives the symbol, type, range, what it measures in the TRACER KB graph, and what a high or low value implies for case generation.",
+    "graph_structure": {
+      "V": {
+        "symbol": "V",
+        "type": "set<NodeId>",
+        "description": "Set of all PROCEDURE_STEP nodes in the constraint graph. In TRACER KB this is the set of atomic financial computation steps — one entry per named step in a procedure (e.g. 'compute_qualifying_income', 'apply_dti_cap', 'amortize_principal').",
+        "high": "Large V means the KB covers many distinct financial procedures; richer slice variety.",
+        "low": "Small V means early-stage KB; slices will overlap heavily."
+      },
+      "E": {
+        "symbol": "E",
+        "type": "set<(NodeId, NodeId, EdgeType)>",
+        "description": "Set of typed directed edges in the graph. Each edge encodes a specific relationship between two PROCEDURE_STEP (or other) nodes. The edge type determines which algorithms traverse it and how it contributes to difficulty scoring.",
+        "subsets": {
+          "E_FEEDS_INTO": "Data-flow edges: output of step u is input to step v. Dense FEEDS_INTO chains = long reasoning paths.",
+          "E_DEPENDENCY": "Prerequisite edges: step v cannot execute before step u. Tree structure of DEPENDENCY edges defines the DAG of a procedure.",
+          "E_CONFLICTS": "Contradiction edges: satisfying constraint u makes satisfying constraint v harder or impossible. High CONFLICTS density = minefield topology.",
+          "E_CONSISTENCY": "Shared-variable edges: steps u and v reference the same financial term; their outputs must be mutually consistent. Cross-procedure consistency is the main source of hidden multi-step reasoning.",
+          "E_SHARED_INPUT": "Same-source edges: u and v both consume the same input variable. Source of CROSS_PROCEDURE node creation.",
+          "E_ENABLES": "Optional activation: u creates conditions under which v can run. Weaker than DEPENDENCY.",
+          "E_REQUIRES": "Hard prerequisite for a THRESHOLD or BRANCH_CONDITION node; always a pull-through.",
+          "E_OVERRIDES": "Regulatory precedence: rule u supersedes rule v when both apply. Including only one side breaks rubric integrity.",
+          "E_TEMPORAL_BEFORE": "Ordering constraint: u must be evaluated at an earlier time point than v. Common in time-series financial procedures (settlement, accrual, mark-to-market).",
+          "E_PROCEDURE_CONTAINS": "Containment: procedure P contains step v. Defines frame boundaries for spectral and BFS algorithms.",
+          "E_EQUATION_CONTAINS": "Sub-containment: equation E contains block b. Used for equation-level sub-slicing.",
+          "E_BLOCK_IMPLEMENTS": "KB linkage: step v is implemented by building block b. Used to pull in COMMON_ERROR_AVOIDANCE nodes."
+        }
+      },
+      "A": {
+        "symbol": "A[i][j]",
+        "type": "f64",
+        "range": "[0, w_max]",
+        "description": "Weighted adjacency matrix entry. A[i][j] = edge weight if edge (i→j) exists, else 0. For unweighted traversal use 1.0; for difficulty-weighted traversal use edge-type weights defined per algorithm.",
+        "note": "For spectral algorithms treat as undirected: A_sym = A + A^T (then divide diagonal by 2 if self-loops appear)."
+      },
+      "deg_S(v)": {
+        "symbol": "deg_S(v)",
+        "type": "f64",
+        "description": "Weighted degree of node v within induced subgraph S. deg_S(v) = SUM_{u in S, edge(v,u) in E} w(v,u). Used in Charikar peeling (min-degree node is removed first) and k-core decomposition."
+      },
+      "d(u,v)": {
+        "symbol": "d(u, v)",
+        "type": "f64 | inf",
+        "description": "Shortest path distance from u to v (sum of edge weights on shortest path, or inf if unreachable). Used in betweenness, harmonic centrality, and Steiner tree construction.",
+        "unreachable": "Contributes 0 to harmonic centrality sum (1/inf = 0). Indicates disconnected procedures — a natural curriculum boundary."
+      },
+      "rho(S)": {
+        "symbol": "rho(S)",
+        "type": "f64",
+        "range": "[0, |S|-1]",
+        "description": "Edge density of induced subgraph S: rho(S) = |E(S)| / |S|. Measures how tightly coupled the selected steps are. High rho = model cannot solve any step without reasoning about its neighbors.",
+        "high": "Dense constraint cluster; every step influences many others. Produces adversarial test cases where greedy single-constraint reasoning fails.",
+        "low": "Sparse; steps are mostly independent. Produces clean single-procedure cases."
+      }
+    },
+    "centrality_variables": {
+      "PR(v)": {
+        "symbol": "PR(v)",
+        "type": "f64",
+        "range": "[0, 1]",
+        "description": "PageRank of PROCEDURE_STEP v over FEEDS_INTO + DEPENDENCY edges. Measures global importance: steps that many other steps depend on (directly or transitively) have high PR.",
+        "high": "Central procedure step that downstream GT computation depends on — seeding ego_bfs here creates high-impact slices. A stressor here (via influence_maximization) corrupts many downstream answers.",
+        "low": "Leaf or isolated step; good for isolated_procedures preset.",
+        "financial_examples": "PR is high for 'compute gross income' (many procedures need it), 'apply risk weight' (regulatory capital flows through it), 'calculate discount factor' (used in NPV, duration, convexity)."
+      },
+      "BC(v)": {
+        "symbol": "BC(v)",
+        "type": "f64",
+        "range": "[0, 1] after normalization",
+        "description": "Betweenness centrality of v: fraction of all shortest paths (between any two PROCEDURE_STEP pairs) that pass through v. Identifies bridge steps between otherwise weakly connected procedure clusters.",
+        "high": "Cross-procedure bottleneck. Removing or mis-computing this step disconnects two reasoning chains. Ideal seed for cross_procedure_bridge preset. High-BC stressor placement creates maximum cascade damage.",
+        "low": "Embedded within a single tight cluster; not a bridge.",
+        "financial_examples": "High BC: 'convert currency to reporting currency' (sits between all domestic and foreign procedures), 'apply regulatory floor' (sits between raw calculation and reported figure)."
+      },
+      "EC(v)": {
+        "symbol": "EC(v) / x_i",
+        "type": "f64",
+        "range": "[0, 1] after normalization",
+        "description": "Eigenvector centrality: recursive importance — v is important if it is connected to other important nodes. Stable measure for identifying dense dependency cores.",
+        "high": "Node embedded in a cluster of mutually-important steps. These form the irreducible core of a procedure — skip any one and the whole procedure breaks.",
+        "low": "Peripheral node; can often be excluded from a slice without losing the core reasoning chain.",
+        "distinction_from_pagerank": "PR rewards being pointed-to by many nodes; EC rewards being pointed-to by high-PR nodes. For TRACER KB: EC identifies tightly coupled cores; PR identifies globally critical steps."
+      },
+      "KC(v)": {
+        "symbol": "KC(v) / K(i)",
+        "type": "f64",
+        "range": "[0, inf) before normalization",
+        "description": "Katz centrality: counts all paths from v (not just shortest), damped by alpha per hop. More stable than eigenvector centrality on sparse DAGs where lambda_max is small or near zero.",
+        "alpha": "alpha = 0.1 / lambda_max. If lambda_max < 0.01 (very sparse graph), set alpha = 0.5 as floor.",
+        "high": "Many paths of varying length reach v — v is reachable from much of the graph even through indirect routes.",
+        "low": "V is on few paths regardless of length; peripheral.",
+        "use_case": "Preferred over EC for early-stage KB where many PROCEDURE_STEPs are singletons with no FEEDS_INTO edges."
+      },
+      "H(v)": {
+        "symbol": "H(v)",
+        "type": "f64",
+        "range": "[0, |V|-1]",
+        "description": "Harmonic centrality: SUM_{u≠v} 1/d(u,v). Handles disconnected graphs naturally — unreachable pairs contribute 0. Measures how closely v is connected to the rest of the graph on average.",
+        "high": "Step is close to all other steps; information flows from here quickly through the graph.",
+        "low": "Step is isolated or in a small disconnected component — a natural slice boundary.",
+        "use_case": "Best centrality measure for early-stage KB with disconnected procedure islands."
+      },
+      "core(v)": {
+        "symbol": "core(v)",
+        "type": "int",
+        "range": "[0, max_k]",
+        "description": "k-core number of v: maximum k such that v belongs to the k-core (maximal subgraph where every node has degree >= k). Identifies nodes in progressively denser regions.",
+        "high": "Deeply embedded in the densest part of the graph. Combined with max_density_subgraph: high-core nodes are reliably in the densest slice.",
+        "low": "0 or 1: leaf or near-leaf node. Good for isolated_procedures preset.",
+        "financial_examples": "Core number is high for steps that participate in multiple procedures simultaneously (e.g. 'fetch current market rate' used in pricing, hedging, and risk — core number = 3+ if all three procedures are in the graph)."
+      },
+      "B(v)": {
+        "symbol": "B(v) — Burt brokerage score",
+        "type": "f64",
+        "range": "[0, 1]",
+        "description": "1 - C(v) where C(v) is Burt's constraint score. Measures the degree to which v's neighbors are NOT connected to each other — i.e., v is the only link between otherwise disconnected clusters. High B = v is a structural hole broker.",
+        "high": "Step is the sole connection between two procedure domains. If this step is wrong, the two domains cannot be reconciled. Produces cross-domain CONSISTENCY failure cases.",
+        "low": "Step is embedded in a redundantly connected neighborhood — many alternative paths exist.",
+        "financial_examples": "High B: 'compute total risk-weighted assets' — connects individual asset-class risk procedures to the aggregate regulatory capital calculation. 'Convert raw PnL to attributed PnL' — connects trading desk procedures to reporting procedures."
+      },
+      "lambda_max": {
+        "symbol": "lambda_max",
+        "type": "f64",
+        "range": "[0, 2*max_degree]",
+        "description": "Largest eigenvalue of the adjacency matrix A (spectral radius). Used to set the Katz attenuation parameter alpha = 0.1/lambda_max. Also used as shift in inverse power iteration for Fiedler vector.",
+        "note": "Compute via power iteration on A before running Katz or spectral algorithms."
+      },
+      "lambda_2": {
+        "symbol": "lambda_2 — Fiedler value",
+        "type": "f64",
+        "range": "[0, 2] for normalized Laplacian",
+        "description": "Second-smallest eigenvalue of the graph Laplacian. Algebraic connectivity: lambda_2=0 means graph is disconnected; large lambda_2 means graph is hard to cut (strongly connected).",
+        "high": "Community structure is tight; spectral partition will produce clean, non-overlapping curriculum slices. Each slice is a genuinely independent reasoning domain.",
+        "low": "Near-disconnected graph; almost any cut is clean. Slices are already nearly independent — spectral adds little beyond connected component analysis.",
+        "cheeger_bound": "h(G) <= sqrt(2 * lambda_2): the edge expansion (quality of best cut) is bounded by the spectral gap.",
+        "financial_examples": "Large lambda_2 across whole KB: all procedures are tightly interconnected (common in derivatives where pricing, risk, and regulation all share inputs). Small lambda_2: KB has distinct islands (e.g. retail lending procedures completely separate from investment banking)."
+      },
+      "v_2": {
+        "symbol": "v_2 — Fiedler vector",
+        "type": "Vec<f64>, length |V|",
+        "description": "Eigenvector corresponding to lambda_2. Each entry v_2[i] assigns a real number to node i. The sign structure (positive/negative relative to median) reveals the two-way community partition. Values far from zero indicate nodes that are firmly in one community; values near zero indicate boundary nodes.",
+        "partition_rule": "S_+ = {i : v_2[i] >= median(v_2)};  S_- = complement. Boundary nodes (v_2[i] near median) may be assigned to either partition — assign to the side with lower resulting cut.",
+        "financial_examples": "v_2 entries positive for all lending-domain steps, negative for all derivatives-domain steps = clean domain split. v_2 entries mixed within a procedure = procedure spans two reasoning domains."
+      }
+    },
+    "difficulty_variables": {
+      "D_C": {
+        "symbol": "D_C",
+        "type": "f64",
+        "range": "[1.0, 4.0]",
+        "description": "Structural difficulty. Computed from graph topology of the selected slice: conflict density, cascade depth, consistency cluster count, and overlay nodes. D_C is set during slice selection (operational step 1) and fixed before intent, difficulty assignment, or scenario rendering.",
+        "scale": {
+          "1.0–1.5": "Single-procedure, tree-like slice. One formula application. Warm-up / SFT basic case.",
+          "1.5–2.5": "Two-procedure chain. One or two FEEDS_INTO hops. Standard SFT case.",
+          "2.5–3.5": "Multi-procedure with CONFLICTS or CONSISTENCY edges. Requires resolving tensions. GRPO hard case.",
+          "3.5–4.0": "Dense minefield with cascade chains. Adversarial DPO pair. Maximum reasoning depth."
+        },
+        "formula_components": {
+          "n_conflicts": "Count of CONFLICTS edges in slice. Each conflict raises D_C the most (weight 0.40) because the model must satisfy contradictory constraints simultaneously.",
+          "n_cascades": "Count of FEEDS_INTO chains of length >=2. Each cascade hop is a hidden intermediate value the model must compute and carry forward.",
+          "n_consistency_clusters": "Number of weakly connected components via CONSISTENCY edges. Each cluster is a set of steps that must produce mutually consistent values — a constraint satisfaction sub-problem.",
+          "n_overlay": "Count of OVERLAY nodes. These are LLM-judged soft constraints that sit on top of the formula-verified core. Adds ambiguity."
+        }
+      },
+      "D_K": {
+        "symbol": "D_K",
+        "type": "int (raw) | f64 (normalized)",
+        "range": "[0, n_capability_families]",
+        "description": "Capability difficulty: count of distinct financial capability families touched by the slice's terms_referenced set. Measures breadth of financial knowledge required.",
+        "scale": {
+          "1": "Single domain (e.g. only lending amortization). Specialist case.",
+          "2–3": "Two or three domains (e.g. lending + regulatory capital). Generalist case.",
+          "4+": "Cross-domain (e.g. derivatives pricing + credit risk + accounting treatment). Expert case."
+        },
+        "capability_families": [
+          "lending",
+          "capital_markets",
+          "wealth_management",
+          "investment_banking",
+          "regulatory_capital",
+          "risk_management",
+          "accounting",
+          "derivatives"
+        ]
+      },
+      "nd": {
+        "symbol": "nd — network density factor",
+        "type": "f64",
+        "range": "[1.0, ~3.0]",
+        "description": "Intermediate term in D_C formula: nd = 1 + n_conflicts*0.40 + n_cascades*0.25 + n_consistency_clusters*0.20 + n_overlay*0.15. Encodes the raw topological complexity of the slice before depth scaling."
+      },
+      "ld": {
+        "symbol": "ld — layer depth factor",
+        "type": "f64",
+        "range": "[1.0, 1.6]",
+        "description": "Intermediate term in D_C formula: ld = 1 + (connected_pairs / total_pairs) * 0.60. Scales difficulty by how densely connected the slice is: a fully connected slice (every node reachable from every other) gets maximum ld=1.6."
+      }
+    },
+    "subgraph_variables": {
+      "k_bfs": {
+        "symbol": "k",
+        "type": "int",
+        "range": "{1, 2, 3, 4}",
+        "description": "BFS depth bound for ego_bfs. The single strongest lever on D_C and reasoning chain length. k is chosen during operational step 2 (Intent) based on the desired difficulty target.",
+        "k1": "Model applies one formula. GT is a single computed value. Clean, graded.",
+        "k2": "Model chains two formulas; intermediate value is implicit (NEVER_STATED or not surfaced). Standard multi-step.",
+        "k3": "Model must trace a 3-step causal chain. Intermediate values change under stressors. GRPO territory.",
+        "k4": "Full procedure tree. Use sparingly — slice may be too large to generate well-constrained rubric."
+      },
+      "s": {
+        "symbol": "s",
+        "type": "NodeId (PROCEDURE_STEP)",
+        "description": "Seed node for ego_bfs. Determines the center of the slice. Seed selection strategy is the primary quality knob: high-PageRank seeds produce globally important slices; high-conflict-density seeds produce minefield-topology slices."
+      },
+      "T_terminals": {
+        "symbol": "T",
+        "type": "set<NodeId>",
+        "description": "Terminal set for Steiner tree. These are the PROCEDURE_STEP nodes that instantiate the target capabilities specified in the intent (operational step 2). The Steiner tree is the minimum subgraph connecting all of them.",
+        "size_guide": {
+          "2": "Minimal cross-procedure case; one bridge required.",
+          "3–4": "Sweet spot: forces multi-capability reasoning without explosion of subgraph size.",
+          "5+": "May produce very large subgraphs; apply min_nodes / max_nodes bounds."
+        }
+      },
+      "mu_cyclomatic": {
+        "symbol": "mu",
+        "type": "int",
+        "range": "[0, |E|]",
+        "description": "Cyclomatic number (circuit rank): mu = |E| - |V| + c, where c = weakly connected components. Measures how far the graph deviates from a tree. mu=0 means pure DAG/tree. Each unit of mu above 0 introduces one additional cycle — one more constraint interaction the model must track."
+      },
+      "T_tree_likeness": {
+        "symbol": "T (tree-likeness)",
+        "type": "f64",
+        "range": "[0, 1]",
+        "description": "T = max(0, 1 - mu/max(1,|E|)). How close the subgraph is to a tree over DEPENDENCY + FEEDS_INTO edges.",
+        "high": "Pure procedural chain — one right answer, clear dependency order. Easy for model.",
+        "low": "Dense cyclic graph — many feedback loops, constraint interactions. Hard for model."
+      },
+      "M_minefield": {
+        "symbol": "M",
+        "type": "f64",
+        "range": "[0, 1]",
+        "description": "Minefield score: M = |E_CONFLICTS| / max(1, |E_total|). The fraction of edges that are CONFLICTS type in the slice.",
+        "M_gt_0.3": "Minefield topology: model must navigate contradictory constraints. High D_C contribution.",
+        "M_lt_0.1": "Mostly cooperative graph: steps work together toward a consistent answer."
+      },
+      "TC_uv": {
+        "symbol": "TC(u, v)",
+        "type": "f64",
+        "range": "[0, 2]",
+        "description": "Term compatibility between nodes u and v from different connected components. Sum of Jaccard overlap between u's output terms and v's input terms plus the symmetric direction. TC > 0.3 indicates a plausible bridge; TC > 0.7 indicates structural siblings — the same financial concept expressed in two separate procedure trees.",
+        "high": "Nodes compute complementary halves of the same financial concept. Bridging them creates a powerful cross-domain CONSISTENCY requirement.",
+        "low": "No shared vocabulary; a bridge would be financially implausible.",
+        "financial_examples": [
+          "TC high: mortgage prepayment_speed (output of lending procedure) and CPR_input (input of MBS duration procedure) — both reference CPR in different contexts.",
+          "TC low: 'compute compound interest' and 'verify KYC documentation' — no shared financial terms."
+        ]
+      },
+      "BS_uv": {
+        "symbol": "BS(u, v)",
+        "type": "f64",
+        "range": "[0, 2]",
+        "description": "Bridge score for a cross-tree candidate pair: BS = alpha * TC(u,v) + (1-alpha) * BC(u)*BC(v). Higher score = more plausible and more structurally impactful bridge.",
+        "alpha_default": 0.7,
+        "note": "Term compatibility is the dominant factor. A bridge must be financially meaningful before structural impact is considered."
+      },
+      "LC_fork_join": {
+        "symbol": "LC(f, j)",
+        "type": "f64",
+        "description": "Lattice complexity of a fork-join pair: LC = max_flow(f,j) * max_path_length(f,j). Measures combined reasoning load: width (independent chains to track) times depth (length of each chain). Higher LC = harder case.",
+        "high": "Many deep parallel chains. Model must hold many intermediate values in working memory and synthesise them correctly at the join.",
+        "low": "Two short parallel chains. Standard multi-step with a synthesis at the end."
+      },
+      "w_width": {
+        "symbol": "w",
+        "type": "int",
+        "range": "[2, max_fork_outdegree]",
+        "description": "Number of vertex-disjoint paths from fork to join. Each path is an independent reasoning chain the model must maintain simultaneously. w=2 is a diamond; w >= 3 is a lattice.",
+        "financial_examples": [
+          "w=2: Net income = Revenue - Expenses. Revenue chain and Expenses chain both feed Net Income.",
+          "w=3: Capital adequacy = f(Tier1_capital, Tier2_capital, RWA). Three independent chains all converge at the capital ratio."
+        ]
+      },
+      "d_depth_fork": {
+        "symbol": "d",
+        "type": "int",
+        "range": "[2, max_path_length]",
+        "description": "Longest vertex-disjoint path from fork to join. Each unit of depth adds one hidden intermediate value the model must derive and carry forward.",
+        "d_2": "One intermediate per chain. Standard two-step.",
+        "d_3_plus": "The X → (Y, Z=g(X,Y)) → chain_Y → chain_Z → analysis pattern requires d >= 3.",
+        "financial_examples": [
+          "d=2: EBITDA → (Depreciation, Amortization) → EBIT at join.",
+          "d=3: Loan_amount → (Monthly_payment, Total_interest) → (DTI_ratio, Break_even_months) → Qualification at join."
+        ]
+      }
+    },
+    "diversity_variables": {
+      "lambda_mmr": {
+        "symbol": "lambda",
+        "type": "f64",
+        "range": "[0, 1]",
+        "description": "MMR diversity weight. lambda=1 means pure relevance (select frames most similar to intent target, no diversity penalty). lambda=0 means pure diversity (select maximally different frames regardless of relevance). Default 0.3 biases toward diversity.",
+        "adaptive_rule": "lambda decreases by 0.1 * coverage_gap_ratio when target capabilities are under-covered in the battery so far — temporarily prioritizing relevant frames until coverage is restored."
+      },
+      "Sim1_Sim2": {
+        "symbol": "Sim1, Sim2",
+        "type": "f64 → f64",
+        "description": "Similarity functions in MMR. Sim1(f, Q) = coverage of intent capability target Q by frame f (Jaccard-like: |caps(f) ∩ Q| / max(1,|Q|)). Sim2(f, g) = similarity between two frames f and g (Jaccard over capability tag sets: |caps(f) ∩ caps(g)| / |caps(f) ∪ caps(g)|)."
+      },
+      "q_i_dpp": {
+        "symbol": "q_i",
+        "type": "f64",
+        "range": "[0, 1]",
+        "description": "Quality score of frame i in the DPP kernel. Set to the hybrid_scored composite score of frame i. High q_i = frame is both relevant and structurally interesting."
+      },
+      "phi_i": {
+        "symbol": "phi_i",
+        "type": "Vec<f64>, unit L2 norm",
+        "description": "Feature vector for frame i in DPP. Constructed by embedding the capability tag set of frame i into a fixed-dimension vector space (e.g. bag-of-tags indicator vector, normalized to unit length). The DPP kernel L[i][j] = q_i * phi_i^T * phi_j * q_j measures both quality and similarity."
+      }
+    },
+    "exploration_variables": {
+      "mu_ucb": {
+        "symbol": "mu_i",
+        "type": "f64",
+        "range": "[0, 1]",
+        "description": "Running mean reward from procedure frame i. Reward = fraction of rubric criteria the generated case actually exercised, measured post-evaluation. Updated as: mu_i = mu_i + (reward - mu_i) / n_i after each selection.",
+        "high": "Frame consistently produces high-quality evaluable cases — the KB procedures in this frame are well-specified and produce clean rubrics.",
+        "low": "Frame produces cases with low rubric coverage — procedures may be under-specified or produce trivial GT values."
+      },
+      "n_i_ucb": {
+        "symbol": "n_i",
+        "type": "u64",
+        "range": "[1, N]",
+        "description": "Visit count for frame i. The UCB exploration bonus sqrt(2 ln N / n_i) shrinks as n_i grows — frames that have been selected many times get progressively less exploration bonus, shifting selection toward less-visited frames.",
+        "note": "Initialize n_i=1 (not 0) to avoid division by zero and give all frames a finite initial UCB score."
+      },
+      "w_ucb": {
+        "symbol": "w_ucb",
+        "type": "f64",
+        "range": "[0, 1]",
+        "default": 0.25,
+        "description": "UCB blend weight. Controls how much the exploration bonus overrides the base hybrid score. 0.25 means UCB contributes 25% of the final frame score. Increase when battery shows coverage gaps; decrease when quality matters more than exploration."
+      }
+    },
+    "scoring_weights": {
+      "w_coverage": {
+        "default": 0.3,
+        "description": "Weight on capability coverage in hybrid score. Dominant term: a frame that covers more of the intent's target capabilities scores proportionally higher."
+      },
+      "w_difficulty_fit": {
+        "default": 0.2,
+        "description": "Weight on difficulty fit. A frame whose D_C falls exactly within the intent's target D_C range scores 1.0; deviation is penalized linearly."
+      },
+      "w_structural": {
+        "default": 0.2,
+        "description": "Weight on the composite centrality signal (PageRank, betweenness, eigenvector, Katz, brokerage, is_root). Rewards frames containing globally important steps."
+      },
+      "w_conflicts_load": {
+        "default": 0.15,
+        "description": "Weight on minefield score M. Rewards frames with high CONFLICTS density for adversarial case generation."
+      },
+      "w_inherent": {
+        "default": 0.1,
+        "description": "Weight on KB quality signal. Rewards frames where the underlying PROCEDURE_STEP nodes have Tier-0 validation status (library-verified formula implementations)."
+      },
+      "w_never_stated": {
+        "default": 0.05,
+        "description": "Weight on NEVER_STATED node coverage. Rewards frames that include TERM_DISTINCTION and COMMON_ERROR_AVOIDANCE nodes — the hidden difficulty that the model must navigate without being told."
+      }
+    }
+  },
+  "case_archetypes": {
+    "description": "What types of RLVR test cases each strategy and preset produces in practice. Each archetype describes what the model sees in the scenario, what it must do, what makes it hard, and concrete financial domain examples.",
+    "by_strategy": {
+      "ego_bfs_k1": {
+        "name": "Single-Hop Formula Application",
+        "D_C_range": [
+          1.0,
+          1.5
+        ],
+        "what_model_sees": "A short scenario with 3–6 numerical inputs and one stated goal. All inputs are provided explicitly; no intermediate values are hidden.",
+        "what_model_must_do": "Identify the correct formula, apply it to the given inputs, and produce the output with the correct unit and precision.",
+        "what_makes_it_hard": "Term confusion (e.g. 'qualifying income' vs 'gross income'), unit errors (annual rate vs monthly), precision requirements (round to nearest cent vs nearest basis point). TERM_DISTINCTION and COMMON_ERROR_AVOIDANCE nodes catch these silently.",
+        "typical_rubric": "1 formula-verified VALUE criterion for the final answer. 1–2 yes/no criteria for unit and precision.",
+        "financial_examples": [
+          "Compute the monthly payment on a fixed-rate mortgage: P * r(1+r)^n / ((1+r)^n - 1)",
+          "Calculate the Macaulay duration of a 3-year bond with annual coupons",
+          "Apply the standard DTI cap: qualified = (monthly_debt / gross_monthly_income) <= 0.43",
+          "Convert an annual rate to a continuously compounded rate: r_cc = ln(1 + r_annual)"
+        ]
+      },
+      "ego_bfs_k2": {
+        "name": "Two-Step Causal Chain",
+        "D_C_range": [
+          1.5,
+          2.5
+        ],
+        "what_model_sees": "A scenario requiring two sequential calculations. The intermediate result of step 1 is an input to step 2 but is NOT stated in the scenario (NEVER_STATED via FEEDS_INTO edge).",
+        "what_model_must_do": "Derive the intermediate value, carry it forward, and apply the second formula. Both the intermediate and final values are in the rubric.",
+        "what_makes_it_hard": "Model must infer that step 1 is required before step 2. If step 1 uses the wrong formula variant, step 2 propagates the error. Stressors can target the FEEDS_INTO edge to inject a plausible-but-wrong intermediate.",
+        "typical_rubric": "2 formula-verified VALUE criteria (intermediate + final). 1–2 yes/no criteria for ordering and unit consistency.",
+        "financial_examples": [
+          "Compute net present value: first discount each cash flow (step 1: PV = CF_t / (1+r)^t), then sum them (step 2: NPV = SUM PV_t - Initial_investment)",
+          "Compute maximum loan amount: first compute qualifying income from stated + imputed sources (step 1), then apply LTV and DTI caps simultaneously (step 2)",
+          "Calculate portfolio VaR: first compute asset-level variance-covariance (step 1), then apply portfolio weights to get portfolio variance, then percentile (step 2)"
+        ]
+      },
+      "ego_bfs_k3": {
+        "name": "Three-Step Multi-Procedure Chain",
+        "D_C_range": [
+          2.5,
+          3.5
+        ],
+        "what_model_sees": "A complex scenario where the final answer requires chaining three distinct financial procedures. Two or three intermediate values are hidden.",
+        "what_model_must_do": "Reconstruct the full chain, compute all intermediate values, and satisfy all GT criteria. The chain may span two procedures (cross-procedure via SHARED_INPUT or CONSISTENCY).",
+        "what_makes_it_hard": "The model must track 2–3 hidden intermediate values. Any error propagates and compounds. CROSS_PROCEDURE nodes inject consistency constraints that the model must satisfy across the chain without being told they exist.",
+        "typical_rubric": "3–5 formula-verified VALUE criteria. 1–2 CONSISTENCY yes/no criteria (do the two procedures agree on shared inputs?).",
+        "financial_examples": [
+          "Risk-adjusted return: step 1: compute annualized return from time series, step 2: compute tracking error vs benchmark, step 3: compute information ratio = (return - benchmark_return) / tracking_error",
+          "Regulatory capital requirement: step 1: compute exposure at default (EAD), step 2: compute risk-weighted assets (RWA = EAD * risk_weight), step 3: apply capital ratio floor (capital >= 0.08 * RWA)",
+          "Structured note payoff: step 1: compute underlying index level at maturity, step 2: apply participation rate and barrier condition, step 3: compute present value of payoff"
+        ]
+      },
+      "steiner_tree": {
+        "name": "Minimum Cross-Capability Reasoning",
+        "D_C_range": [
+          2.0,
+          3.5
+        ],
+        "what_model_sees": "A scenario where two or more financial domains must be applied simultaneously. The connection between them is implicit — the scenario describes a situation that requires both, but does not instruct the model to use both.",
+        "what_model_must_do": "Recognize that both capability domains are obligatory, apply the correct procedure from each, and produce GT values that are mutually consistent.",
+        "what_makes_it_hard": "The Steiner tree is the minimum subgraph — any smaller slice breaks the cross-capability requirement. The model cannot solve one domain without the other. CONSISTENCY edges between the terminal nodes impose hidden mutual consistency requirements.",
+        "typical_rubric": "1 VALUE criterion per capability domain + 1 yes/no CONSISTENCY criterion confirming the two domains' outputs are reconciled.",
+        "financial_examples": [
+          "Loan origination that requires both credit underwriting (DTI, LTV — lending domain) and regulatory capital calculation (risk weight, capital floor — regulatory domain). The Steiner tree contains the minimum steps from both procedures connected via the shared 'loan amount' term.",
+          "Derivative trade that requires both Black-Scholes pricing (capital markets domain) and CVA calculation (credit risk domain). Connected via the shared 'exposure at default' intermediate value.",
+          "Portfolio rebalancing that requires both mean-variance optimization (wealth management) and tax-lot accounting (accounting domain). Connected via the 'realized gain/loss' term."
+        ]
+      },
+      "max_density_subgraph": {
+        "name": "Adversarial Conflict Cluster",
+        "D_C_range": [
+          3.0,
+          4.0
+        ],
+        "what_model_sees": "A scenario where multiple constraints must be satisfied simultaneously and they are in tension with each other. There is no greedy solution — optimizing for one constraint actively degrades another.",
+        "what_model_must_do": "Find the globally consistent assignment that satisfies all constraints simultaneously, or correctly identify which constraints cannot be simultaneously satisfied and state why.",
+        "what_makes_it_hard": "Density × depth: every node in the slice is connected to many others. A single wrong assumption early creates cascading inconsistencies. The model cannot fall back on isolated single-step reasoning.",
+        "typical_rubric": "Multiple VALUE criteria (one per constraint endpoint). Multiple yes/no CONFLICTS criteria (is constraint X satisfied given constraint Y?). May include LLM-judge OVERLAY criteria for quality of contradiction identification.",
+        "financial_examples": [
+          "Leveraged buyout sizing: leverage constraint (max debt/EBITDA = 6x) conflicts with interest coverage constraint (min EBIT/interest = 2x) conflicts with equity return constraint (min IRR = 20%). The densest subgraph contains all three simultaneously active constraints and the connecting steps.",
+          "Structured product design: yield target (min coupon = SOFR + 200bps) conflicts with principal protection constraint (100% capital guaranteed) conflicts with maturity constraint (max 3 years). No instrument satisfies all three — model must identify the binding constraint.",
+          "Regulatory capital optimization: RWA minimization conflicts with LCR buffer requirement (must hold high-quality liquid assets = more safe assets = less yield) conflicts with leverage ratio floor (Tier 1 capital / total exposure >= 3%)."
+        ]
+      },
+      "spectral_curriculum": {
+        "name": "Curriculum Hierarchy — Domain-Isolated to Cross-Domain",
+        "D_C_range": [
+          1.0,
+          4.0
+        ],
+        "what_model_sees": "A progression of cases from the easiest leaf slices (deep in the bisection tree = smallest, most isolated subgraphs) to the hardest root-level slices (shallow = larger, more connected subgraphs spanning multiple domains).",
+        "what_model_must_do": "At each level of the curriculum: master the isolated procedures before advancing to cross-domain reasoning.",
+        "curriculum_levels": {
+          "level_1_leaf": "Single-domain isolated procedures. lambda_2 of subgraph > 0.5: community is tight and independent. Pure SFT cases.",
+          "level_2": "Intra-domain multi-step chains. lambda_2 at 0.2–0.5: some cross-procedure edges exist within domain.",
+          "level_3": "Cross-domain Steiner connections. lambda_2 at 0.05–0.2: two communities weakly coupled via bridge steps.",
+          "level_4_root": "Full cross-domain graph. lambda_2 < 0.05: all domains interconnected. GRPO adversarial cases."
+        },
+        "financial_examples": [
+          "Lending curriculum: leaf=monthly payment formula → amortization schedule → DTI qualification → cross-procedure: qualified mortgage + regulatory capital requirement",
+          "Derivatives curriculum: leaf=Black-Scholes call price → Greeks → delta hedging cost → cross-procedure: full P&L attribution with CVA and FVA"
+        ]
+      },
+      "structural_hole": {
+        "name": "Cross-Domain Bridge Reasoning",
+        "D_C_range": [
+          2.0,
+          3.0
+        ],
+        "what_model_sees": "A scenario where a single intermediate value or procedure step is the bridge between two otherwise-disconnected reasoning chains. The bridge step is the only link.",
+        "what_model_must_do": "Correctly compute the bridge step and apply its output to both downstream chains. If the bridge step is wrong, both chains are wrong.",
+        "what_makes_it_hard": "The bridge step is often not named explicitly in the scenario — it must be inferred from context. COMMON_ERROR_AVOIDANCE nodes on the bridge step capture the most frequent mis-computations.",
+        "financial_examples": [
+          "'Convert to risk-free equivalent yield' is the bridge between a corporate bond pricing procedure and a swap pricing procedure. Both need the risk-free rate in the same form, but the scenario states a yield in a different convention.",
+          "'Compute total drawn exposure' bridges a credit facility utilization calculation and a regulatory LGD calculation."
+        ]
+      },
+      "diverse_battery": {
+        "name": "GRPO Group Construction",
+        "D_C_range": "Mixed (intentionally varied across group)",
+        "what_model_sees": "Within a GRPO rollout group, each case is a different scenario covering different capability families. No two cases in the group share more than 1 capability tag.",
+        "what_model_must_do": "Each case in the group is independent. The DPP selection guarantees that within-group cases are maximally different — the training signal is spread across the full capability space.",
+        "what_makes_it_hard": "By design, the model cannot fall back on pattern-matching to a previous case in the group. Each case requires genuinely different financial reasoning.",
+        "note": "Use DPP over MMR for GRPO groups: DPP's determinantal criterion enforces orthogonality in capability-tag space, giving the strongest possible within-group diversity guarantee."
+      },
+      "cross_tree_bridge": {
+        "name": "Conjectural Cross-Domain Bridge",
+        "D_C_range": [
+          2.5,
+          3.5
+        ],
+        "what_model_sees": "A scenario combining elements from two financial domains not normally presented together. The shared underlying variable appears in both halves under different names or conventions. The scenario provides enough context that the connection is discoverable but does not state it explicitly.",
+        "what_model_must_do": "Recognise that the two procedure trees reference the same underlying financial variable (the bridge term), apply both procedure chains correctly, and satisfy the CONSISTENCY constraint that their outputs for the shared term must agree.",
+        "what_makes_it_hard": "The bridge is conjectural — it is not a named edge in the KB. The model must infer the connection from financial semantics. The two chains produce values that must be reconciled but the model is never told this reconciliation is required.",
+        "typical_rubric": "1 VALUE criterion per procedure tree + 1 CONSISTENCY yes/no (do both trees agree on the bridging term's value within tolerance?).",
+        "financial_examples": [
+          "Mortgage refinancing: lending-side prepayment analysis outputs CPR; capital-markets-side MBS duration adjustment takes CPR as input. Same number, different procedure trees — model must recognise they must be equal.",
+          "Corporate credit: accounting-side EBITDA calculation and regulatory-side leverage ratio both reference 'total debt' via different paths. Model must ensure both trees use the same figure.",
+          "Structured product: equity-side dividend yield and fixed-income-side total return share 'price appreciation' as a bridge term — one produces it, the other consumes it."
+        ]
+      },
+      "multi_path_confluence": {
+        "name": "Layered Fork-Join Analysis",
+        "D_C_range": [
+          2.5,
+          4.0
+        ],
+        "what_model_sees": "A scenario structured as a top-down analysis that progressively decomposes into parallel calculation streams, each building on previous results, before synthesising at the end. The final question can only be answered after completing all chains.",
+        "what_model_must_do": [
+          "1. Identify and compute X (the fork node) — this unlocks the rest.",
+          "2. For the Z=g(X,Y) pattern: compute Y independently from X, then compute Z using both X and Y. Sequencing matters.",
+          "3. Follow each chain to its end, tracking all intermediate values.",
+          "4. At the join node: synthesise all chain endpoints into the final answer.",
+          "5. Verify consistency: all chain inputs at the join must be in compatible units and reference the same time point or basis."
+        ],
+        "what_makes_it_hard": "The model must hold width * depth intermediate values simultaneously. Any mistake propagates to the join. The Z=g(X,Y) dependency forces correct sequencing within level 1 — a model that assumes independence will compute a wrong Z.",
+        "typical_rubric": "1 VALUE criterion per level per chain + 1 VALUE criterion for the join synthesis + 1 CONSISTENCY criterion per chain-pair at the join.",
+        "financial_examples": [
+          "Cash flow waterfall (w=3, d=3): Total_available_cash → (Senior_debt_service, Junior_debt_service=f(Total,Senior), Equity=f(Total,Senior,Junior)) → each tier's coverage ratio → overall waterfall sufficiency at join.",
+          "Income decomposition (w=2, d=2): Gross_income → (Taxable_income Y = Gross - deductions, Tax_liability Z = g(Y)) → (After_tax_income = Gross - Z, Effective_rate = Z/Gross) → Financial_health at join. Z depends on Y, not independently on Gross.",
+          "Risk attribution (w=3, d=3): Portfolio_VaR → (Market_VaR, Credit_VaR=g(Portfolio,Market), Operational_VaR) → each component's percentage contribution → diversification benefit at join.",
+          "LBO returns (w=2, d=4): Entry_EV → (Debt_structure, Equity_check=Entry_EV - Debt) → (Debt_service_schedule, EBITDA_growth from Equity) → (Exit_EV from EBITDA, Net_debt_at_exit from schedule) → Equity_IRR at join."
+        ]
+      }
+    },
+    "difficulty_progression": {
+      "description": "How to construct a training battery that builds from warm-up to adversarial.",
+      "stage_1_warmup": {
+        "preset": "ego_shallow",
+        "D_C": "1.0–1.5",
+        "fraction_of_battery": 0.2,
+        "purpose": "Establish formula literacy. Model learns to apply individual financial procedures correctly."
+      },
+      "stage_2_standard": {
+        "preset": "isolated_procedures + ego_bfs_k2",
+        "D_C": "1.5–2.5",
+        "fraction_of_battery": 0.35,
+        "purpose": "Multi-step chaining. Model learns to carry intermediate values and track FEEDS_INTO dependencies."
+      },
+      "stage_3_cross_domain": {
+        "preset": "capability_steiner + cross_procedure_bridge + cross_tree_surprise",
+        "D_C": "2.5–3.5",
+        "fraction_of_battery": 0.3,
+        "purpose": "Cross-domain synthesis. Model learns that financial procedures interact and must be mutually consistent."
+      },
+      "stage_4_adversarial": {
+        "preset": "adversarial_dense + layered_analysis",
+        "D_C": "3.5–4.0",
+        "fraction_of_battery": 0.15,
+        "purpose": "Maximum difficulty. Model must reason holistically across tightly coupled constraints (max_density_subgraph) or track multiple in-flight intermediate values across deep parallel chains (multi_path_confluence)."
+      }
+    }
+  },
+  "implementation_notes": {
+    "graph_representation": {
+      "recommended": "Compressed Sparse Row (CSR) adjacency list, keyed by node_id (u64 or UUID). Store edge type as enum u8 on each adjacency entry.",
+      "rust": "petgraph::graph::DiGraph<NodeData, EdgeType> where NodeData holds node_type enum and attribute map. Use NodeIndex as u32. Separate adjacency views per edge-type subset via edge filter iterator.",
+      "go": "gonum/graph with custom Edge interface carrying EdgeType field. Or plain adjacency map: map[NodeID][]struct{To NodeID; Type EdgeType}."
+    },
+    "centrality_pipeline": {
+      "order": [
+        "pagerank",
+        "betweenness",
+        "eigenvector",
+        "katz",
+        "harmonic",
+        "k_core",
+        "burt_brokerage"
+      ],
+      "parallelism": "PageRank, eigenvector, katz, and harmonic are all power-iteration loops — run in parallel (Rust: rayon par_iter over iterations; Go: goroutines per algorithm).",
+      "normalization": "Normalize all centrality outputs to [0,1] by dividing by max value before storing. Store raw value alongside for debugging."
+    },
+    "algorithm_execution_order": {
+      "phase_1_precompute": [
+        "k_core",
+        "pagerank",
+        "betweenness",
+        "eigenvector",
+        "katz",
+        "harmonic",
+        "burt_brokerage",
+        "tree_likeness",
+        "minefield_score",
+        "motif_analysis"
+      ],
+      "phase_2_slice_selection": [
+        "ego_bfs OR steiner_tree OR max_density_subgraph OR spectral_partition"
+      ],
+      "phase_3_frame_scoring": [
+        "hybrid_scored",
+        "mmr OR dpp",
+        "ucb1"
+      ],
+      "phase_4_node_selection": [
+        "node_score"
+      ],
+      "note": "Phase 1 runs once per KB snapshot and is cached. Phases 2–4 run per case. Stressor placement (D_S) is operational step 5 and is outside slice selection."
+    },
+    "algorithm_selection_guide": {
+      "primary_workhorse": "ego_bfs — use for >60% of cases; tune k for difficulty",
+      "cross_capability": "steiner_tree — when intent specifies exactly 2-4 capabilities that must co-occur",
+      "max_difficulty": "max_density_subgraph — for adversarial DPO pairs; combine with ego_bfs k=2 for causal depth",
+      "curriculum": "spectral_partition — run once per KB snapshot to generate the full case hierarchy",
+      "cross_domain": "cross_tree_bridge — when intent requires connecting two disconnected procedure trees via a shared financial concept",
+      "layered_chains": "multi_path_confluence — when intent requires fork-join reasoning: root value → parallel chains → synthesis; width*depth controls case complexity"
+    },
+    "numeric_precision": "Use f64 throughout. For financial graph weights (if any) use exact decimal only at the KB layer; convert to f64 for graph math.",
+    "determinism": "All structural algorithms (PageRank, betweenness, etc.) are deterministic given fixed edge ordering. UCB and DPP are deterministic given seed. MMR is deterministic. ego_bfs is deterministic given seed node. Influence maximization is deterministic given R and PRNG seed. Spectral partitioning is deterministic given eigensolver seed. Random preset requires explicit seed for reproducibility."
+  },
+  "compound_question_structure": {
+    "description": "A TRACER KB test case is not a single question. It is a compound sequential question: a structured sequence of sub-questions where each answer unlocks the next. The graph topology of the slice is the question structure. Every sub-answer is an independent rubric criterion with its own GT value and comparison rule.",
+    "core_principle": {
+      "statement": "Graph topology IS question structure.",
+      "mapping": {
+        "FEEDS_INTO hop": "One sequential sub-question step. The output of sub-question N is an explicit input to sub-question N+1.",
+        "DEPENDENCY edge": "A prerequisite sub-question. Must be answered before the dependent step is attempted.",
+        "CONSISTENCY edge": "A reconciliation sub-question. 'Given your answer to sub-question A and sub-question B, do they agree on [term]?'",
+        "CONFLICTS edge": "A contradiction sub-question. 'Given both constraints, which one binds? Why?'",
+        "join node (in_degree >= 2)": "A synthesis sub-question. Requires combining answers from two or more prior sub-questions.",
+        "CONJECTURAL_BRIDGE edge": "A recognition sub-question. 'What do these two calculations have in common? Ensure they are consistent.'",
+        "NEVER_STATED node": "No explicit sub-question generated. The model must satisfy this constraint without being asked.",
+        "BRANCH_CONDITION node": "A conditional sub-question. 'Does condition C hold? If so, take path A; otherwise path B.'"
+      }
+    },
+    "sequential_unlock_rule": {
+      "definition": "Sub-question N+1 may only be presented to the model after sub-question N has been answered. In a rendered prompt, this means: the full compound question is stated upfront, but each sub-question is numbered and explicitly depends on the prior answer.",
+      "prompt_pattern": [
+        "Part 1: [independent root calculation — fork node or k=1 ego]",
+        "Part 2: Using your answer to Part 1, [next FEEDS_INTO step]",
+        "Part 3: Using your answers to Parts 1 and 2, [join or Z=g(X,Y) step]",
+        "...",
+        "Part N: Based on all the above, [synthesis question at join node]"
+      ],
+      "rubric_pattern": [
+        "Criterion 1: VALUE — Part 1 answer == GT_1 within tolerance",
+        "Criterion 2: VALUE — Part 2 answer == GT_2 within tolerance",
+        "Criterion 3: YES/NO — Part 2 correctly used Part 1 output (not recomputed independently)",
+        "...",
+        "Criterion N: VALUE — Part N synthesis == GT_N",
+        "Criterion N+1: YES/NO — All intermediate values are mutually consistent"
+      ],
+      "grading_independence": "Each criterion is graded independently even if a prior answer was wrong. This allows the training signal to distinguish 'wrong at step 2, correct reasoning from step 3 onward' from 'wrong everywhere'. Partial credit is structural, not holistic."
+    },
+    "topology_to_question_templates": {
+      "linear_chain": {
+        "topology": "ego_bfs k=d: fork → step_1 → step_2 → ... → step_d",
+        "question_count": "d + 1 (one per node including root)",
+        "template": [
+          "Part 1: [Given inputs, compute root value X]",
+          "Part 2: Using X from Part 1, compute [step_1 output]",
+          "Part 3: Using [step_1 output] from Part 2, compute [step_2 output]",
+          "Part N: [Final value — the last node in the chain]"
+        ],
+        "example": {
+          "domain": "Lending — mortgage qualification chain",
+          "parts": [
+            "Part 1: The borrower earns a base salary of $85,000 and self-employment income of $24,000 (average of last two tax years). What is their qualifying gross income?",
+            "Part 2: Using the qualifying income from Part 1, and given monthly debt obligations totalling $1,200, compute the back-end DTI ratio.",
+            "Part 3: The lender's maximum allowable DTI is 43%. Using Part 2, does this borrower qualify? If yes, what is the maximum monthly housing payment the DTI cap permits?",
+            "Part 4: Using the maximum monthly payment from Part 3, a 30-year term, and a 6.75% annual rate, compute the maximum loan amount this borrower can qualify for."
+          ]
+        }
+      },
+      "diamond_fork_join": {
+        "topology": "multi_path_confluence w=2: fork → (chain_A, chain_B) → join",
+        "question_count": "2 + len(chain_A) + len(chain_B) + 1 (join)",
+        "template": [
+          "Part 1: [Compute fork node X — the root that both chains depend on]",
+          "Part 2: [Compute chain_A value Y, using X from Part 1]",
+          "Part 3: [Compute chain_B value Z — note if Z=g(X,Y), state both dependencies explicitly]",
+          "Part 4: [Continue chain_A: compute Y1 from Y]",
+          "Part 5: [Continue chain_B: compute Z1 from Z]",
+          "Part N: [Synthesis at join: given Y-chain and Z-chain outputs, compute the final answer]"
+        ],
+        "Z_dependency_note": "If Z=g(X,Y): Part 3 must explicitly reference both Part 1 and Part 2. 'Using the total from Part 1 AND the senior tranche from Part 2, compute the junior tranche allocation.' A model that ignores the Part 2 dependency will compute a wrong Z.",
+        "example": {
+          "domain": "Structured finance — cash flow waterfall",
+          "parts": [
+            "Part 1: The SPV has total net operating income of $4,200,000 for the quarter, after expenses of $380,000. What is total distributable cash flow (X)?",
+            "Part 2: The senior tranche has a balance of $18,000,000 at a coupon of 5.2% per annum, paid quarterly. Using X from Part 1, compute the senior debt service (Y). Is X sufficient to cover it fully?",
+            "Part 3: Using X from Part 1 and Y from Part 2, compute the residual available for the junior tranche (Z = X - Y - $50,000 reserve). What is Z?",
+            "Part 4: Using Y from Part 2, compute the senior debt service coverage ratio (DSCR_senior = X / Y). Does it meet the 1.25x covenant?",
+            "Part 5: Using Z from Part 3, and given the junior tranche balance of $4,500,000 at 8.5% per annum quarterly, compute the junior DSCR. Does it meet the 1.05x covenant?",
+            "Part 6: Given your answers to Parts 4 and 5, does the waterfall pass all coverage tests? What is the equity distribution, if any?"
+          ]
+        }
+      },
+      "lattice_wide": {
+        "topology": "multi_path_confluence w>=3: fork → (chain_1, chain_2, chain_3, ...) → join",
+        "question_count": "1 + w*avg_depth + 1 (join)",
+        "template": [
+          "Part 1: [Compute fork node X]",
+          "Parts 2 through w+1: [Compute each chain's first-level value from X — or from X and a prior chain value if inter-dependent]",
+          "Parts w+2 onward: [Continue each chain in parallel]",
+          "Final part: [Synthesis join: given all chain endpoints, compute the combined result]"
+        ],
+        "example": {
+          "domain": "Regulatory capital — three-pillar calculation",
+          "parts": [
+            "Part 1: The bank's balance sheet shows total assets of $2.4B. Compute total risk-weighted assets (RWA) using the standardised approach: 45% residential mortgages at 35% risk weight, 30% corporate loans at 100%, 15% sovereign bonds at 0%, 10% cash at 0%.",
+            "Part 2: Using RWA from Part 1, compute the minimum Common Equity Tier 1 (CET1) required: 4.5% of RWA. The bank reports CET1 capital of $98M. Is the CET1 ratio met?",
+            "Part 3: The bank has Additional Tier 1 instruments of $12M and Tier 2 capital of $18M. Using RWA from Part 1, compute the Total Capital Ratio. Does it meet the 8% minimum?",
+            "Part 4: The bank operates in a jurisdiction with a 2.5% capital conservation buffer. Using RWA from Part 1, what is the combined buffer requirement in dollar terms? What is the maximum distributable amount (MDA)?",
+            "Part 5: Given Parts 2, 3, and 4, is the bank in full compliance with all Pillar 1 requirements? If not, state which ratios fail and by how much."
+          ]
+        }
+      },
+      "cross_tree_bridge": {
+        "topology": "cross_tree_bridge: ego_bfs(u, k=2) ∪ ego_bfs(v, k=2) + CONJECTURAL_BRIDGE(u,v)",
+        "question_count": "Typically 3–5 per tree side + 1 reconciliation question",
+        "template": [
+          "Part 1: [Compute the chain rooted at u — the first procedure tree]",
+          "Part 2: [Continue the u-tree to produce the bridging term's value]",
+          "Part 3: [Compute the chain rooted at v — the second procedure tree]",
+          "Part 4: [Continue the v-tree until it consumes or produces the bridging term]",
+          "Part 5: [Reconciliation: 'Your Part 2 result and Part 4 result both relate to [bridging term]. Are they consistent? If not, which is correct and why?']"
+        ],
+        "example": {
+          "domain": "MBS — prepayment and duration reconciliation",
+          "parts": [
+            "Part 1: A mortgage pool has a weighted-average loan age (WALA) of 18 months and a weighted-average coupon of 6.25%. Using the PSA prepayment benchmark, compute the CPR at month 18. (Assume the pool has seasoned linearly: CPR = 6% * min(1, WALA/30).)",
+            "Part 2: Express the CPR from Part 1 as a monthly SMM (single monthly mortality). SMM = 1 - (1 - CPR)^(1/12).",
+            "Part 3: A pass-through MBS backed by this pool has a remaining term of 324 months, a coupon of 5.75%, and a current factor of 0.82. Using the SMM from Part 2, compute the expected weighted-average life (WAL) of the MBS under this prepayment assumption.",
+            "Part 4: The MBS has a modified duration of 6.4 years under the zero-prepayment assumption. Using the CPR from Part 1, apply the duration shortening rule: adjusted_duration = base_duration * (1 - CPR * sensitivity_factor), where sensitivity_factor = 0.35. What is the prepayment-adjusted duration?",
+            "Part 5: Your WAL from Part 3 and duration from Part 4 both reflect the same prepayment speed (CPR from Part 1). A portfolio manager claims the WAL implies a duration of 5.8 years. Does this match Part 4? If not, what does the discrepancy indicate?"
+          ]
+        }
+      },
+      "branching_conditional": {
+        "topology": "slice containing BRANCH_CONDITION node: fork → BRANCH_CONDITION → (path_A | path_B) → join",
+        "question_count": "1 (condition) + max(len(path_A), len(path_B)) + 1 (join)",
+        "template": [
+          "Part 1: [Compute the value that the branch condition tests]",
+          "Part 2: [State the condition: does [value] satisfy [threshold]? Which path applies?]",
+          "Part 3: [Follow the applicable path — compute the outputs for the active branch]",
+          "Part 4: [If paths eventually rejoin: synthesis question at join node]"
+        ],
+        "example": {
+          "domain": "Lending — qualified mortgage determination",
+          "parts": [
+            "Part 1: The borrower's back-end DTI (from prior calculation) is 44.1%. The loan has a fixed rate, 30-year term, and no balloon. Does this loan meet the Qualified Mortgage definition under the ATR/QM rule?",
+            "Part 2: Because DTI exceeds 43%, this loan falls into the non-QM category. Under the lender's non-QM policy, loans between 43–45% DTI require a compensating factor. The borrower has 18 months of reserves. Is this sufficient to qualify as a compensating factor?",
+            "Part 3 (path taken = compensating factor approved): Given the compensating factor, compute the risk-based pricing adjustment: the lender adds 0.375% to the rate for DTI > 43%. What is the adjusted note rate?",
+            "Part 4: Using the adjusted note rate from Part 3, recompute the monthly payment. Does the revised payment change the DTI materially? State the final approved note rate and qualifying monthly payment."
+          ]
+        }
+      }
+    },
+    "rubric_construction_from_topology": {
+      "rule_1_value_per_node": "Every PROCEDURE_STEP node in the slice that produces a named output gets one VALUE criterion: expected = GT_value, tolerance = per-term precision spec.",
+      "rule_2_yesno_per_consistency_edge": "Every CONSISTENCY edge between two selected nodes gets one YES/NO criterion: 'Are node_u_output and node_v_output consistent on [shared term]?'",
+      "rule_3_yesno_per_conflicts_edge": "Every CONFLICTS edge gets one YES/NO criterion: 'Does the model correctly identify which constraint binds and state why the other is subordinate?'",
+      "rule_4_value_per_join_node": "Every join node (in_degree >= 2) gets one VALUE criterion for its synthesised output PLUS one YES/NO per incoming chain pair: 'Did the model correctly combine both chain outputs?'",
+      "rule_5_yesno_per_branch": "Every BRANCH_CONDITION node gets one YES/NO criterion: 'Did the model correctly evaluate the condition and take the right path?'",
+      "rule_6_never_stated_implicit": "TERM_DISTINCTION, CROSS_PROCEDURE, and COMMON_ERROR_AVOIDANCE nodes never generate explicit sub-questions. Their satisfaction is checked as hidden YES/NO criteria graded post-hoc: 'Did the model avoid the confusion pair / use the correct cross-procedure input / avoid the known common error?'",
+      "rubric_size_estimate": "n_PROCEDURE_STEP * 1 (value) + n_CONSISTENCY * 1 (yes/no) + n_CONFLICTS * 1 (yes/no) + n_join * (1 value + n_incoming_chains yes/no) + n_branch * 1 (yes/no)"
+    },
+    "question_authoring_constraints": {
+      "each_part_is_self_contained": "Each sub-question provides all the information needed to answer it, PLUS references to prior parts for intermediate values. A reader must not need to re-read earlier parts to understand what is being asked.",
+      "prior_answers_as_inputs": "Sub-question N+1 must explicitly state which part's answer it depends on: 'Using your answer from Part 2...' — not 'using the monthly payment' (which requires the reader to infer the reference).",
+      "no_answer_disclosure": "Sub-question N must not disclose the answer to sub-question N-1 in its phrasing. If the scenario says 'the monthly payment is $1,823' in Part 3, then Part 2 has no evaluable content.",
+      "final_synthesis_is_compound": "The final synthesis sub-question at the join node should require combining ALL prior chain outputs — not just the most recent one. This ensures the model maintained all in-flight values, not just the latest.",
+      "visibility_enforcement": "NEVER_STATED nodes must not appear as sub-questions or in scenario text. Their constraints are checked only by the rubric, post-response."
+    }
+  }
+}

@@ -1,0 +1,931 @@
+[
+  {
+    "function_name": "collision_integral_boltzmann",
+    "function_context": "Numerically evaluates the Boltzmann collision integral I[f](v1) for a single dilute classical gas at one velocity point v1 by quadrature over the partner-velocity cube and the scattering solid angle, returning the net gain-minus-loss rate of f from binary elastic equal-mass collisions.",
+    "params": {
+      "f_callable": {
+        "precise_description": "The one-particle velocity distribution function f(v) accepting a length-3 Cartesian velocity array and returning the phase-space number density per unit velocity volume at fixed position; SI units s^3 m^-6 (particles per d3r per d3v). It is evaluated at v1, v2, and the two post-collision velocities v1' and v2' to assemble the bilinear collision kernel.",
+        "canonical_names": [
+          "one-particle distribution function f(v)",
+          "velocity distribution f"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the spatial number density n(r) (this is the full phase-space density in velocity)",
+          "not the normalized probability density (it integrates to the number density, not to 1)",
+          "not the equilibrium Maxwellian specifically (any f is accepted, though a Maxwellian yields zero)",
+          "not the post-collision distribution as a separate object (the same f is reused at all velocities)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "f \u003e= 0 everywhere; magnitude depends on density and thermal velocity scale"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "very peaked or very broad distributions; tails must be resolved by the velocity grid"
+        },
+        "invalid_conditions": [
+          "negative values of f (unphysical occupation)",
+          "returning non-finite values",
+          "not callable with a length-3 array argument"
+        ]
+      },
+      "phi_grid": {
+        "precise_description": "1D grid of azimuthal scattering angles phi (radians) about the incoming relative-velocity axis, spanning 0 to 2*pi, discretizing the dphi part of the solid-angle integral dOmega = sin(theta) dtheta dphi. For a central (azimuthally symmetric) potential the integrand is phi-independent and this integration contributes at most a factor 2*pi.",
+        "canonical_names": [
+          "azimuthal scattering angle phi",
+          "solid-angle azimuth"
+        ],
+        "source_type": "defined",
+        "economic_type": "angle",
+        "is_not": [
+          "not the polar deflection angle theta (this is the azimuth about the relative-velocity axis)",
+          "not a position-space angle (this is the scattering direction in the center-of-mass frame)",
+          "not the lab-frame deflection angle (the rotation is applied to the CM relative velocity)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 6.283185307179586,
+          "note": "full azimuthal range [0, 2*pi]"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 6.283185307179586,
+          "note": "coarse grids degrade accuracy; a single point gives zero integral"
+        },
+        "invalid_conditions": [
+          "grid not monotonic",
+          "non-finite angle values"
+        ]
+      },
+      "sigma_diff": {
+        "precise_description": "Differential scattering cross-section sigma(g, theta) in m^2 per steradian, supplied as a callable of relative speed g_mag and polar deflection angle theta, or as a constant isotropic value. It weights each scattering direction; multiplied by the relative speed g it gives the per-solid-angle collision rate, and integrating over dOmega yields the total cross-section.",
+        "canonical_names": [
+          "differential cross-section sigma(g, theta)",
+          "dsigma/dOmega"
+        ],
+        "source_type": "defined",
+        "economic_type": "area",
+        "is_not": [
+          "not the total cross-section (this is per unit solid angle, before angular integration)",
+          "not the geometric collision cross-section pi d^2 unless hard-sphere isotropic is assumed",
+          "not a probability (it carries area units)",
+          "not the transport/momentum-transfer cross-section (no (1-cos theta) weighting applied)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-12,
+          "note": "molecular-scale cross-sections, typically 1e-20 to 1e-18 m^2/sr"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.000001,
+          "note": "long-range or resonant scattering can give large effective cross-sections"
+        },
+        "invalid_conditions": [
+          "negative cross-section",
+          "non-finite values"
+        ]
+      },
+      "theta_grid": {
+        "precise_description": "1D grid of polar scattering (deflection) angles theta (radians) spanning 0 to pi, the deflection angle of the relative velocity in the center-of-mass frame; with the sin(theta) Jacobian it discretizes the dtheta part of dOmega = sin(theta) dtheta dphi.",
+        "canonical_names": [
+          "polar scattering angle theta",
+          "CM deflection angle"
+        ],
+        "source_type": "defined",
+        "economic_type": "angle",
+        "is_not": [
+          "not the azimuthal angle phi (this is the polar deflection)",
+          "not the lab-frame scattering angle (this is the CM-frame deflection)",
+          "not a spatial polar coordinate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3.141592653589793,
+          "note": "full polar range [0, pi]"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 3.141592653589793,
+          "note": "small-angle (Coulomb-like) divergence near theta=0 for long-range potentials"
+        },
+        "invalid_conditions": [
+          "values outside [0, pi]",
+          "non-monotonic grid"
+        ]
+      },
+      "v1": {
+        "precise_description": "Test-particle (target) velocity v1 as a length-3 Cartesian array in m/s; the velocity coordinate at which the collision integral I[f](v1) is evaluated, i.e. the argument of the loss term f(v1) and the destination of the gain term.",
+        "canonical_names": [
+          "target velocity v1",
+          "evaluation velocity"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the collision-partner velocity v2 (this is the fixed test particle)",
+          "not the post-collision velocity v1' (this is the pre-collision velocity 1)",
+          "not the center-of-mass velocity v_cm",
+          "not the relative velocity g = v1 - v2"
+        ],
+        "valid_range": {
+          "min": -100000,
+          "max": 100000,
+          "note": "each component bounded by a few thermal speeds for a gas; m/s"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "far tails of the distribution where f is exponentially small"
+        },
+        "invalid_conditions": [
+          "component magnitudes approaching or exceeding c (this is a classical non-relativistic kinetic theory)",
+          "non-length-3 array"
+        ]
+      },
+      "v2_grid": {
+        "precise_description": "1D array of velocity-component sample points (m/s) used to tensor-build the 3D collision-partner velocity cube (vx, vy, vz) over which the d3v2 integral is performed by trapezoidal quadrature; it must span the support of f widely enough to capture the Maxwellian tails for accuracy.",
+        "canonical_names": [
+          "partner velocity grid",
+          "v2 quadrature grid"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the test velocity v1 (this is the integration variable for the partner)",
+          "not a 3D array (it is one axis tensored into a cube)",
+          "not a speed grid (each entry is a signed Cartesian component)"
+        ],
+        "valid_range": {
+          "min": -100000,
+          "max": 100000,
+          "note": "span several thermal speeds about the distribution center; m/s"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "wide span needed for heavy/long tails; coarse spacing degrades accuracy"
+        },
+        "invalid_conditions": [
+          "non-uniform or insufficient span truncating f",
+          "non-monotonic grid"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid only in the dilute-gas (low-density) regime where collisions are binary, the mean free path greatly exceeds the range of intermolecular forces, and there are no pre-collision velocity correlations (molecular chaos / Stosszahlansatz).",
+        "binding": "hard",
+        "variables_bound": [
+          "f_callable",
+          "sigma_diff"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a dilute gas with only uncorrelated binary elastic collisions (molecular-chaos assumption)? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Post-collision velocities are constructed assuming an EQUAL-MASS elastic two-body collision: v_cm = (v1+v2)/2, |g| conserved, v1' = v_cm + g'/2, v2' = v_cm - g'/2.",
+        "binding": "hard",
+        "variables_bound": [
+          "v1",
+          "v2_grid"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume equal-mass elastic collisions with momentum and kinetic energy conserved? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Any local Maxwell-Boltzmann distribution is a collisional invariant (detailed balance), so I[f_eq] = 0 to numerical tolerance, consistent with the H-theorem.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_callable"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer respect that a Maxwellian distribution yields a vanishing collision integral? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "For a Maxwellian f, the gain-minus-loss kernel vanishes identically (energy conserved in the rotated collision), giving I ~ 0 to quadrature tolerance.",
+      "Insufficient v2_grid span truncates the distribution tails and produces spurious nonzero residuals.",
+      "Coarse theta/phi grids introduce angular-quadrature error; a single angular point yields zero from trapezoid.",
+      "Cross-sections diverging at small theta (long-range potentials) make the angular integral ill-conditioned near theta=0."
+    ]
+  },
+  {
+    "function_name": "law_of_corresponding_states",
+    "function_context": "Evaluates the reduced (dimensionless) van der Waals equation of state P_r = 8*T_r/(3*V_r - 1) - 3/V_r^2, returning the reduced pressure for given reduced temperature and reduced molar volume.",
+    "params": {
+      "T_r": {
+        "precise_description": "Reduced temperature T_r = T/T_c (dimensionless), the absolute temperature divided by the van der Waals critical temperature T_c = 8a/(27Rb). It appears linearly in the numerator of the thermal/repulsive term; T_r\u003e1 is supercritical (single fluid phase), T_r\u003c1 subcritical (possible two-phase coexistence), T_r=1 the critical isotherm.",
+        "canonical_names": [
+          "reduced temperature T_r",
+          "T/T_c"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute temperature T in kelvin (this is scaled by T_c)",
+          "not the critical temperature T_c itself (this is the ratio)",
+          "not the reduced pressure or volume"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "T_r \u003e 0; physically of interest roughly 0.5 to ~5"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "very high supercritical reduced temperatures approach ideal-gas-like behavior"
+        },
+        "invalid_conditions": [
+          "T_r \u003c= 0 (corresponds to non-positive absolute temperature)"
+        ]
+      },
+      "V_r": {
+        "precise_description": "Reduced molar volume V_r = V/V_c (dimensionless), the molar volume divided by the critical molar volume V_c = 3b. It must exceed 1/3 so that 3*V_r - 1 \u003e 0 (excluded-volume/covolume constraint from finite molecular size b); small V_r is the dense liquid branch, large V_r the dilute gas branch approaching ideal-gas behavior.",
+        "canonical_names": [
+          "reduced volume V_r",
+          "V/V_c"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the molar volume V (this is scaled by V_c)",
+          "not the critical molar volume V_c itself",
+          "not the covolume b (the constraint V_r\u003e1/3 derives from b but V_r is dimensionless)",
+          "not a specific (per-mass) volume"
+        ],
+        "valid_range": {
+          "min": 0.3334,
+          "max": 100,
+          "note": "V_r \u003e 1/3 for a physical state; covers liquid (~0.4) to dilute gas (\u003e\u003e1)"
+        },
+        "edge_range": {
+          "min": 0.333334,
+          "max": 1000000,
+          "note": "just above 1/3 approaches the close-packed covolume singularity; very large V_r is dilute gas"
+        },
+        "invalid_conditions": [
+          "V_r \u003c= 1/3 (denominator 3V_r-1 \u003c= 0, unphysical compression below the covolume)",
+          "V_r \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Reduced volume must satisfy V_r \u003e 1/3 so the excluded-volume denominator 3*V_r - 1 is positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_r"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "V_r \u003e 1.0/3.0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The law of corresponding states is a mean-field van der Waals idealization; reduced variables are referred to the vdW critical point and the universal Z_c = 3/8 is assumed (real fluids deviate to ~0.27-0.29).",
+        "binding": "soft",
+        "variables_bound": [
+          "T_r",
+          "V_r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as the mean-field van der Waals corresponding-states model (universal reduced EOS) rather than a real-fluid EOS? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Absolute temperature is positive so T_r \u003e 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "T_r"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T_r \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "As V_r -\u003e infinity, P_r -\u003e 8*T_r/(3*V_r) -\u003e 0, recovering ideal-gas behavior P V = RT.",
+      "As V_r -\u003e 1/3 from above, the first term diverges to +infinity (close-packing covolume limit).",
+      "At the critical point T_r=V_r=1, P_r=1 with dP_r/dV_r = d2P_r/dV_r^2 = 0.",
+      "For low T_r and intermediate V_r, P_r can go negative (metastable liquid under tension / van der Waals loop / spinodal region)."
+    ]
+  },
+  {
+    "function_name": "zubarev_nonequilibrium_operator",
+    "function_context": "Computes the unnormalized single-constraint Zubarev local-equilibrium statistical weight w = exp(-(E - F*A)/(k_B*T)) for one conjugate (force, observable) pair, the generalized Gibbs factor of the relevant statistical operator.",
+    "params": {
+      "A": {
+        "precise_description": "Value of the constrained slow/conserved observable A whose mean is fixed by the NSO constraint (e.g. particle number, momentum, a current or order parameter). It carries whatever units make the product F*A come out in joules; it couples to F in the term -F*A that shifts the effective energy.",
+        "canonical_names": [
+          "constrained observable A",
+          "slow variable"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the energy E (this is the separately constrained observable)",
+          "not the conjugate force F (this is the observable value, not the multiplier)",
+          "not the mean value \u003cA\u003e (this is the per-microstate value being weighted)",
+          "not the partition function or normalized average"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real value consistent with the observable's own physical range"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "large constraint values dominate the exponent"
+        },
+        "invalid_conditions": [
+          "units inconsistent with F such that F*A is not an energy",
+          "non-finite values"
+        ]
+      },
+      "E": {
+        "precise_description": "Microstate (or single-level) energy E in joules, the diagonal matrix element of the bare Hamiltonian H for the microstate being weighted. It enters the quasi-Hamiltonian E - F*A as the unconstrained energy part; larger E exponentially suppresses the weight.",
+        "canonical_names": [
+          "microstate energy E",
+          "level energy"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the activation energy of a rate (this is a statistical-mechanics microstate energy)",
+          "not the free energy or partition function",
+          "not the effective energy E - F*A (this is the bare Hamiltonian part only)",
+          "not a per-mole quantity (paired with k_B, per microstate)"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "molecular/level energies in joules, e.g. order 1e-21 to 1e-18 J"
+        },
+        "edge_range": {
+          "min": -1e-10,
+          "max": 1e-10,
+          "note": "very high or deeply bound levels"
+        },
+        "invalid_conditions": [
+          "non-finite energy"
+        ]
+      },
+      "F": {
+        "precise_description": "Thermodynamic conjugate force / intensive Lagrange-multiplier field F in units of joules per unit of A, so that F*A is an energy. It is the field conjugate to A in the constraint term -F*A (e.g. chemical potential for particle number, drift velocity for momentum, gradient field for a current); F=0 recovers the ordinary equilibrium Gibbs weight.",
+        "canonical_names": [
+          "conjugate thermodynamic force F",
+          "generalized intensive field"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the dimensionless Lagrange multiplier (this equals that multiplier times k_B*T)",
+          "not a mechanical force in newtons unless A is a length",
+          "not the observable A itself",
+          "not the temperature or thermal energy scale"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "sign and magnitude depend on the conjugate pair"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "strong driving fields far from equilibrium"
+        },
+        "invalid_conditions": [
+          "units inconsistent with A so F*A is not an energy",
+          "non-finite values"
+        ]
+      },
+      "T": {
+        "precise_description": "Local absolute temperature T in kelvin of the local-equilibrium reference state; in hydrodynamic settings T = T(r,t) may be position- and time-dependent. It sets the thermal energy scale k_B*T in the exponent denominator and must be strictly positive.",
+        "canonical_names": [
+          "local temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a global equilibrium temperature in general (it is the local-equilibrium field value)",
+          "not a period or kinetic-energy variable named T",
+          "not the reduced temperature T_r",
+          "not the thermal energy k_B*T itself"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "T \u003e 0 K; typical lab to plasma scales"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "ultracold to astrophysical/plasma temperatures"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (non-positive absolute temperature)",
+          "T = 0 causes division by zero in the exponent"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Absolute temperature must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The product F*A must have units of energy (joules) so that the exponent (E - F*A)/(k_B*T) is dimensionless.",
+        "binding": "hard",
+        "variables_bound": [
+          "F",
+          "A",
+          "E"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are E and the product F*A both energies (joules), making the exponent dimensionless? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Represents only the local-equilibrium (quasi-equilibrium) reference of the Zubarev NSO; it ignores the retarded dissipative source term and assumes timescale separation between fast and slow (constrained) variables.",
+        "binding": "soft",
+        "variables_bound": [
+          "E",
+          "A",
+          "F",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as the local-equilibrium reference weight (without the dissipative/retarded source term)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "F = 0 reduces the weight to the ordinary equilibrium Gibbs factor exp(-E/(k_B*T)).",
+      "T -\u003e infinity flattens the exponent toward zero, giving w -\u003e 1 (all states equally likely).",
+      "T -\u003e 0+ makes the weight sharply favor the lowest effective energy E - F*A and overflow/underflow otherwise.",
+      "Very large positive (E - F*A) underflows to 0; very negative overflows to +inf."
+    ]
+  },
+  {
+    "function_name": "fokker_planck_drift_diffusion",
+    "function_context": "Numerically integrates the 1D Fokker-Planck (drift-diffusion / forward Kolmogorov) equation dP/dt = -d/dx[v(x)P] + D d2P/dx2 from a narrow Gaussian initial condition to t_final using method-of-lines with upwind advection and central diffusion, returning the probability density P(x) at t_final.",
+    "params": {
+      "D_fp": {
+        "precise_description": "Diffusion coefficient D in m^2/s, assumed constant and uniform; it controls the spreading rate of the density (variance grows as 2*D*t) and equals half the second Kramers-Moyal coefficient. Physically D = kT/(m*gamma) via the Einstein relation, and it sets the diffusive stability step cap dt \u003c dx^2/(2D).",
+        "canonical_names": [
+          "diffusion coefficient D",
+          "Einstein diffusivity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the drift velocity v (this is the spreading, not the advection)",
+          "not the friction coefficient gamma (D = kT/(m*gamma))",
+          "not the full second Kramers-Moyal coefficient A2 (D = A2/2)",
+          "not a dynamic viscosity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "D \u003e= 0; colloidal/molecular values ~1e-12 to 1e-9 m^2/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "gas-phase or large-scale turbulent effective diffusivities"
+        },
+        "invalid_conditions": [
+          "negative D (unphysical, anti-diffusion / ill-posed)",
+          "non-finite D"
+        ]
+      },
+      "t_final": {
+        "precise_description": "Final integration time in seconds at which the density snapshot is returned; the FP equation is marched forward from t=0 (delta-like start) to t_final. Larger t_final yields more mean shift (v*t_final) and more spreading (variance 2*D*t_final).",
+        "canonical_names": [
+          "final time t_final",
+          "integration end time"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not a relaxation time constant tau (this is the snapshot time)",
+          "not the solver timestep dt (which is adaptive and capped separately)",
+          "not a period"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "t_final \u003e= 0; bounded by when P stays within the grid"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "long times where P broadens toward boundaries and mass leakage may occur"
+        },
+        "invalid_conditions": [
+          "negative time",
+          "non-finite time"
+        ]
+      },
+      "v_func": {
+        "precise_description": "Drift field v(x): either a callable v(x)-\u003evelocity (m/s) allowing a position-dependent drift such as v(x) = -(D/kT) dU/dx, or a constant float giving uniform drift. It is the deterministic advection speed (first Kramers-Moyal coefficient) that translates the density; its sign selects the upwind/donor-cell stencil.",
+        "canonical_names": [
+          "drift velocity field v(x)",
+          "first Kramers-Moyal coefficient A1"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the diffusion coefficient D (this is the deterministic advection, not spreading)",
+          "not a probability current J (J = vP - D dP/dx)",
+          "not a force (drift = force/(m*gamma) in the overdamped limit)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "m/s; magnitude set so advection stays resolvable on the grid"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "strong drift increases the cell Peclet number, stressing upwind stability"
+        },
+        "invalid_conditions": [
+          "returning non-finite values",
+          "callable that fails on grid points"
+        ]
+      },
+      "x0": {
+        "precise_description": "Initial mean position in metres of the starting narrow Gaussian, i.e. the centre of the regularised Dirac delta initial condition P(x,0) ~ delta(x - x0); it sets the propagator origin so the closed-form mean is x0 + v*t. Default 0.0 places the source at the grid origin.",
+        "canonical_names": [
+          "initial position x0",
+          "source center"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a grid coordinate array (this is a single scalar center)",
+          "not the final mean position (which is x0 + v*t)",
+          "not a width/standard deviation"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "should lie within the interior of x_grid; metres"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any value inside the domain; near boundaries causes early mass leakage"
+        },
+        "invalid_conditions": [
+          "x0 outside x_grid span (initial mass off-grid)",
+          "non-finite value"
+        ]
+      },
+      "x_grid": {
+        "precise_description": "1D array of spatial sample positions in metres with assumed uniform spacing dx, defining the computational domain for the method-of-lines discretisation (number of grid points = number of coupled ODEs). It should be wide enough that P stays negligible at the boundaries (effectively zero-flux/clamped end cells) so probability is conserved.",
+        "canonical_names": [
+          "spatial grid x",
+          "computational domain"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the initial position x0 (this is the full coordinate array)",
+          "not a momentum or velocity grid (this is the configuration-space coordinate)",
+          "not a time grid"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "metres; span several sqrt(2*D*t_final) plus v*t_final about x0"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large domains needed for long times or strong drift"
+        },
+        "invalid_conditions": [
+          "fewer than 2 points",
+          "non-uniform spacing (violates the uniform-dx assumption)",
+          "non-monotonic grid"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Total probability must remain normalized (integral of P over x = 1); the clamped end cells require P to stay negligible at the boundaries to avoid mass leakage.",
+        "binding": "soft",
+        "variables_bound": [
+          "x_grid",
+          "t_final",
+          "D_fp"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer require/assume the probability density stays normalized with negligible mass reaching the domain boundaries? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Diffusion coefficient must be non-negative (D \u003e= 0) for the equation to be well-posed (forward parabolic).",
+        "binding": "hard",
+        "variables_bound": [
+          "D_fp"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "D_fp \u003e= 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Overdamped Smoluchowski / constant-isotropic-D drift-diffusion regime: D is uniform, noise is additive (sqrt(2D) dW), and the process is Markovian; this is not the full Kramers phase-space equation.",
+        "binding": "soft",
+        "variables_bound": [
+          "D_fp",
+          "v_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an overdamped constant-diffusion drift-diffusion (Smoluchowski) process with additive noise? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The spatial grid must have uniform spacing dx (the finite-difference stencils and stability cap dt \u003c dx^2/(2D) assume it).",
+        "binding": "hard",
+        "variables_bound": [
+          "x_grid"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the spatial grid uniformly spaced? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "D -\u003e 0 makes the diffusion term vanish and pure advection translates the (regularised delta) density; the stability cap dt \u003c dx^2/(2D) blows up (guarded by max(D, 1e-30)).",
+      "t_final = 0 returns the initial narrow Gaussian.",
+      "If P spreads or advects to the domain edge, the clamped boundary cells leak/clip mass and normalization degrades.",
+      "Large drift relative to dx (high cell Peclet number) is stabilized by upwind differencing but adds numerical diffusion.",
+      "For constant v and D the result should match the analytic Gaussian propagator with mean x0+v*t and variance 2*D*t."
+    ]
+  },
+  {
+    "function_name": "arrhenius_rate",
+    "function_context": "Computes the thermally activated rate constant k(T) = A * exp(-E_a/(k_B*T)) from a pre-exponential frequency factor, single-particle activation energy, and absolute temperature.",
+    "params": {
+      "A_prefactor": {
+        "precise_description": "Pre-exponential (frequency / attempt) factor A in s^-1, setting the limiting rate as T -\u003e infinity (intercept exp of an Arrhenius plot). Physically the barrier-crossing attempt frequency times the entropic/steric transition-state factor, A ~ (k_B T/h) exp(Delta S^++/k_B); taken constant here, positive real.",
+        "canonical_names": [
+          "pre-exponential factor A",
+          "attempt frequency"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the rate constant k itself (this is the T-\u003einfinity prefactor before the Boltzmann factor)",
+          "not the activation energy",
+          "not the molar collision frequency Z (it includes entropic/steric factors)",
+          "not an angular frequency omega"
+        ],
+        "valid_range": {
+          "min": 1000000,
+          "max": 10000000000000000,
+          "note": "s^-1; molecular attempt frequencies often ~1e12-1e14 Hz"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000000000000000000,
+          "note": "diffusion-limited or unusual processes can fall outside typical bounds"
+        },
+        "invalid_conditions": [
+          "A \u003c= 0 (negative or zero rate prefactor unphysical)",
+          "non-finite A"
+        ]
+      },
+      "E_activation": {
+        "precise_description": "Activation energy E_a in joules per particle (single-molecule convention, paired with k_B not R); the height of the free-energy/potential barrier to be surmounted, equal to minus k_B times the slope of ln k vs 1/T. Non-negative and large compared to k_B*T in the Arrhenius rare-event regime.",
+        "canonical_names": [
+          "activation energy E_a",
+          "barrier height"
+        ],
+        "source_type": "measured",
+        "economic_type": "energy",
+        "is_not": [
+          "not the molar activation energy (that pairs with R; this pairs with k_B per particle)",
+          "not the microstate energy E of a statistical weight",
+          "not the enthalpy of activation exactly (related but distinct in TST)",
+          "not a free energy difference of reaction"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-17,
+          "note": "J per particle; typical barriers 0.1-3 eV i.e. ~1.6e-20 to 5e-19 J"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e-15,
+          "note": "very high barriers (slow reactions); zero gives barrierless k=A"
+        },
+        "invalid_conditions": [
+          "negative E_a (would imply unphysical anti-barrier acceleration with cooling)",
+          "non-finite value"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute temperature T in kelvin (T \u003e 0) of the quasi-equilibrium reactant ensemble; enters only through the Boltzmann factor exp(-E_a/(k_B*T)), so k rises exponentially with T and the sensitivity dln k/dT = E_a/(k_B*T^2) is largest at low T near a high barrier.",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the kinetic energy or period named T",
+          "not the reduced temperature T_r",
+          "not the transition-state-theory temperature scale k_B T/h directly (T is the input)",
+          "not the thermal energy k_B*T"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 5000,
+          "note": "K; typical chemistry/combustion 200-3000 K"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000000,
+          "note": "cryogenic (tunneling-dominated) to plasma/stellar temperatures where Arrhenius may break down"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (non-positive absolute temperature, division by zero in exponent)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Absolute temperature must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Arrhenius (rare-event) regime requires a single dominant barrier large compared to thermal energy, E_a \u003e\u003e k_B*T, with quasi-thermal equilibrium of reactants and temperature-independent A and E_a.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_activation",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the activated regime E_a \u003e\u003e k_B*T with temperature-independent A and E_a (no quantum tunneling correction)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "E_activation is per-particle and must be paired with k_B (not a molar energy paired with R).",
+        "binding": "hard",
+        "variables_bound": [
+          "E_activation"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the activation energy expressed per particle (joules) to pair with k_B rather than per mole? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T -\u003e infinity gives k -\u003e A (Boltzmann factor -\u003e 1).",
+      "T -\u003e 0+ gives k -\u003e 0 (rate exponentially suppressed); exponent diverges.",
+      "E_a = 0 gives the barrierless limit k = A.",
+      "Very large E_a/(k_B*T) underflows the exponential to zero.",
+      "T \u003c= 0 produces a division-by-zero or unphysical exploding rate."
+    ]
+  },
+  {
+    "function_name": "xy_model_energy",
+    "function_context": "Computes the total configurational energy E = -J*sum_{\u003cij\u003e} cos(theta_i - theta_j) of the 2D classical XY (planar-rotor) model on a square lattice with periodic boundary conditions, summing each nearest-neighbour bond once.",
+    "params": {
+      "J_coupling": {
+        "precise_description": "Nearest-neighbour exchange coupling J in joules; J\u003e0 is ferromagnetic (aligned neighbours minimize energy, supporting the BKT phase), J\u003c0 antiferromagnetic. It sets the energy scale and, with k_B, the transition temperature T_BKT ~ 0.893 J/k_B and the low-T correlation exponent eta = k_B*T/(2*pi*J).",
+        "canonical_names": [
+          "exchange coupling J",
+          "spin-spin coupling constant"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the total energy E (this is the per-bond coupling constant)",
+          "not the temperature or k_B*T (J sets the energy scale, separate from thermal energy)",
+          "not the spin angle (it multiplies the cosine of the angle difference)",
+          "not a magnetic field/Zeeman term"
+        ],
+        "valid_range": {
+          "min": -1e-18,
+          "max": 1e-18,
+          "note": "J in joules; typical magnetic exchange ~1e-22 to 1e-20 J, or set to 1 in reduced units"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 1,
+          "note": "often normalized to J=1 in simulation units"
+        },
+        "invalid_conditions": [
+          "non-finite J",
+          "J = 0 gives trivially zero energy (no interaction)"
+        ]
+      },
+      "theta_spins": {
+        "precise_description": "2D NumPy array of planar spin orientation angles theta_i (radians) on an N-by-M square lattice; only nearest-neighbour relative angles theta_i - theta_j enter the energy, so a global rotation leaves E invariant (O(2) symmetry). The array shape sets N_sites = N*M and the function assumes periodic (toroidal) boundary conditions in both directions.",
+        "canonical_names": [
+          "spin angle field theta",
+          "planar rotor configuration"
+        ],
+        "source_type": "defined",
+        "economic_type": "angle",
+        "is_not": [
+          "not a 3D Heisenberg spin vector (these are planar O(2) angles)",
+          "not the lattice positions (these are orientations at each site)",
+          "not a single angle (it is a 2D array over the lattice)",
+          "not a magnetization vector directly (it encodes per-site orientation)"
+        ],
+        "valid_range": {
+          "min": -6.283185307179586,
+          "max": 6.283185307179586,
+          "note": "radians; angles are 2*pi-periodic so any real value is valid"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 100,
+          "note": "unwrapped angles outside [0,2*pi) are valid due to periodicity of cosine"
+        },
+        "invalid_conditions": [
+          "non-finite angle entries",
+          "array not 2-dimensional (function unpacks shape as N, M)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Periodic (toroidal) boundary conditions are imposed in both lattice directions via the modular index wrapping ((i+1)%N, (j+1)%M).",
+        "binding": "hard",
+        "variables_bound": [
+          "theta_spins"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume periodic (toroidal) boundary conditions on the square lattice? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "The energy depends only on relative neighbour angles and is invariant under a global rotation theta_i -\u003e theta_i + const (continuous O(2) symmetry).",
+        "binding": "hard",
+        "variables_bound": [
+          "theta_spins"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer respect global O(2) rotational invariance (energy unchanged by a uniform angle shift)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Each nearest-neighbour bond is summed exactly once (two bonds per site on the square lattice), giving ground-state energy E0 = -2*J*N_sites for J\u003e0.",
+        "binding": "hard",
+        "variables_bound": [
+          "theta_spins",
+          "J_coupling"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is each nearest-neighbour bond counted exactly once (no double counting) on the square lattice? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Two-dimensional classical XY model on a square lattice (the BKT physics and Mermin-Wagner absence of long-range order are specific to 2D continuous-symmetry rotors).",
+        "binding": "soft",
+        "variables_bound": [
+          "theta_spins"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as the 2D classical XY/planar-rotor model on a square lattice? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Fully aligned configuration (all theta equal) gives the ground state E0 = -2*J*N_sites for J\u003e0.",
+      "J = 0 yields E = 0 (no interaction).",
+      "Antiparallel neighbours (angle difference pi) maximize energy at +2*J per bond for J\u003e0.",
+      "A 1x1 or degenerate lattice wraps onto itself, giving each site coupled to itself (cos(0)=1) and a trivial energy.",
+      "Angles are 2*pi-periodic, so unwrapped large angle values give identical energies."
+    ]
+  }
+]

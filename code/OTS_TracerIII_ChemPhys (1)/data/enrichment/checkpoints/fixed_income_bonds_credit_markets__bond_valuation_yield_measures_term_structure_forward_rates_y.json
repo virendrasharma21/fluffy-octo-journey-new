@@ -1,0 +1,1349 @@
+[
+  {
+    "function_name": "yield_to_call_ytc",
+    "function_context": "Computes the yield to call (YTC) of a callable bond, defined as the internal rate of return assuming the bond is redeemed by the issuer at the specified call price on the call date, using discrete periodic compounding consistent with the coupon frequency.",
+    "params": {
+      "call_date_years": {
+        "precise_description": "The time in years from the valuation date to the first (or specified) call date at which the issuer may redeem the bond. This is converted to an integer number of coupon periods via multiplication by the coupon frequency. It determines the horizon over which coupon cash flows are discounted and the terminal period at which the call price is received.",
+        "canonical_names": [
+          "time to call date",
+          "call date in years",
+          "years to call"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the time to maturity (which is the full life of the bond)",
+          "not the call protection period (which is the earliest date the bond becomes callable)",
+          "not the accrued interest period",
+          "not a day count fraction for a single coupon period"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 50,
+          "note": "Typical callable bonds have call dates from 0.5 to 30+ years; must be positive and produce at least one coupon period"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Zero would mean immediate call; extremely long call dates are unusual but theoretically valid"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Zero if frequency \u003e 0 would produce n_periods=0 causing division issues",
+          "Non-numeric values"
+        ]
+      },
+      "call_price": {
+        "precise_description": "The contractual price at which the issuer may redeem (call) the bond on the call date, expressed in the same currency units as face_value and current_price. Typically equal to or slightly above par (e.g., 100 or 102 for a bond with face value 100), reflecting a call premium to compensate bondholders for early redemption. As described in Fabozzi/Brooks-Chance, the call price is the amount paid off to retire the bond, often face value plus some additional interest.",
+        "canonical_names": [
+          "call price",
+          "redemption price at call",
+          "call strike price"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the face (par) value unless the bond is callable at par",
+          "not the current market price of the bond",
+          "not the make-whole call price (which varies with rates)",
+          "not the accrued interest at the call date"
+        ],
+        "valid_range": {
+          "min": 80,
+          "max": 150,
+          "note": "Typically at or above par; for a face value of 100, call prices commonly range from 100 to 110"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 200,
+          "note": "Deep discount callable bonds or unusual structures could have atypical call prices"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Zero (would imply free redemption)"
+        ]
+      },
+      "coupon_rate": {
+        "precise_description": "The annual coupon rate of the bond expressed as a decimal (e.g., 0.05 for 5%). The per-period coupon payment is computed as face_value × coupon_rate / frequency. This is the stated nominal annual rate, not the yield; for a par bond, the coupon rate equals the yield to maturity as described in the textbook passages on par bonds.",
+        "canonical_names": [
+          "annual coupon rate",
+          "nominal coupon rate",
+          "stated coupon rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the yield to maturity (which is the IRR of all cash flows)",
+          "not the yield to call itself",
+          "not the current yield (annual coupon / market price)",
+          "not a per-period rate (it is annualized)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Most investment-grade bonds have coupons between 0% and 15%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Zero for zero-coupon bonds; high-yield or emerging market bonds may exceed 15%"
+        },
+        "invalid_conditions": [
+          "Negative values (coupons are non-negative)"
+        ]
+      },
+      "current_price": {
+        "precise_description": "The current market price (clean or dirty, depending on convention) of the bond in the same currency units as face_value. This is the price the investor pays today, and the YTC is the rate that equates the present value of future cash flows (coupons to call date plus call price) to this price. In the implementation, it is the target price for the root-finding equation.",
+        "canonical_names": [
+          "market price",
+          "bond price",
+          "current bond price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the face value (par value) of the bond",
+          "not the call price",
+          "not the present value of coupons alone",
+          "not the accrued interest"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 200,
+          "note": "For a face value of 100, typical bond prices range from 70 to 150"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "Distressed bonds can trade very low; premium bonds with high coupons can trade well above par"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Zero (would imply infinite yield)"
+        ]
+      },
+      "face_value": {
+        "precise_description": "The face (par) value of the bond, representing the principal amount used to compute coupon payments (coupon = face_value × coupon_rate / frequency). This is the notional amount of the bond, not the redemption amount at call (which is call_price). Standard convention is 100 or 1000.",
+        "canonical_names": [
+          "face value",
+          "par value",
+          "principal",
+          "nominal value"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the call price (which may differ from face value)",
+          "not the current market price",
+          "not the redemption value at maturity unless the bond redeems at par"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Commonly 100 or 1000 in standard bond conventions"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Institutional bonds may have very large face values"
+        },
+        "invalid_conditions": [
+          "Zero or negative values"
+        ]
+      },
+      "frequency": {
+        "precise_description": "The number of coupon payments per year. Determines the periodicity of discounting: the per-period yield is YTC/frequency, and the number of periods is call_date_years × frequency. Default is 2 (semiannual), consistent with U.S. Treasury and corporate bond conventions where bond-equivalent yields are quoted on a semiannual basis as described in the Encyclopedia of Financial Models.",
+        "canonical_names": [
+          "coupon frequency",
+          "payment frequency",
+          "compounding frequency"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of total coupon periods (which is call_date_years × frequency)",
+          "not the day count convention",
+          "not the compounding frequency of a continuously compounded rate"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 12,
+          "note": "1=annual, 2=semiannual, 4=quarterly, 12=monthly"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Daily coupons are theoretically possible but extremely rare"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values",
+          "Non-integer values may cause issues with int() conversion"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The number of coupon periods n_periods = int(call_date_years × frequency) must be at least 1 for the summation to produce meaningful cash flows.",
+        "binding": "hard",
+        "variables_bound": [
+          "call_date_years",
+          "frequency"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The yield is computed using discrete periodic compounding with the same frequency as coupon payments, consistent with bond-equivalent yield (BEY) convention. The per-period yield is multiplied by frequency to annualize.",
+        "binding": "hard",
+        "variables_bound": [
+          "frequency"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable only to callable bonds with a fixed coupon and a known call price and call date. Does not apply to putable bonds, sinking fund bonds, or bonds with make-whole call provisions.",
+        "binding": "hard",
+        "variables_bound": [
+          "call_date_years",
+          "call_price"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The root-finding algorithm (Brent's method) searches for y_per_period in [-0.5, 5.0]. If no root exists in this interval (e.g., current_price is too extreme), the function returns NaN.",
+        "binding": "hard",
+        "variables_bound": [
+          "current_price",
+          "call_price",
+          "coupon_rate",
+          "face_value"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All prices (current_price, call_price, face_value) must be in the same currency units for the equation to be dimensionally consistent.",
+        "binding": "hard",
+        "variables_bound": [
+          "current_price",
+          "call_price",
+          "face_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If current_price equals the present value of coupons plus call_price at a zero rate, YTC = 0.",
+      "If current_price is very low relative to cash flows, YTC approaches the upper bound of the search interval (5.0 per period × frequency annualized), potentially returning NaN if no root is found.",
+      "If call_date_years × frequency \u003c 1, n_periods = 0 and the summation is empty, causing the equation to reduce to call_price - current_price = 0, which has no yield solution unless call_price = current_price.",
+      "If coupon_rate = 0 (zero-coupon bond), YTC is determined solely by the ratio of call_price to current_price over the call period.",
+      "If call_price = current_price and coupon_rate = 0, YTC = 0."
+    ]
+  },
+  {
+    "function_name": "yield_to_maturity_ytm",
+    "function_context": "Computes the yield to maturity (YTM) of a fixed-coupon bond, defined as the single internal rate of return that equates the present value of all future coupon and principal cash flows to the current market price, using discrete periodic compounding consistent with the coupon frequency, as described in standard bond mathematics (e.g., Equation 3.6 in Interest Rate Modeling: Theory and Practice).",
+    "params": {
+      "coupon_rate": {
+        "precise_description": "The annual coupon rate of the bond expressed as a decimal (e.g., 0.05 for 5%). The per-period coupon payment is face_value × coupon_rate / frequency. For a par bond, the coupon rate equals the yield to maturity. This is the contractual stated rate, not a market-implied rate.",
+        "canonical_names": [
+          "annual coupon rate",
+          "nominal coupon rate",
+          "stated coupon rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the yield to maturity itself (which is the solved-for IRR)",
+          "not the current yield (coupon/price)",
+          "not a spot rate or forward rate",
+          "not a per-period rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Most bonds have coupons between 0% and 15%"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Zero-coupon bonds have 0; high-yield bonds may exceed 15%"
+        },
+        "invalid_conditions": [
+          "Negative values"
+        ]
+      },
+      "current_price": {
+        "precise_description": "The current market price of the bond, which is the amount an investor pays today. The YTM is the discount rate that makes the present value of all future cash flows (coupons + face value at maturity) equal to this price. Denoted as Bc in the textbook (Equation 3.6). Must be in the same units as face_value.",
+        "canonical_names": [
+          "market price",
+          "bond price",
+          "full price",
+          "dirty price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the face value (par value)",
+          "not the clean price if accrued interest is excluded (implementation does not adjust for accrued interest)",
+          "not the present value of coupons alone"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 200,
+          "note": "For face value 100, typical range is 70-150"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "Distressed bonds can trade near zero; very high coupon bonds can trade well above par"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Zero"
+        ]
+      },
+      "face_value": {
+        "precise_description": "The face (par) value of the bond, representing the principal repaid at maturity and the base for computing coupon payments. Denoted as Pr in the textbook. Standard values are 100 or 1000. This is the terminal cash flow at maturity in addition to the final coupon.",
+        "canonical_names": [
+          "face value",
+          "par value",
+          "principal",
+          "redemption value"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the market price",
+          "not the call price",
+          "not the present value of the bond"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Commonly 100 or 1000"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Institutional bonds may have very large face values"
+        },
+        "invalid_conditions": [
+          "Zero or negative values"
+        ]
+      },
+      "frequency": {
+        "precise_description": "The number of coupon payments per year, determining the compounding periodicity. The per-period yield is YTM/frequency, and total periods is maturity_years × frequency. Default is 2 (semiannual), consistent with U.S. bond-equivalent yield convention where the annualized yield is twice the semiannual rate, as described in the Encyclopedia of Financial Models bootstrapping example.",
+        "canonical_names": [
+          "coupon frequency",
+          "payment frequency",
+          "compounding frequency per year"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the total number of coupon periods",
+          "not a continuous compounding indicator",
+          "not the day count convention"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 12,
+          "note": "1=annual, 2=semiannual, 4=quarterly, 12=monthly"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Daily coupons are theoretically possible"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      },
+      "maturity_years": {
+        "precise_description": "The time to maturity of the bond in years (T in the formula). Multiplied by frequency to determine the total number of coupon periods. This is the remaining life of the bond from the valuation date to the final principal repayment date.",
+        "canonical_names": [
+          "time to maturity",
+          "years to maturity",
+          "term to maturity"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the time to call date",
+          "not the weighted average life",
+          "not the Macaulay duration",
+          "not the original maturity at issuance"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 50,
+          "note": "From short-term notes (0.5 years) to long bonds (30+ years)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Century bonds exist; zero would mean already matured"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Zero if it produces n_periods=0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "n_periods = int(maturity_years × frequency) must be ≥ 1 for the cash flow summation to be non-trivial.",
+        "binding": "hard",
+        "variables_bound": [
+          "maturity_years",
+          "frequency"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "YTM is computed using discrete periodic compounding at the coupon frequency, then annualized by multiplying the per-period rate by frequency. This is the bond-equivalent yield (BEY) convention for semiannual bonds, as described in the Encyclopedia of Financial Models Table 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "frequency"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The YTM assumes a flat term structure: all cash flows are discounted at the same periodic rate. This is in contrast to the arbitrage-free approach using spot rates, as explicitly noted in the textbook passages.",
+        "binding": "hard",
+        "variables_bound": [
+          "coupon_rate",
+          "current_price",
+          "face_value",
+          "maturity_years"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The YTM implicitly assumes all coupons are reinvested at the YTM rate, which is a well-known limitation of this measure.",
+        "binding": "soft",
+        "variables_bound": [
+          "coupon_rate",
+          "frequency"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Brent's method searches for the per-period yield in [-0.5, 5.0]. If no root exists in this interval, NaN is returned.",
+        "binding": "hard",
+        "variables_bound": [
+          "current_price",
+          "face_value",
+          "coupon_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If current_price = face_value and coupon_rate \u003e 0, YTM = coupon_rate (par bond).",
+      "If coupon_rate = 0 (zero-coupon bond), YTM is determined by (face_value/current_price)^(1/n_periods) - 1, annualized.",
+      "If current_price is very small, YTM approaches the upper search bound and may return NaN.",
+      "If current_price \u003e sum of all undiscounted cash flows, YTM is negative.",
+      "If maturity_years × frequency \u003c 1, n_periods = 0 and the function reduces to face_value - current_price = 0, returning NaN unless face_value = current_price."
+    ]
+  },
+  {
+    "function_name": "yield_to_worst_ytw",
+    "function_context": "Computes the yield to worst (YTW) of a callable bond, defined as the minimum of the yield to maturity and all yield-to-call values across possible call dates, representing the lowest yield an investor could receive under any redemption scenario.",
+    "params": {
+      "yield_to_call_values": {
+        "precise_description": "An optional list or array of yield-to-call (YTC) values, each computed as the internal rate of return assuming the bond is called at a specific call date and call price. Each element corresponds to a different call date in the bond's call schedule. These are annualized yields computed by the yield_to_call_ytc function. If None, only the YTM is considered.",
+        "canonical_names": [
+          "yield to call values",
+          "YTC array",
+          "call yields"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a single yield to call value (it is an array of multiple call scenarios)",
+          "not the yield to maturity",
+          "not spot rates or forward rates",
+          "not option-adjusted yields"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 10,
+          "note": "Each element is an annualized yield; typical range -5% to 30%"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 50,
+          "note": "Extreme yields possible for deeply distressed or very short-dated calls"
+        },
+        "invalid_conditions": [
+          "All elements are NaN (would result in relying solely on YTM)"
+        ]
+      },
+      "yield_to_maturity_ytm": {
+        "precise_description": "The yield to maturity of the bond, computed as the internal rate of return assuming the bond is held to its final maturity date with all coupons reinvested at the same rate. This is the baseline yield against which all yield-to-call values are compared to determine the worst-case yield for the investor.",
+        "canonical_names": [
+          "yield to maturity",
+          "YTM"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not a yield to call (which assumes early redemption)",
+          "not the current yield",
+          "not the spot rate for the maturity tenor",
+          "not the option-adjusted spread"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Typical YTM range for investment-grade bonds"
+        },
+        "edge_range": {
+          "min": -0.5,
+          "max": 5,
+          "note": "Distressed bonds can have very high YTM; negative yields possible in low-rate environments"
+        },
+        "invalid_conditions": [
+          "NaN combined with all NaN yield_to_call_values would return NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "YTW is meaningful only for callable bonds (or bonds with other early redemption features). For non-callable bonds, YTW = YTM since there are no call scenarios.",
+        "binding": "soft",
+        "variables_bound": [
+          "yield_to_call_values",
+          "yield_to_maturity_ytm"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "YTW = min(YTM, YTC_1, YTC_2, ...) over all valid (non-NaN) yields. If all yields are NaN, the function returns NaN.",
+        "binding": "hard",
+        "variables_bound": [
+          "yield_to_call_values",
+          "yield_to_maturity_ytm"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "All input yields must be on the same annualization and compounding basis (e.g., all bond-equivalent yields with the same frequency) for the minimum comparison to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "yield_to_call_values",
+          "yield_to_maturity_ytm"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If yield_to_call_values is None or empty, YTW = YTM.",
+      "If all yield_to_call_values are NaN and YTM is valid, YTW = YTM.",
+      "If YTM is NaN and all yield_to_call_values are NaN, returns NaN.",
+      "For a premium bond (price \u003e par), YTW is typically the lowest YTC since calling reduces the investor's return.",
+      "For a discount bond (price \u003c par), YTW is typically the YTM since calling would actually benefit the investor less."
+    ]
+  },
+  {
+    "function_name": "forward_rate_from_discount_factors",
+    "function_context": "Computes the simply-compounded forward rate between two future dates t1 and t2 from their respective discount factors, using the formula f(t1,t2) = (DF(t1)/DF(t2) - 1) / (t2 - t1), which is the standard money-market (add-on) forward rate convention consistent with the discount function framework described in the Encyclopedia of Financial Models.",
+    "params": {
+      "df_t1": {
+        "precise_description": "The discount factor at time t1, representing the present value today of one unit of currency to be received at time t1. Denoted d(t, t1) in the Encyclopedia of Financial Models, where d(t,T) = 1/[1+R(t,T)]^T for discrete compounding. Must satisfy 0 \u003c df_t1 ≤ 1 under normal (positive rate) conditions, and df_t1 \u003e df_t2 for a positively-sloped term structure.",
+        "canonical_names": [
+          "discount factor at t1",
+          "d(0,t1)",
+          "DF(t1)",
+          "P(0,t1)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the discount factor at t2",
+          "not a spot rate (it is a price, not a yield)",
+          "not a zero-coupon bond yield",
+          "not a forward rate"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Positive rates imply DF \u003c 1; DF = 1 at t=0"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1.5,
+          "note": "DF \u003e 1 possible with negative interest rates"
+        },
+        "invalid_conditions": [
+          "Zero (would imply infinite rate)",
+          "Negative values"
+        ]
+      },
+      "df_t2": {
+        "precise_description": "The discount factor at time t2, representing the present value today of one unit of currency to be received at time t2. Must correspond to a later date than t1 (t2 \u003e t1). Under a normal yield curve, df_t2 \u003c df_t1 since longer-dated cash flows are discounted more heavily.",
+        "canonical_names": [
+          "discount factor at t2",
+          "d(0,t2)",
+          "DF(t2)",
+          "P(0,t2)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the discount factor at t1",
+          "not the forward discount factor between t1 and t2 (which would be df_t2/df_t1)",
+          "not a spot rate"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Typically less than df_t1 for positive forward rates"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1.5,
+          "note": "DF \u003e 1 possible with negative rates"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero in the formula)",
+          "Negative values"
+        ]
+      },
+      "t1": {
+        "precise_description": "The start time of the forward period in years, measured from the valuation date (today). This is the time at which the forward lending/borrowing period begins. Used to compute the year fraction (t2 - t1) for the simple interest convention.",
+        "canonical_names": [
+          "forward period start time",
+          "t1",
+          "start date in years"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the end time of the forward period (t2)",
+          "not the total maturity",
+          "not a day count fraction for a single period"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Can be 0 for a spot rate starting today"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Very long-dated forwards are unusual"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "t1 \u003e= t2 (would produce zero or negative year fraction)"
+        ]
+      },
+      "t2": {
+        "precise_description": "The end time of the forward period in years, measured from the valuation date (today). This is the maturity of the forward lending/borrowing period. Must be strictly greater than t1 to produce a positive year fraction denominator.",
+        "canonical_names": [
+          "forward period end time",
+          "t2",
+          "end date in years"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the start time of the forward period (t1)",
+          "not the total bond maturity",
+          "not the accrual period length (which is t2-t1)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Must be greater than t1"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short or very long forward periods"
+        },
+        "invalid_conditions": [
+          "t2 \u003c= t1 (division by zero or negative year fraction)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "t2 \u003e t1 is required to avoid division by zero in year_fraction = t2 - t1.",
+        "binding": "hard",
+        "variables_bound": [
+          "t1",
+          "t2"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "df_t2 \u003e 0 is required to avoid division by zero in df_t1 / df_t2.",
+        "binding": "hard",
+        "variables_bound": [
+          "df_t2"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The forward rate is computed using simple (add-on) interest convention: f = (DF1/DF2 - 1) / τ. This is the money-market convention, not a continuously compounded or periodically compounded forward rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "df_t1",
+          "df_t2",
+          "t1",
+          "t2"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Under no-arbitrage, the forward rate satisfies: DF(t2) = DF(t1) / (1 + f × (t2-t1)), which is equivalent to the formula used. This is the discrete-time no-arbitrage condition linking discount factors and forward rates as described in the Encyclopedia of Financial Models.",
+        "binding": "hard",
+        "variables_bound": [
+          "df_t1",
+          "df_t2",
+          "t1",
+          "t2"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If df_t1 = df_t2, the forward rate is 0 (flat term structure over the forward period).",
+      "If df_t2 approaches 0, the forward rate approaches infinity.",
+      "If t2 - t1 approaches 0, the forward rate approaches infinity for any non-zero DF ratio difference (instantaneous forward rate limit).",
+      "If df_t1 \u003c df_t2 (inverted discount factors, possible with negative rates), the forward rate is negative.",
+      "If t1 = 0 and df_t1 = 1.0, the formula reduces to (1/df_t2 - 1) / t2, which is the simple spot rate to t2."
+    ]
+  },
+  {
+    "function_name": "forward_rate_from_spot_rates",
+    "function_context": "Computes the implied forward rate between two future dates t1 and t2 from annually-compounded spot rates, using the no-arbitrage relationship f = [(1+z2)^t2 / (1+z1)^t1]^(1/(t2-t1)) - 1, which is the annually-compounded forward rate consistent with the implied forward rate derivation in the Encyclopedia of Financial Models.",
+    "params": {
+      "t1": {
+        "precise_description": "The time to the first maturity in years, corresponding to the tenor of spot rate z1. This is the start of the forward period. The spot rate z1 applies to a zero-coupon investment from today to time t1.",
+        "canonical_names": [
+          "first maturity",
+          "shorter tenor",
+          "forward period start"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the end of the forward period (t2)",
+          "not a day count fraction",
+          "not the number of compounding periods"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Can be 0 for a spot rate starting today, but then z1 is the instantaneous rate"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Very long tenors are unusual"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "t1 \u003e= t2 (would produce zero or negative exponent in denominator)"
+        ]
+      },
+      "t2": {
+        "precise_description": "The time to the second maturity in years, corresponding to the tenor of spot rate z2. This is the end of the forward period. Must be strictly greater than t1. The forward rate covers the interval [t1, t2].",
+        "canonical_names": [
+          "second maturity",
+          "longer tenor",
+          "forward period end"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the start of the forward period (t1)",
+          "not the total investment horizon",
+          "not the forward period length (which is t2-t1)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Must be greater than t1"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short or very long forward periods"
+        },
+        "invalid_conditions": [
+          "t2 \u003c= t1 (division by zero in exponent)",
+          "Negative values"
+        ]
+      },
+      "z1": {
+        "precise_description": "The annually-compounded spot rate (zero-coupon yield) for maturity t1, expressed as a decimal. This is the rate R(0, t1) such that the discount factor is 1/(1+z1)^t1, consistent with the spot yield definition in the Encyclopedia of Financial Models Equation (2): PV = CF / [1+R(t,n)]^n.",
+        "canonical_names": [
+          "spot rate at t1",
+          "zero-coupon rate for t1",
+          "R(0,t1)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the forward rate (which is the output)",
+          "not the spot rate for t2 (z2)",
+          "not a semiannual BEY (this is an annual rate used with annual compounding)",
+          "not a par yield"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Typical spot rates for developed markets"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Negative rates possible; very high rates in emerging markets"
+        },
+        "invalid_conditions": [
+          "z1 = -1 (would make (1+z1)^t1 = 0 or undefined)"
+        ]
+      },
+      "z2": {
+        "precise_description": "The annually-compounded spot rate (zero-coupon yield) for maturity t2, expressed as a decimal. This is the rate R(0, t2) for the longer tenor. Together with z1, it determines the forward rate through the no-arbitrage condition that investing at z1 for t1 years and then at the forward rate for (t2-t1) years must equal investing at z2 for t2 years.",
+        "canonical_names": [
+          "spot rate at t2",
+          "zero-coupon rate for t2",
+          "R(0,t2)"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the forward rate",
+          "not the spot rate for t1 (z1)",
+          "not a yield to maturity of a coupon bond",
+          "not a par yield"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Typical spot rates"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Negative rates possible; very high rates in emerging markets"
+        },
+        "invalid_conditions": [
+          "z2 = -1 (would make (1+z2)^t2 = 0 or undefined)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "t2 \u003e t1 is required to avoid division by zero in the exponent 1/(t2-t1).",
+        "binding": "hard",
+        "variables_bound": [
+          "t1",
+          "t2"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The formula uses annual compounding: (1+z)^t. This is distinct from semiannual BEY compounding (1+z/2)^(2t) or continuous compounding e^(z×t). The spot rates must be on an annual compounding basis.",
+        "binding": "hard",
+        "variables_bound": [
+          "z1",
+          "z2"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "No-arbitrage condition: (1+z1)^t1 × (1+f)^(t2-t1) = (1+z2)^t2, which is the fundamental relationship between spot rates and forward rates. The forward rate f is the output.",
+        "binding": "hard",
+        "variables_bound": [
+          "z1",
+          "z2",
+          "t1",
+          "t2"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "(1+z1)^t1 must be positive, which requires z1 \u003e -1. Similarly (1+z2)^t2 must be positive, requiring z2 \u003e -1.",
+        "binding": "hard",
+        "variables_bound": [
+          "z1",
+          "z2"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If z1 = z2 and t1 \u003e 0, the forward rate equals z1 = z2 (flat term structure).",
+      "If t1 = 0, the formula reduces to (1+z2)^(t2/t2) - 1 = z2, i.e., the forward rate from today equals the spot rate for t2.",
+      "If z2 \u003e z1 (upward-sloping curve), the forward rate exceeds z2.",
+      "If z2 \u003c z1 (inverted curve), the forward rate is below z1 and could be negative.",
+      "If t2 - t1 is very small, the forward rate becomes very sensitive to small differences in spot rates (approaches the instantaneous forward rate)."
+    ]
+  },
+  {
+    "function_name": "spot_rate_bootstrapping",
+    "function_context": "Derives the zero-coupon (spot) yield curve from observed coupon bond prices using the bootstrapping method, sequentially solving for each discount factor and spot rate from the shortest to the longest maturity, exactly as described in the Encyclopedia of Financial Models (Table 1 and the bootstrapping procedure starting from the 6-month bill through longer-dated coupon bonds).",
+    "params": {
+      "bond_prices": {
+        "precise_description": "An array of observed clean prices for bonds of increasing maturity, where the i-th element is the price of a bond maturing at period (i+1)/frequency years. These are the market prices that the bootstrapped spot rates must reprice. In the textbook example, par bonds have prices equal to 100 (face value), but the implementation handles non-par prices. The array must be ordered from shortest to longest maturity.",
+        "canonical_names": [
+          "observed bond prices",
+          "market prices",
+          "clean prices"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not yields or rates (these are dollar prices)",
+          "not discount factors",
+          "not dirty prices with accrued interest (implementation treats them as clean)",
+          "not spot rates"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 150,
+          "note": "Per element, for face value 100; prices near par for on-the-run issues"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 500,
+          "note": "Deeply discounted or high-premium bonds"
+        },
+        "invalid_conditions": [
+          "Negative prices",
+          "Zero prices (would produce infinite spot rates)",
+          "Array length mismatch with coupon_rates"
+        ]
+      },
+      "coupon_rates": {
+        "precise_description": "An array of annual coupon rates (as decimals) for each bond, where the i-th element is the annual coupon rate of the bond maturing at period (i+1)/frequency years. The per-period coupon is coupon_rates[i] × face_value / frequency. For the bootstrapping example in the Encyclopedia of Financial Models, these are the par yield curve coupon rates (e.g., 0.03, 0.033, 0.035, ...).",
+        "canonical_names": [
+          "annual coupon rates",
+          "par coupon rates",
+          "coupon rate array"
+        ],
+        "source_type": "contractual",
+        "economic_type": "array",
+        "is_not": [
+          "not spot rates (which are the output)",
+          "not yields to maturity",
+          "not per-period coupon rates (they are annualized)",
+          "not forward rates"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Per element; 0 for zero-coupon bills, up to ~15% for high-coupon bonds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Zero for T-bills; very high for distressed issuers"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Array length mismatch with bond_prices"
+        ]
+      },
+      "face_value": {
+        "precise_description": "The face (par) value of the bonds, assumed to be the same for all bonds in the array. Used to compute per-period coupon payments and as the terminal cash flow at maturity. Default is 100, consistent with standard bond pricing conventions.",
+        "canonical_names": [
+          "face value",
+          "par value",
+          "principal"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the market price of any bond",
+          "not the discount factor",
+          "not the coupon amount"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "Commonly 100 or 1000"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Institutional bonds may have large face values"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero in discount factor calculation)",
+          "Negative values"
+        ]
+      },
+      "frequency": {
+        "precise_description": "The coupon payment frequency per year, assumed uniform across all bonds. Determines the period length: each bond i matures at (i+1)/frequency years. Default is 2 (semiannual), consistent with U.S. Treasury convention. The bootstrapping procedure in the Encyclopedia of Financial Models uses semiannual periods where the semiannual rate is half the BEY.",
+        "canonical_names": [
+          "coupon frequency",
+          "payment frequency",
+          "compounding frequency"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of bonds in the array",
+          "not the total number of periods",
+          "not a continuous compounding indicator"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 12,
+          "note": "1=annual, 2=semiannual, 4=quarterly"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 365,
+          "note": "Daily frequency is theoretically possible"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The bootstrapping is sequential: spot_rate[i] depends on all previously computed discount_factors[0..i-1]. The i-th discount factor is solved from: bond_prices[i] = sum_{j=0}^{i-1} coupon × discount_factors[j] + (coupon + face_value) × discount_factors[i].",
+        "binding": "hard",
+        "variables_bound": [
+          "bond_prices",
+          "coupon_rates",
+          "face_value",
+          "frequency"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Spot rates are computed using annual compounding: spot_rate[i] = (1/DF[i])^(1/t) - 1, where t = (i+1)/frequency. These are NOT bond-equivalent yields (which would be 2 × semiannual rate); they are effective annual rates.",
+        "binding": "hard",
+        "variables_bound": [
+          "frequency"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Bonds must be ordered by increasing maturity, with the i-th bond maturing at exactly (i+1)/frequency years. All bonds are assumed to have the same face value and coupon frequency.",
+        "binding": "hard",
+        "variables_bound": [
+          "bond_prices",
+          "coupon_rates"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The denominator (coupon + face_value) must be positive, which is guaranteed when face_value \u003e 0 and coupon_rates \u003e= 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "face_value",
+          "coupon_rates"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "len(bond_prices) must equal len(coupon_rates). Each pair (bond_prices[i], coupon_rates[i]) describes one bond.",
+        "binding": "hard",
+        "variables_bound": [
+          "bond_prices",
+          "coupon_rates"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "For the first bond (i=0), there are no prior discount factors, so DF[0] = bond_prices[0] / (coupon + face_value), and spot_rate[0] = (1/DF[0])^(frequency) - 1 for a single-period bond.",
+      "If a bond price equals face_value and coupon_rate equals the spot rate, the discount factor is consistent (par bond case from the textbook).",
+      "If bond_prices[i] - pv_known is negative or zero, the discount factor becomes non-positive, leading to undefined or complex spot rates.",
+      "If coupon_rates[i] = 0 for all i (all zero-coupon bonds), the bootstrapping simplifies to DF[i] = bond_prices[i] / face_value.",
+      "Numerical precision may degrade for very long maturities (large i) due to accumulated errors in pv_known."
+    ]
+  },
+  {
+    "function_name": "floating_rate_note_coupon",
+    "function_context": "Computes the coupon rate for a floating-rate note (FRN) at a given reset date as the sum of the reference rate and a fixed contractual spread, representing the standard FRN coupon-setting mechanism where the coupon resets periodically to the prevailing reference rate plus a credit spread.",
+    "params": {
+      "reference_rate": {
+        "precise_description": "The benchmark interest rate observed at the coupon reset date, expressed as a decimal (e.g., 0.05 for 5%). This is the floating component of the FRN coupon, typically a money-market rate such as SOFR, EURIBOR, or formerly LIBOR. It is the rate that was fixed (determined) at the beginning of the coupon period for payment at the end.",
+        "canonical_names": [
+          "reference rate",
+          "benchmark rate",
+          "floating rate index",
+          "SOFR",
+          "EURIBOR",
+          "LIBOR"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the fixed spread (which is the contractual add-on)",
+          "not the total coupon rate (which is reference_rate + spread)",
+          "not a spot rate from the zero-coupon curve (though it may be related)",
+          "not the discount rate used to value the FRN"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.15,
+          "note": "Typical short-term reference rates in developed markets"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.5,
+          "note": "Negative rates observed in EUR/JPY markets; very high rates in emerging markets or crisis periods"
+        },
+        "invalid_conditions": [
+          "NaN or non-numeric values"
+        ]
+      },
+      "spread": {
+        "precise_description": "The fixed contractual spread (margin) over the reference rate, expressed as a decimal (e.g., 0.005 for 50 basis points). This spread is set at issuance and remains constant throughout the life of the FRN, reflecting the credit risk premium of the issuer relative to the reference rate benchmark. Also known as the quoted margin.",
+        "canonical_names": [
+          "spread",
+          "quoted margin",
+          "credit spread",
+          "fixed margin",
+          "basis point spread"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the reference rate itself",
+          "not the discount margin (which is the spread that makes the FRN price equal to par given current market conditions)",
+          "not the option-adjusted spread",
+          "not the z-spread"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "Typical spreads range from 0 to 500 basis points for investment-grade FRNs"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.2,
+          "note": "Negative spreads possible for very high-quality issuers; high spreads for high-yield FRNs"
+        },
+        "invalid_conditions": [
+          "NaN or non-numeric values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The output is a rate (not a dollar amount). To compute the actual coupon payment, multiply by the notional principal and the day count fraction for the accrual period.",
+        "binding": "soft",
+        "variables_bound": [
+          "reference_rate",
+          "spread"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to standard floating-rate notes with a simple reference_rate + spread coupon structure. Does not handle caps, floors, or inverse floaters.",
+        "binding": "hard",
+        "variables_bound": [
+          "reference_rate",
+          "spread"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The reference rate and spread must be on the same annualization basis (e.g., both annualized or both for the same period) for the sum to be meaningful as a coupon rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "reference_rate",
+          "spread"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If reference_rate = 0, the coupon equals the spread alone.",
+      "If spread = 0, the coupon equals the reference rate (a pure floater).",
+      "If reference_rate is negative and |reference_rate| \u003e spread, the coupon is negative (possible in negative rate environments, though many FRNs have a 0% floor).",
+      "The function does not enforce a floor; in practice, many FRNs have a 0% coupon floor."
+    ]
+  },
+  {
+    "function_name": "fra_payoff",
+    "function_context": "Computes the cash settlement payoff of a forward rate agreement (FRA) at the settlement date, using the standard market convention where the payoff is discounted back from the end of the FRA period to the settlement date: Payoff = N × (R_fix - R_ref) × τ / (1 + R_ref × τ), consistent with the FRA settlement formula described in Fabozzi/Brooks-Chance where the difference is discounted by the current spot rate.",
+    "params": {
+      "fixed_rate": {
+        "precise_description": "The agreed-upon fixed rate of the FRA contract, expressed as a decimal (e.g., 0.05 for 5%). This is the rate that the FRA buyer (long) has agreed to pay. It is determined at contract inception and corresponds to the forward rate at that time under no-arbitrage pricing. In the textbook (Brooks-Chance), this is the equilibrium forward rate, e.g., 0.085456 in the example.",
+        "canonical_names": [
+          "FRA fixed rate",
+          "FRA contract rate",
+          "agreed rate",
+          "forward rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the reference rate at settlement (which is the realized floating rate)",
+          "not a spot rate",
+          "not a discount rate",
+          "not the FRA payoff itself"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Typical FRA rates in developed markets"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Negative rates possible; very high rates in emerging markets"
+        },
+        "invalid_conditions": [
+          "NaN"
+        ]
+      },
+      "notional": {
+        "precise_description": "The notional principal amount of the FRA contract, used to scale the payoff. The FRA is a derivative contract and no principal is exchanged; the notional is used only to compute the cash settlement amount. Expressed in currency units.",
+        "canonical_names": [
+          "notional principal",
+          "notional amount",
+          "contract size",
+          "N"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the face value of a bond",
+          "not the market value of the FRA",
+          "not the settlement amount (which is the output)"
+        ],
+        "valid_range": {
+          "min": 1000,
+          "max": 1000000000,
+          "note": "Typical FRA notionals range from thousands to billions"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 10000000000,
+          "note": "Very small or very large notionals possible"
+        },
+        "invalid_conditions": [
+          "Zero (payoff would be zero regardless of rates)",
+          "Negative values (convention is positive notional)"
+        ]
+      },
+      "reference_rate": {
+        "precise_description": "The actual reference (floating) rate observed at the FRA settlement date, expressed as a decimal. This is the realized spot rate for the FRA period (e.g., the SOFR or LIBOR fixing). The FRA payoff depends on the difference between the fixed rate and this reference rate. In the textbook example, these are the add-on equivalents of the one-period spot rates at expiration.",
+        "canonical_names": [
+          "reference rate",
+          "settlement rate",
+          "fixing rate",
+          "realized floating rate",
+          "LIBOR fixing"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the FRA fixed rate (which is the contractual rate)",
+          "not a discount factor",
+          "not the forward rate implied at inception",
+          "not the spread on a floating-rate note"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Typical short-term reference rates"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 1,
+          "note": "Negative rates possible; very high rates in crisis periods"
+        },
+        "invalid_conditions": [
+          "reference_rate = -1/tau (would cause division by zero in the denominator 1 + reference_rate × tau)"
+        ]
+      },
+      "tau": {
+        "precise_description": "The day count fraction for the FRA period, representing the length of the forward borrowing/lending period as a fraction of a year. Computed according to the applicable day count convention (e.g., ACT/360, ACT/365, 30/360). For a 3-month FRA, tau ≈ 0.25. This is used both in the numerator (to compute the interest differential) and in the denominator (to discount the payoff from the end of the FRA period to the settlement date).",
+        "canonical_names": [
+          "day count fraction",
+          "accrual factor",
+          "year fraction",
+          "tau",
+          "period fraction"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "time",
+        "is_not": [
+          "not the time to the FRA settlement date (which is when the FRA expires)",
+          "not the total tenor of the FRA from trade date",
+          "not the number of days (it is a fraction of a year)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Typical FRA periods are 1 month (≈0.083) to 12 months (≈1.0)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very short or very long FRA periods are unusual but possible"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero in the interest calculation)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The denominator (1 + reference_rate × tau) must be positive. This requires reference_rate \u003e -1/tau. For typical positive rates and tau values, this is always satisfied.",
+        "binding": "hard",
+        "variables_bound": [
+          "reference_rate",
+          "tau"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The payoff formula uses simple (add-on) interest convention, not compound interest. The discounting in the denominator reflects that the FRA settles at the beginning of the forward period but the interest differential accrues over the period, so it is present-valued back to the settlement date.",
+        "binding": "hard",
+        "variables_bound": [
+          "reference_rate",
+          "tau"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A positive payoff (fixed_rate \u003e reference_rate) benefits the FRA buyer (the party paying fixed). A negative payoff benefits the FRA seller. This is the 'receiver' convention where the long receives fixed minus floating.",
+        "binding": "hard",
+        "variables_bound": [
+          "fixed_rate",
+          "reference_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Under no-arbitrage pricing, the fixed_rate at inception equals the forward rate implied by the term structure: fixed_rate = (DF(t1)/DF(t2) - 1) / tau, making the initial FRA value zero, as confirmed in the textbook example where the FRA value at time 0 is zero.",
+        "binding": "soft",
+        "variables_bound": [
+          "fixed_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If fixed_rate = reference_rate, the payoff is exactly 0.",
+      "If reference_rate = 0, the payoff simplifies to notional × fixed_rate × tau (no discounting effect).",
+      "If reference_rate approaches -1/tau, the denominator approaches 0 and the payoff approaches ±infinity.",
+      "If tau approaches 0, the payoff approaches 0 (no accrual period).",
+      "If notional = 0, the payoff is 0 regardless of rates."
+    ]
+  }
+]

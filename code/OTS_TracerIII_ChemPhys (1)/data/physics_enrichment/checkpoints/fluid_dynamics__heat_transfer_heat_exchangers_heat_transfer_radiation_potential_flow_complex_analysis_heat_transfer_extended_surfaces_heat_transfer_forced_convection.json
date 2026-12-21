@@ -1,0 +1,759 @@
+[
+  {
+    "function_name": "effectiveness_ntu",
+    "function_context": "Computes heat-exchanger effectiveness epsilon = Q_actual/Q_max via the effectiveness-NTU method for counterflow or parallel-flow arrangements, with the C*-\u003e0 phase-change limit and the C*=1 balanced-counterflow limit handled explicitly.",
+    "params": {
+      "C_ratio": {
+        "precise_description": "Capacity-rate ratio C* = C_min/C_max, the dimensionless ratio of the smaller to the larger stream capacity rate (m_dot*c_p), bounded in [0,1]. C*=0 is the single-stream/phase-change limit (condensing/boiling, infinite C_max); C*=1 is balanced flow with equal capacity rates.",
+        "canonical_names": [
+          "capacity ratio C*",
+          "Cr",
+          "C_min/C_max"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the NTU (this is the heat-capacity ratio, not the conductance size)",
+          "not the effectiveness epsilon (this is an input, not the output)",
+          "not C_max/C_min (this is the inverse, min over max, so \u003c=1)",
+          "not a temperature ratio or pressure ratio"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "dimensionless ratio C_min/C_max"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 = phase-change limit; 1 = balanced flow"
+        },
+        "invalid_conditions": [
+          "C_ratio \u003c 0 (negative capacity rate is unphysical)",
+          "C_ratio \u003e 1 (would mean C_min \u003e C_max, contradicting definition)"
+        ]
+      },
+      "NTU": {
+        "precise_description": "Number of Transfer Units, NTU = U*A/C_min, the dimensionless thermal size of the exchanger: overall conductance U*A (W/K) normalized by the minimum stream capacity rate C_min (W/K). Non-negative; effectiveness rises and saturates as NTU grows.",
+        "canonical_names": [
+          "Number of Transfer Units NTU",
+          "U*A/C_min"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the capacity ratio C* (this is the conductance-based size, not C_min/C_max)",
+          "not the overall heat transfer coefficient U (this is U*A/C_min, dimensionless)",
+          "not the conductance U*A in W/K (this is the dimensionless normalized form)",
+          "not effectiveness epsilon"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "dimensionless; practical exchangers NTU ~ 0.5-10"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "cryogenic recuperators can reach very high NTU approaching epsilon-\u003e1"
+        },
+        "invalid_conditions": [
+          "NTU \u003c 0 (negative conductance or capacity rate unphysical)"
+        ]
+      },
+      "flow_type": {
+        "precise_description": "String selector for the flow arrangement, either 'counterflow' (streams in opposite directions, highest effectiveness) or 'parallel' (cocurrent, lower effectiveness ceiling 1/(1+C*)). Determines which closed-form epsilon-NTU relation is evaluated.",
+        "canonical_names": [
+          "flow arrangement",
+          "flow configuration"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a crossflow or multipass-shell selector (only these two simple arrangements are supported)",
+          "not a numeric parameter",
+          "not a phase indicator"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "categorical: 'counterflow' or 'parallel'"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "default 'counterflow'"
+        },
+        "invalid_conditions": [
+          "any string other than 'counterflow' is treated as parallel (no crossflow support)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Steady-state operation with constant overall U and constant c_p, negligible axial conduction and external heat loss, and no phase change within either stream (except the C*-\u003e0 single-stream limit which represents one isothermal/phase-changing side).",
+        "binding": "soft",
+        "variables_bound": [
+          "NTU",
+          "C_ratio",
+          "flow_type"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume steady-state, constant-property, single-phase (or single isothermal side) heat exchange consistent with the epsilon-NTU method? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Capacity-rate ratio must lie in [0,1] since C_min is by definition the smaller capacity rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "C_ratio"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c= C_ratio \u003c= 1"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "NTU must be non-negative (conductance and capacity rates are positive).",
+        "binding": "hard",
+        "variables_bound": [
+          "NTU"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "NTU \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "C_ratio \u003c 1e-6 collapses to epsilon = 1 - exp(-NTU) (phase-change limit)",
+      "counterflow with |C_ratio-1| \u003c 1e-6 uses removable-singularity limit epsilon = NTU/(1+NTU)",
+      "NTU -\u003e 0 gives epsilon -\u003e 0",
+      "NTU -\u003e infinity gives epsilon -\u003e 1 (counterflow) or epsilon -\u003e 1/(1+C*) (parallel)",
+      "epsilon stays bounded in [0,1] for all valid inputs"
+    ]
+  },
+  {
+    "function_name": "ntu_heat_exchanger",
+    "function_context": "Computes the Number of Transfer Units NTU = U*A/C_min, the dimensionless thermal size of a heat exchanger, from the overall heat-transfer coefficient, total surface area, and minimum stream capacity rate.",
+    "params": {
+      "A_hx": {
+        "precise_description": "Total heat-transfer surface area between the two streams in square metres, referenced to the same side as U_overall (since U*A is the reference-independent invariant). The design lever for sizing: larger A raises U*A and NTU.",
+        "canonical_names": [
+          "heat transfer area A",
+          "surface area"
+        ],
+        "source_type": "defined",
+        "economic_type": "area",
+        "is_not": [
+          "not the cross-sectional flow area (this is the wetted heat-transfer surface)",
+          "not the frontal/face area of a coil",
+          "not the per-tube area (this is the total exchanger area)",
+          "not a fin-only area excluding the prime surface"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "m^2; from compact plate exchangers to large industrial units"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "microchannel devices to very large process exchangers"
+        },
+        "invalid_conditions": [
+          "A_hx \u003c= 0 (no surface, unphysical)"
+        ]
+      },
+      "C_min": {
+        "precise_description": "Minimum stream capacity rate C_min = min(C_hot, C_cold) with C = m_dot*c_p, in W/K. It is the limiting stream that bounds Q_max = C_min*(T_hot_in - T_cold_in) and serves as the denominator nondimensionalizing the conductance into NTU.",
+        "canonical_names": [
+          "minimum capacity rate C_min",
+          "(m_dot*cp)_min"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not C_max (this is the smaller of the two capacity rates)",
+          "not the mass flow rate alone (this is m_dot*c_p)",
+          "not the specific heat c_p (this includes the mass flow)",
+          "not a thermal conductance U*A despite sharing W/K units"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10000000,
+          "note": "W/K; depends on flow and fluid"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000000,
+          "note": "small lab loops to large power-plant streams"
+        },
+        "invalid_conditions": [
+          "C_min \u003c= 0 (zero or negative capacity rate gives division by zero / unphysical)"
+        ]
+      },
+      "U_overall": {
+        "precise_description": "Overall heat-transfer coefficient referenced to area A, in W/(m^2*K), combining both convective film coefficients, wall conduction, and fouling resistances in series via 1/U = 1/h_hot + t_wall/k_wall + 1/h_cold + R_fouling.",
+        "canonical_names": [
+          "overall heat transfer coefficient U",
+          "U-value"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not an individual film coefficient h (this is the combined overall U)",
+          "not the conductance U*A in W/K (this is per unit area)",
+          "not the thermal conductivity k of the wall material",
+          "not the fin-side coefficient alone"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "W/(m^2*K); gases ~10-50, liquids ~500-5000, phase change up to ~10000"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 100000,
+          "note": "insulating cases to liquid-metal/condensing extremes"
+        },
+        "invalid_conditions": [
+          "U_overall \u003c= 0 (negative conductance unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "A_hx must be referenced to the same side as U_overall so that the product U*A is the reference-independent conductance.",
+        "binding": "hard",
+        "variables_bound": [
+          "A_hx",
+          "U_overall"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer reference U and A to the same heat-transfer surface (consistent U*A invariant)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All inputs strictly positive; C_min nonzero to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "A_hx",
+          "C_min",
+          "U_overall"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "A_hx \u003e 0 and U_overall \u003e 0 and C_min \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "C_min -\u003e 0 produces NTU -\u003e infinity (division by zero)",
+      "U_overall or A_hx -\u003e 0 gives NTU -\u003e 0 (vanishing thermal size)",
+      "very large U*A relative to C_min gives high NTU and effectiveness approaching its ceiling"
+    ]
+  },
+  {
+    "function_name": "stefan_boltzmann_net_radiation",
+    "function_context": "Computes the net radiative heat flux exchanged between a gray opaque surface and large isothermal surroundings via the Stefan-Boltzmann T^4 law: q_net = epsilon*sigma*(T_surface^4 - T_surroundings^4).",
+    "params": {
+      "T_surface": {
+        "precise_description": "Absolute temperature of the emitting/receiving surface in kelvin, entering as the fourth power T_surface^4 to set the emitted blackbody-scaled flux. Must be on the absolute (kelvin) scale because the T^4 dependence makes a zero-offset scale mandatory.",
+        "canonical_names": [
+          "surface temperature T_s",
+          "T_surface"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the surroundings temperature (this is the surface itself)",
+          "not a Celsius value (must be absolute kelvin)",
+          "not the bulk fluid/ambient convective temperature T_inf",
+          "not an effective radiative coefficient"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 6000,
+          "note": "K; from cryogenic surfaces to incandescent filaments"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "plasma/reentry surfaces"
+        },
+        "invalid_conditions": [
+          "T_surface \u003c 0 (negative absolute temperature unphysical)"
+        ]
+      },
+      "T_surroundings": {
+        "precise_description": "Absolute temperature of the large surrounding enclosure or sky/space treated as an effective blackbody sink/source, in kelvin, entering as -T_surroundings^4 to give the absorbed/incoming flux. Use ~2.7 K for deep space or an effective sky temperature for a clear night.",
+        "canonical_names": [
+          "surroundings temperature T_surr",
+          "T_sky"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the surface temperature (this is the enclosure/sky)",
+          "not a Celsius value (must be absolute kelvin)",
+          "not the convective ambient T_inf (this is the radiative sink temperature)",
+          "not the surface's own temperature"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 6000,
+          "note": "K; deep space 2.7 K to furnace enclosures"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "high-temperature enclosures"
+        },
+        "invalid_conditions": [
+          "T_surroundings \u003c 0 (negative absolute temperature unphysical)"
+        ]
+      },
+      "epsilon": {
+        "precise_description": "Hemispherical total emissivity of the surface, dimensionless in [0,1]: the ratio of the surface's emissive power to a blackbody at the same temperature. By Kirchhoff's law it equals absorptivity for the gray-surface assumption and linearly scales the net flux.",
+        "canonical_names": [
+          "emissivity epsilon",
+          "hemispherical total emissivity"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Stefan-Boltzmann constant sigma (this is the surface property)",
+          "not a view/configuration factor (this is the radiative property)",
+          "not reflectivity (this is emissivity = 1 - reflectivity for opaque gray)",
+          "not transmissivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "dimensionless; 1 = blackbody, 0 = perfect reflector"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "polished metals ~0.02-0.1, oxidized/painted ~0.8-0.95"
+        },
+        "invalid_conditions": [
+          "epsilon \u003c 0 or epsilon \u003e 1 (outside physical emissivity range)"
+        ]
+      },
+      "sigma": {
+        "precise_description": "Stefan-Boltzmann constant in W*m^-2*K^-4, defaulting to 5.670374419e-8; the universal proportionality between blackbody emissive power and T^4, derived as 2*pi^5*k_B^4/(15*h^3*c^2). Rarely overridden, exposed for unit-system substitution.",
+        "canonical_names": [
+          "Stefan-Boltzmann constant sigma",
+          "sigma_SB"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "other",
+        "is_not": [
+          "not the emissivity epsilon (this is the universal constant)",
+          "not the Boltzmann constant k_B (this is the radiation constant)",
+          "not a surface property",
+          "not a view factor"
+        ],
+        "valid_range": {
+          "min": 5.670374419e-8,
+          "max": 5.670374419e-8,
+          "note": "W*m^-2*K^-4; physical constant"
+        },
+        "edge_range": {
+          "min": 5.670374419e-8,
+          "max": 5.670374419e-8,
+          "note": "fixed; only altered for unit-system experiments"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Surroundings are large/isothermal so they act as an effective blackbody enclosure with view factor unity from the surface; surface is gray, opaque, and diffuse.",
+        "binding": "soft",
+        "variables_bound": [
+          "T_surroundings",
+          "epsilon"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the surroundings as a large isothermal blackbody enclosure (view factor 1) with a gray diffuse surface? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperatures must be on the absolute kelvin scale and positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "T_surface",
+          "T_surroundings"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T_surface \u003e= 0 and T_surroundings \u003e= 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Emissivity bounded in [0,1].",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0 \u003c= epsilon \u003c= 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "T_surface = T_surroundings gives q_net = 0 (radiative equilibrium)",
+      "T_surface \u003c T_surroundings gives negative flux (net radiative heating)",
+      "epsilon = 0 gives zero flux (perfect reflector)",
+      "T -\u003e 0 K gives that term's contribution vanishing",
+      "large temperature differences amplified by fourth-power scaling"
+    ]
+  },
+  {
+    "function_name": "complex_potential_velocity",
+    "function_context": "Computes the 2D velocity vector (u,v) of an ideal potential flow from its complex potential w(z) by numerically differentiating w along the real axis: u = Re(dw/dz), v = -Im(dw/dz).",
+    "params": {
+      "h": {
+        "precise_description": "Initial adaptive finite-difference step length in metres for scipy.differentiate.derivative; the routine refines downward so the finest sampled step equals h. Smaller h sharpens resolution near singularities but risks round-off. Default 1e-7 m.",
+        "canonical_names": [
+          "step length h",
+          "finite-difference step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical flow length scale (this is a numerical differentiation step)",
+          "not the evaluation coordinate z",
+          "not a grid spacing for streamline tracing",
+          "not a tolerance"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 0.001,
+          "note": "m; small step for accurate derivative"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "very small risks round-off; large loses locality"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (step must be positive)"
+        ]
+      },
+      "w_func": {
+        "precise_description": "Callable returning the complex potential w(z) = phi + i*psi for complex argument z = x + i*y, where phi is the velocity potential and psi the stream function. Must be holomorphic (Cauchy-Riemann satisfying) near z; physical units of w are m^2/s (circulation/flux per unit length).",
+        "canonical_names": [
+          "complex potential w(z)",
+          "w = phi + i*psi"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the velocity field itself (this is the potential whose derivative gives velocity)",
+          "not the stream function psi alone (this is the full complex potential including phi)",
+          "not the velocity potential phi alone",
+          "the kinematic_viscosity label is spurious; w has units m^2/s but represents a flow potential, not a diffusivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "callable returning complex; w in m^2/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "must be analytic near z"
+        },
+        "invalid_conditions": [
+          "w_func not analytic at z (velocity ill-defined/path-dependent)",
+          "w_func returns non-finite values"
+        ]
+      },
+      "z": {
+        "precise_description": "Complex evaluation point z = x + i*y at which the local flow velocity is wanted; its real part x and imaginary part y are Cartesian coordinates in metres. The function differentiates along the real axis through this point at fixed y = Im(z).",
+        "canonical_names": [
+          "complex coordinate z",
+          "z = x + i*y"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the velocity (this is the spatial location)",
+          "not a real scalar (this is a complex coordinate)",
+          "not the complex velocity dw/dz (this is the point of evaluation)",
+          "not a step length"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "complex; x and y in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "avoid coincidence with flow singularities (sources, vortices)"
+        },
+        "invalid_conditions": [
+          "z coincident with a singularity of w (source/sink/vortex core) where velocity diverges"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Flow is steady, 2D, incompressible, inviscid, and irrotational (Euler/Laplace regime); viscosity, boundary layers, separation, compressibility, and 3D effects are excluded.",
+        "binding": "soft",
+        "variables_bound": [
+          "w_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume 2D incompressible inviscid irrotational potential flow (holomorphic complex potential)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "w_func must be holomorphic (satisfy Cauchy-Riemann) in a neighborhood of z so dw/dz is path-independent and the (u,v) extraction is valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "w_func",
+          "z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the complex potential analytic at the evaluation point so the complex derivative is well defined? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "z at a flow singularity (source, sink, vortex) gives divergent or non-finite velocity, triggering the safe-derivative fallback",
+      "stagnation point gives (u,v) = (0,0)",
+      "too-small h risks round-off error; too-large h loses spatial locality",
+      "non-analytic w gives spurious velocity since Cauchy-Riemann assumption breaks"
+    ]
+  },
+  {
+    "function_name": "fin_efficiency_uniform",
+    "function_context": "Computes the fin efficiency eta_f = tanh(mL)/(mL) for a straight uniform-cross-section fin with an adiabatic tip, the ratio of actual fin heat dissipation to the ideal isothermal-fin maximum.",
+    "params": {
+      "L_fin": {
+        "precise_description": "Fin length L in metres from the base (x=0 at T_b) to the tip (x=L): the conduction path length of the extended surface. For a convecting (non-insulated) tip, pass the corrected length L_c = L + A_c/P. Combines with m_fin to form the fin number mL.",
+        "canonical_names": [
+          "fin length L",
+          "corrected length L_c"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the corrected length unless explicitly substituted (this is the base-to-tip length)",
+          "not the fin thickness or cross-section dimension",
+          "not the wetted perimeter P",
+          "not a characteristic conduction-convection ratio"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "m; typical fins millimetres to tens of cm"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 10,
+          "note": "micro-fins to large industrial fins"
+        },
+        "invalid_conditions": [
+          "L_fin \u003c= 0 (no fin, division by zero in mL)"
+        ]
+      },
+      "m_fin": {
+        "precise_description": "Fin parameter m = sqrt(h*P/(k*A_c)) in inverse metres: the inverse thermal decay length of the excess-temperature profile along a uniform-cross-section fin. Grows with convective coupling (h, perimeter P) and shrinks with conductive capacity (conductivity k, area A_c).",
+        "canonical_names": [
+          "fin parameter m",
+          "sqrt(h*P/(k*A_c))"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the fin length L (this is the inverse decay length m^-1)",
+          "not a wavenumber of an oscillatory wave despite the m^-1 unit (this is a real decay rate)",
+          "not the heat transfer coefficient h alone",
+          "not the Biot number directly"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "m^-1; depends on h, P, k, A_c"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "highly conductive thick fins to thin low-k fins"
+        },
+        "invalid_conditions": [
+          "m_fin \u003c= 0 (negative or zero gives unphysical/division-by-zero in mL)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "1D steady fin conduction with uniform cross-section, constant h and k, base at fixed T_b, and adiabatic (insulated) tip (or corrected length used to approximate tip convection).",
+        "binding": "soft",
+        "variables_bound": [
+          "L_fin",
+          "m_fin"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a straight uniform-cross-section fin with adiabatic tip under 1D steady conduction-convection? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both inputs strictly positive so mL \u003e 0 and the tanh(mL)/mL ratio is well defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "L_fin",
+          "m_fin"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L_fin \u003e 0 and m_fin \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "mL -\u003e 0 gives eta_f -\u003e 1 (nearly isothermal fin) but exact mL = 0 gives 0/0 (division by zero)",
+      "mL \u003e\u003e 1 gives eta_f ~ 1/(mL) -\u003e 0 (long/thin/low-k fin, tip ineffective)",
+      "eta_f bounded in (0,1] for all positive finite mL",
+      "very large mL underflows tanh to 1 giving eta_f ~ 1/mL"
+    ]
+  },
+  {
+    "function_name": "dittus_boelter_nusselt",
+    "function_context": "Computes the average Nusselt number for fully-developed turbulent forced convection in a smooth circular tube via the Dittus-Boelter correlation Nu = 0.023*Re^0.8*Pr^n, with n=0.4 for heating and n=0.3 for cooling.",
+    "params": {
+      "Pr": {
+        "precise_description": "Prandtl number Pr = nu/alpha = mu*cp/k, the dimensionless ratio of momentum diffusivity to thermal diffusivity (velocity-to-thermal boundary-layer thickness ratio), evaluated at the bulk mean temperature. Enters as Pr^n. Valid 0.6 \u003c Pr \u003c 160.",
+        "canonical_names": [
+          "Prandtl number Pr",
+          "nu/alpha"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Reynolds number Re (this is the momentum/thermal diffusivity ratio)",
+          "not the Nusselt number (this is an input fluid property group)",
+          "not the Peclet number Pe = Re*Pr",
+          "excludes liquid-metal values Pr\u003c\u003c1 (correlation invalid)"
+        ],
+        "valid_range": {
+          "min": 0.6,
+          "max": 160,
+          "note": "dimensionless; gases ~0.7, water 2-7, oils \u003e100"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 200,
+          "note": "near-limit fluids with degraded accuracy"
+        },
+        "invalid_conditions": [
+          "Pr \u003c= 0 (unphysical)",
+          "Pr \u003c\u003c 1 liquid metals (correlation does not apply)"
+        ]
+      },
+      "Re": {
+        "precise_description": "Reynolds number Re = rho*u*D/mu = u*D/nu based on tube inside diameter D and bulk mean velocity u, the dimensionless ratio of inertial to viscous momentum transport. Sets turbulence intensity and the dominant Re^0.8 scaling. Must exceed ~10000 for validity.",
+        "canonical_names": [
+          "Reynolds number Re",
+          "rho*u*D/mu"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Prandtl number (this is the inertia/viscosity ratio)",
+          "not the Nusselt number (this is an input)",
+          "not based on length L (this uses tube diameter D as the length scale)",
+          "transitional 2300\u003cRe\u003c10000 use is unreliable"
+        ],
+        "valid_range": {
+          "min": 10000,
+          "max": 5000000,
+          "note": "dimensionless; turbulent fully-developed pipe flow"
+        },
+        "edge_range": {
+          "min": 4000,
+          "max": 10000000,
+          "note": "4000-10000 cautioned; very high Re for high-pressure flows"
+        },
+        "invalid_conditions": [
+          "Re \u003c= 0 (unphysical)",
+          "Re \u003c 2300 laminar (correlation invalid)"
+        ]
+      },
+      "heating": {
+        "precise_description": "Boolean direction flag selecting the Prandtl exponent: True when the fluid is being HEATED (T_wall \u003e T_bulk) giving n=0.4, False when COOLED (T_wall \u003c T_bulk) giving n=0.3. Encodes the heating/cooling asymmetry of near-wall property variation. Default True.",
+        "canonical_names": [
+          "heating flag",
+          "heating direction"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a temperature value (this is a boolean direction flag)",
+          "not a heat flux sign in W/m^2",
+          "not the wall-to-bulk temperature difference magnitude",
+          "not a phase-change indicator"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean: True (heating, n=0.4) or False (cooling, n=0.3)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "default True"
+        },
+        "invalid_conditions": [
+          "non-boolean values are coerced (anything truthy = heating)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Hydrodynamically and thermally fully-developed turbulent flow (Re \u003e 10000), 0.6 \u003c Pr \u003c 160, L/D \u003e 10, smooth circular tube, constant properties at bulk mean temperature, small-to-moderate wall-bulk temperature difference.",
+        "binding": "soft",
+        "variables_bound": [
+          "Re",
+          "Pr"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict to fully-developed turbulent smooth-tube flow with Re\u003e10000, 0.6\u003cPr\u003c160, and moderate wall-bulk dT (Dittus-Boelter validity)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Turbulent regime requires Re above ~10000; liquid-metal Prandtl numbers (Pr\u003c\u003c1) are excluded.",
+        "binding": "soft",
+        "variables_bound": [
+          "Re",
+          "Pr"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Re \u003e 10000 and 0.6 \u003c= Pr \u003c= 160"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Re and Pr must be positive for the power-law to yield a physical positive Nusselt number.",
+        "binding": "hard",
+        "variables_bound": [
+          "Re",
+          "Pr"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Re \u003e 0 and Pr \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "Re -\u003e 0 or Pr -\u003e 0 gives Nu -\u003e 0 (no convective enhancement, but correlation invalid there)",
+      "transitional 2300\u003cRe\u003c10000 gives unreliable results",
+      "very high Re gives large Nu scaling as Re^0.8",
+      "heating vs cooling produces a modest difference via n=0.4 vs n=0.3",
+      "errors up to +/-25% even within nominal validity range"
+    ]
+  }
+]

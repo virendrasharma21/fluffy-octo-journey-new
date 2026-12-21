@@ -1,0 +1,681 @@
+[
+  {
+    "function_name": "susceptibility_from_correlation",
+    "function_context": "Computes the static susceptibility chi via the fluctuation-response relation chi = (1/(k_B*T)) * INT G(r) d^d r, by radial quadrature of a supplied connected two-point correlation function (or by dividing a pre-integrated scalar by k_B*T).",
+    "params": {
+      "G_of_r": {
+        "precise_description": "The connected equal-time two-point correlation function G(r) = \u003cdelta phi(0) delta phi(r)\u003e of the order parameter, supplied either as a callable r-\u003eG(r) (r in metres) for radial quadrature, or as a pre-integrated scalar equal to INT G(r) d^d r. As a fluctuation amplitude it is typically dimensionless or in order-parameter-squared units; its decay scale is the correlation length xi.",
+        "canonical_names": [
+          "connected correlation function G(r)",
+          "pair correlation function",
+          "two-point correlator \u003cdelta phi(0) delta phi(r)\u003e"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the disconnected/full correlator \u003cphi(0)phi(r)\u003e (the background/mean-squared part is subtracted)",
+          "not the Fourier-space structure factor S(k) (this is the real-space G(r))",
+          "not the structure factor at k=0 already integrated (when callable, the integral is performed here)",
+          "not the radial distribution function g(r) of a liquid (that is normalized to 1 at infinity; this is the connected fluctuation correlator decaying to 0)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "fluctuation correlator; positive near the origin for a ferromagnet, must decay to zero at large r"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "may be negative at intermediate r (e.g. antiferromagnetic/staggered correlations); must remain integrable"
+        },
+        "invalid_conditions": [
+          "non-integrable G(r) (does not decay, infinite integral) at exactly T_c",
+          "callable returning NaN/inf",
+          "negative correlation length implied (growing exponential)"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute thermodynamic temperature in kelvin, appearing as the 1/(k_B*T) prefactor that converts integrated thermal fluctuations into linear response. It sets the energy scale k_B*T and is the control parameter swept toward the critical temperature T_c.",
+        "canonical_names": [
+          "absolute temperature T",
+          "thermodynamic temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the critical temperature T_c (this is the current sweep temperature)",
+          "not the reduced temperature t=(T-T_c)/T_c",
+          "not a kinetic energy or period despite the symbol T"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000000,
+          "note": "positive absolute temperature in kelvin"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000,
+          "note": "ultracold to plasma-scale temperatures"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0 (division by zero / negative absolute temperature)"
+        ]
+      },
+      "dim": {
+        "precise_description": "Spatial dimensionality d of the system, restricted to 2 or 3, selecting the angular/surface-area Jacobian of the radial integral (4*pi*r^2 dr for d=3, 2*pi*r dr for d=2). It also fixes the critical universality class.",
+        "canonical_names": [
+          "spatial dimension d",
+          "dimensionality"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of spin components (order-parameter dimension n)",
+          "not the lattice coordination number z",
+          "not a continuous parameter (only integer 2 or 3 accepted)"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 3,
+          "note": "only d=2 or d=3 are supported"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 3,
+          "note": "no other values valid"
+        },
+        "invalid_conditions": [
+          "dim not in {2,3} raises ValueError",
+          "non-integer dimensionality"
+        ]
+      },
+      "r_max": {
+        "precise_description": "Upper radial cutoff in metres for the spatial integral; if None it is auto-estimated from the surface-area-weighted integrand's peak and exponential decay scale (integrating to ~60x the decay radius). Supply explicitly to truncate the tail or enforce a physical box size.",
+        "canonical_names": [
+          "radial integration cutoff r_max",
+          "upper integration bound"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the correlation length xi (it is a multiple of the decay scale, typically \u003e\u003e xi)",
+          "not the lattice spacing or microscopic cutoff",
+          "not a lower bound (lower limit is 0)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 100,
+          "note": "metres; should exceed several correlation lengths"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 10000,
+          "note": "sub-picometre to large box; None triggers auto-estimation"
+        },
+        "invalid_conditions": [
+          "r_max \u003c= 0",
+          "r_max smaller than the correlation length (truncates the integral, underestimates chi)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "System is in thermal equilibrium and the linear-response (small-field) regime applies, so the fluctuation-dissipation theorem links chi to integrated fluctuations.",
+        "binding": "hard",
+        "variables_bound": [
+          "G_of_r",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume thermal equilibrium and small-field linear response (fluctuation-dissipation regime)? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Spatial isotropy and homogeneity so the d-dimensional integral reduces to a radial quadrature with surface-area weight.",
+        "binding": "hard",
+        "variables_bound": [
+          "G_of_r",
+          "dim"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an isotropic, homogeneous correlation function depending only on r=|r|? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The correlation function must be integrable (finite away from T_c); the integral diverges exactly at the critical point.",
+        "binding": "hard",
+        "variables_bound": [
+          "G_of_r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is G(r) integrable over d-dimensional space (decays fast enough)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature must be strictly positive for the 1/(k_B*T) prefactor.",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "At T-\u003eT_c (xi-\u003einfinity) G(r) becomes non-integrable and chi diverges (chi ~ |t|^-gamma)",
+      "If the integrand peak is zero (G identically zero) the function returns 0.0",
+      "T-\u003e0 makes the 1/(k_B*T) prefactor blow up",
+      "If r_max truncates before the tail decays, chi is underestimated",
+      "Pre-integrated scalar path bypasses quadrature and just divides by k_B*T"
+    ]
+  },
+  {
+    "function_name": "correlation_length_from_ornstein",
+    "function_context": "Extracts the Ornstein-Zernike correlation length xi from the low-k curvature of a supplied static structure factor callable G(k) (via curve_fit and finite-difference cross-check), or in legacy scalar mode inverts a supplied inverse correlation length kappa_oz to give xi = 1/kappa_oz.",
+    "params": {
+      "chi_0": {
+        "precise_description": "In primary mode this is the static structure factor / Fourier pair-correlation function G(k) supplied as a callable of wavevector magnitude k (in 1/m); the routine reads chi_0 = G(0) and extracts xi from the low-k Lorentzian curvature. In legacy scalar mode it is instead the numerical zero-k susceptibility chi_0 = G(0) itself.",
+        "canonical_names": [
+          "static structure factor G(k)",
+          "Fourier pair correlation function",
+          "zero-k susceptibility chi_0 = G(0)"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the real-space correlation function G(r) (this is its Fourier transform)",
+          "not the correlation length itself (xi is the output)",
+          "not the inverse correlation length kappa_oz (that is the separate legacy argument)",
+          "not the scattered intensity I(q) directly (S(q) is proportional but here treated as G(k))"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "G(k) positive, peaked at k=0 with Lorentzian decay; arbitrary scattering/susceptibility units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "very large G(0) near criticality (diverging susceptibility)"
+        },
+        "invalid_conditions": [
+          "G(k) not peaked at k=0 / non-Lorentzian curvature giving negative xi^2",
+          "G(0)=0 causing division by zero",
+          "non-positive structure factor"
+        ]
+      },
+      "kappa_oz": {
+        "precise_description": "The Ornstein-Zernike inverse correlation length kappa_oz = 1/xi in units of 1/m, used only in legacy scalar mode where it is directly inverted to give xi. Left as None when chi_0 is a callable G(k).",
+        "canonical_names": [
+          "inverse correlation length kappa = 1/xi",
+          "OZ screening wavenumber"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the correlation length xi (it is its reciprocal)",
+          "not a wavevector probe k (this is a fixed screening length)",
+          "not the susceptibility chi_0",
+          "not the Lorentzian HWHM in real units unless scaled"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "positive inverse length in 1/m"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "kappa-\u003e0 means diverging xi (criticality)"
+        },
+        "invalid_conditions": [
+          "kappa_oz \u003c= 0 (non-physical or division issues)",
+          "kappa_oz None when in legacy scalar mode (raises ValueError)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Structure factor obeys the pure Ornstein-Zernike Lorentzian form G(k) = chi_0/(1 + k^2 xi^2), i.e. mean-field/Gaussian critical correlations with Fisher exponent eta=0.",
+        "binding": "soft",
+        "variables_bound": [
+          "chi_0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the Ornstein-Zernike Lorentzian form (eta=0, 1/G linear in k^2)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The probe scale h is chosen so samples lie deep in the small-k parabolic regime (k^2 xi^2 ~ 0.01); extraction valid only in the low-k limit.",
+        "binding": "hard",
+        "variables_bound": [
+          "chi_0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the curvature extracted in the small-k (k*xi \u003c\u003c 1) limit? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Curvature must be negative (G decreasing at k=0) so xi^2 \u003e 0 is real.",
+        "binding": "hard",
+        "variables_bound": [
+          "chi_0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the fitted xi^2 non-negative (real correlation length)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "At criticality xi-\u003einfinity and the Lorentzian narrows to zero width",
+      "G(0)=0 causes division by zero in 1/G",
+      "Non-OZ shapes (eta != 0) bias xi and make fit and finite-difference disagree",
+      "Legacy mode with kappa_oz=0 gives infinite xi; kappa_oz None raises ValueError",
+      "Negative fitted xi^2 yields NaN under the sqrt"
+    ]
+  },
+  {
+    "function_name": "mf_tc_fn",
+    "function_context": "Computes the mean-field (Weiss) Curie temperature Tc of a spin-S Heisenberg ferromagnet by symbolically differentiating the Brillouin function to get B_S'(0)=(S+1)/(3S) and root-finding the self-consistency bifurcation, giving k_B Tc = z J S(S+1)/3.",
+    "params": {
+      "J": {
+        "precise_description": "Nearest-neighbour exchange coupling energy in joules, in the convention H = -J sum_\u003cij\u003e S_i.S_j, so J\u003e0 is ferromagnetic and J\u003c0 antiferromagnetic. Tc is directly proportional to J.",
+        "canonical_names": [
+          "exchange coupling J",
+          "Heisenberg exchange constant"
+        ],
+        "source_type": "measured",
+        "economic_type": "energy",
+        "is_not": [
+          "not the dimensionless coupling J/k_B in kelvin (this carries SI joules)",
+          "not the total angular momentum quantum number J (that is spin S here)",
+          "not the Weiss molecular-field constant lambda",
+          "not a per-bond energy already summed over z neighbours"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e-18,
+          "note": "joules; ferromagnetic J\u003e0 needed for positive Tc"
+        },
+        "edge_range": {
+          "min": -1e-18,
+          "max": 1e-18,
+          "note": "J\u003c0 (antiferromagnetic) gives negative Tc / no FM ordering in this formula"
+        },
+        "invalid_conditions": [
+          "J\u003c=0 produces non-positive Tc bracket and brentq may fail (formula assumes ferromagnetic J\u003e0)"
+        ]
+      },
+      "S": {
+        "precise_description": "Spin quantum number of each magnetic moment (dimensionless, e.g. 1/2, 1, 3/2). It selects the Brillouin function B_S whose zero-argument slope (S+1)/(3S) controls the bifurcation, giving Tc proportional to S(S+1).",
+        "canonical_names": [
+          "spin quantum number S",
+          "spin magnitude"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the entropy (despite symbol S)",
+          "not the z-projection \u003cS_z\u003e or reduced magnetization m",
+          "not the number of spins or sites",
+          "not the spin-component count n of the order parameter"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 10,
+          "note": "half-integer or integer spin values; default 1/2"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 100,
+          "note": "large-S (classical-spin) limit"
+        },
+        "invalid_conditions": [
+          "S\u003c=0 (no spin / division by 3S in slope)",
+          "non-half-integer values are mathematically accepted but unphysical for a quantum spin"
+        ]
+      },
+      "z": {
+        "precise_description": "Lattice coordination number, the number of nearest neighbours each spin exchange-couples to (dimensionless integer, e.g. 6 for simple cubic, 8 for bcc, 12 for fcc). It sets the Weiss molecular-field strength so Tc scales linearly with z.",
+        "canonical_names": [
+          "coordination number z",
+          "number of nearest neighbours"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the dynamic critical exponent z",
+          "not a spatial coordinate",
+          "not the spatial dimension d (a fcc has z=12 in d=3)",
+          "not the total number of lattice sites"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 12,
+          "note": "physical coordination numbers for common lattices"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100,
+          "note": "z-\u003einfinity is the exact mean-field limit"
+        },
+        "invalid_conditions": [
+          "z\u003c=0 (no neighbours, Tc-\u003e0)",
+          "non-integer z (unphysical lattice)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Mean-field (Weiss molecular-field) approximation: spin fluctuations and correlations are neglected; exact only as z or spatial dimension -\u003e infinity, and overestimates true Tc.",
+        "binding": "soft",
+        "variables_bound": [
+          "z",
+          "J",
+          "S"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat Tc as a mean-field (Weiss) estimate that overestimates the true ordering temperature? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Predicts a continuous second-order transition with finite Tc even in 1D/2D, violating Mermin-Wagner for continuous symmetry; result is unphysical in low dimensions.",
+        "binding": "soft",
+        "variables_bound": [
+          "z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer note that mean-field gives a finite Tc even where Mermin-Wagner forbids order (low d)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Ferromagnetic coupling J\u003e0 required for a positive bracketing Tc; the root-find brackets [T_scale*1e-4, T_scale*1e4] assume positive T_scale.",
+        "binding": "hard",
+        "variables_bound": [
+          "J",
+          "z",
+          "S"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "J \u003e 0 and z \u003e 0 and S \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "S-\u003einfinity recovers the classical-spin Langevin limit with slope-\u003e 1/3",
+      "z-\u003einfinity is the exact mean-field limit",
+      "J-\u003e0 or z-\u003e0 gives Tc-\u003e0 (no ordering)",
+      "J\u003c0 gives negative T_scale and brentq bracket fails (use the Neel-temperature analogue instead)",
+      "S=1/2 gives Tc = 3 z J/(4 k_B) since S(S+1)=3/4"
+    ]
+  },
+  {
+    "function_name": "slowing_fn",
+    "function_context": "Computes the diverging critical relaxation time tau = tau0 * |t|^(-z_dyn) describing critical slowing down of order-parameter fluctuations near a continuous phase transition, with z_dyn the effective slowing-down exponent (the Z*nu combination).",
+    "params": {
+      "t_red": {
+        "precise_description": "Reduced temperature magnitude |t| = |T - Tc|/Tc, dimensionless and positive on both sides of Tc. It measures fractional distance from the critical point; t_red-\u003e0 at criticality (tau-\u003einfinity) and t_red of order 1 marks the edge of the asymptotic scaling region.",
+        "canonical_names": [
+          "reduced temperature magnitude |t|",
+          "|T-Tc|/Tc"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute temperature T (this is the normalized distance from Tc)",
+          "not the signed reduced temperature (absolute value used; sign of approach is lost)",
+          "not the critical temperature Tc itself",
+          "not the correlation length"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.1,
+          "note": "small positive value; power law valid only for |t| \u003c\u003c 1"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "deep critical region down to finite-size rounding limits"
+        },
+        "invalid_conditions": [
+          "t_red \u003c= 0 (division by zero / undefined power; at t=0 tau is formally infinite)",
+          "t_red \u003e\u003e 1 outside asymptotic scaling region (power law invalid)"
+        ]
+      },
+      "tau0": {
+        "precise_description": "Microscopic non-critical characteristic time setting the prefactor and units of tau, the bare relaxation/attempt time of a single fluctuation far from criticality (phonon period, spin-flip time, molecular relaxation time), in seconds. It is the value tau would take at |t|=1 and is regular across the transition.",
+        "canonical_names": [
+          "microscopic relaxation time tau0",
+          "bare attempt time"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the diverging critical relaxation time tau (that is the output)",
+          "not a correlation length",
+          "not a period of an applied AC field",
+          "not the dynamic exponent"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "seconds; microscopic timescales (fs to molecular)"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1000,
+          "note": "sub-femtosecond to macroscopic relaxation"
+        },
+        "invalid_conditions": [
+          "tau0 \u003c= 0 (non-physical negative or zero relaxation time)"
+        ]
+      },
+      "z_dyn": {
+        "precise_description": "Effective dynamic slowing-down exponent, the directly measured combination Z*nu of the dynamic critical exponent Z and static correlation-length exponent nu, dimensionless and positive. It governs how steeply tau diverges; it is universality-class dependent (e.g. model A) and enters as the negative power on t_red.",
+        "canonical_names": [
+          "dynamic slowing-down exponent z*nu",
+          "effective dynamic exponent"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the pure dynamic critical exponent Z alone (this is the product Z*nu)",
+          "not the static correlation-length exponent nu alone",
+          "not the coordination number z",
+          "not the spatial dimension"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 5,
+          "note": "typical Z*nu for relaxational universality classes"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 10,
+          "note": "unusual or strongly-slowed dynamics"
+        },
+        "invalid_conditions": [
+          "z_dyn \u003c= 0 (no divergence / tau would shrink toward Tc, unphysical for critical slowing down)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Power law holds only in the asymptotic critical region |t| \u003c\u003c 1; breaks down in the mean-field/Gaussian regime far from Tc, under finite-size rounding, or with quenched-disorder/Griffiths effects.",
+        "binding": "soft",
+        "variables_bound": [
+          "t_red"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict the power law to the asymptotic critical region |t| \u003c\u003c 1? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Applies to relaxational (overdamped) dynamic universality classes (Hohenberg-Halperin model A/B/C) where dynamic scaling tau ~ xi^Z holds.",
+        "binding": "soft",
+        "variables_bound": [
+          "z_dyn"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume relaxational dynamic-scaling (tau ~ xi^Z) universality? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Reduced temperature must be strictly positive for the negative power to be finite.",
+        "binding": "hard",
+        "variables_bound": [
+          "t_red"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "t_red \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "t_red-\u003e0 gives tau-\u003einfinity (critical slowing down, freeze-out)",
+      "t_red=1 returns tau=tau0",
+      "t_red\u003c0 raises a domain error in the fractional power (absolute value expected before call)",
+      "z_dyn=0 gives tau=tau0 with no divergence",
+      "Large z_dyn makes tau extremely sensitive near Tc"
+    ]
+  },
+  {
+    "function_name": "ising_critical_exponent_2d_exact",
+    "function_context": "Returns the exact set of six critical exponents (alpha, beta, gamma, delta, nu, eta) of the 2D nearest-neighbour zero-field Ising model from Onsager/Yang exact solutions.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Values are exact only for the two-dimensional, nearest-neighbour, zero-external-field Ising universality class (square-lattice scalar Z2 order parameter); not the 3D Ising, mean-field, or other universality class.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat these exponents as exact for the 2D (d=2) Ising universality class specifically, not 3D or mean-field? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "The exponents satisfy all scaling and hyperscaling relations exactly: Rushbrooke alpha+2beta+gamma=2, Widom gamma=beta(delta-1), Fisher gamma=nu(2-eta), Josephson nu*d=2-alpha with d=2.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect the exact scaling relations (Rushbrooke/Widom/Fisher/Josephson) among the exponents? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "alpha=0 denotes a logarithmic specific-heat divergence C ~ -ln|t|, not a finite cusp or absence of singularity.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer interpret alpha=0 as a logarithmic divergence rather than a finite/no singularity? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "alpha=0 corresponds to logarithmic (not power-law) specific-heat divergence",
+      "Only two exponents are independent (e.g. nu and eta); the rest follow from scaling",
+      "Values are exact rationals/integers, not approximations, and serve as benchmark ground-truth"
+    ]
+  },
+  {
+    "function_name": "critical_opalescence",
+    "function_context": "Returns a boolean visibility flag for critical opalescence, True when the correlation length xi exceeds the probe wavelength (xi \u003e wavelength), marking the onset of strong forward light scattering near a continuous critical point.",
+    "params": {
+      "wavelength": {
+        "precise_description": "Wavelength lambda of the probing light (or radiation) in metres, typically visible light in the medium (a few hundred nm). It sets the optical length scale (dominant scattering wavevector q ~ 2*pi/lambda) against which xi is compared.",
+        "canonical_names": [
+          "probe wavelength lambda",
+          "optical wavelength"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the correlation length xi (the other operand)",
+          "not the scattering wavevector q=2*pi/lambda",
+          "not a de Broglie wavelength of particles (this is the EM probe wavelength)",
+          "not the wavelength in vacuum vs medium ambiguity resolved here as in-medium"
+        ],
+        "valid_range": {
+          "min": 3.8e-7,
+          "max": 7.5e-7,
+          "note": "visible light wavelengths in metres"
+        },
+        "edge_range": {
+          "min": 1e-11,
+          "max": 0.001,
+          "note": "X-ray/neutron to microwave probes"
+        },
+        "invalid_conditions": [
+          "wavelength \u003c= 0 (non-physical)"
+        ]
+      },
+      "xi": {
+        "precise_description": "Correlation length xi of the order-parameter fluctuations in metres, the characteristic spatial range over which density/composition/spin fluctuations are correlated (Ornstein-Zernike form). It diverges on approach to the critical point as xi ~ xi_0 |T-Tc|^(-nu).",
+        "canonical_names": [
+          "correlation length xi",
+          "fluctuation correlation length"
+        ],
+        "source_type": "derived",
+        "economic_type": "length",
+        "is_not": [
+          "not the probe wavelength lambda (the other operand)",
+          "not the inverse correlation length kappa=1/xi",
+          "not the lattice/molecular size or mean free path",
+          "not the correlation length amplitude xi_0"
+        ],
+        "valid_range": {
+          "min": 1e-10,
+          "max": 0.001,
+          "note": "molecular scale up to macroscopic near criticality"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "diverging xi very close to Tc"
+        },
+        "invalid_conditions": [
+          "xi \u003c= 0 (non-physical correlation length)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Heuristic geometric criterion (xi \u003e lambda) for opalescence visibility; the underlying physics assumes Ornstein-Zernike S(q)=S(0)/(1+q^2 xi^2) near a continuous critical point with diverging compressibility/susceptibility.",
+        "binding": "soft",
+        "variables_bound": [
+          "xi",
+          "wavelength"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat xi \u003e lambda as a heuristic onset criterion for critical opalescence (Ornstein-Zernike strong scattering)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Both xi and wavelength must be expressed in the same length units (metres) for the comparison to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "xi",
+          "wavelength"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are xi and wavelength compared in the same length units? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "System is near a continuous (second-order) critical point so that xi can diverge and forward scattering I(0) ~ xi^2 grows.",
+        "binding": "soft",
+        "variables_bound": [
+          "xi"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume proximity to a continuous critical point where xi diverges? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "xi exactly equal to wavelength returns False (strict greater-than)",
+      "xi-\u003einfinity (at Tc) always True (strong opalescence)",
+      "xi \u003c\u003c lambda far from Tc returns False (transparent fluid)",
+      "Comparison is unit-sensitive: mismatched units give a meaningless boolean"
+    ]
+  }
+]

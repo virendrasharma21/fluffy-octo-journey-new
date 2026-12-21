@@ -1,0 +1,195 @@
+{
+  "version": "1.0.0",
+  "description": "TRACER-KB Ghost Protocol pipeline manifest. Declares every pass's preconditions (files/tables that must exist) and postconditions (minimum row counts). Used by pipeline_gate.py to enforce execution order and validate outputs.",
+  "passes": {
+    "a1": {
+      "name": "constraint_graph_builder",
+      "description": "Go: extract all 8 node types + 12 edge types from IR + enrichment",
+      "command": "cd go/tracer_kb && go run ./cmd/constraint_graph --ir ../../data/graph/finance_graph_ir.json --enrichment ../../variable_enrichment_with_rag.json --output ../../constraint_graph_ir.json",
+      "requires_files": [
+        "data/graph/finance_graph_ir.json",
+        "variable_enrichment_with_rag.json"
+      ],
+      "produces_files": ["constraint_graph_ir.json"],
+      "postcondition": "constraint_graph_ir.json exists"
+    },
+    "a2": {
+      "name": "rust_analyze",
+      "description": "Rust v1.5.0: SCC orbits, eigenvector, harmonic, k-core, Burt brokerage, D_C score",
+      "command": "cargo run --bin finance_graph_analyze -- data/graph/finance_graph_ir.json variable_enrichment_with_rag.json data/graph/finance_graph_analyzed.json",
+      "requires_files": [
+        "data/graph/finance_graph_ir.json",
+        "variable_enrichment_with_rag.json"
+      ],
+      "produces_files": ["data/graph/finance_graph_analyzed.json"],
+      "postcondition": "data/graph/finance_graph_analyzed.json exists"
+    },
+    "a3": {
+      "name": "enrichment_bridge",
+      "description": "Go: map variable_enrichment_with_rag.json → enriched_graph.json, fix viewer panel fields",
+      "command": "cd go/tracer_kb && go run ./cmd/enrichment_bridge --enrichment ../../variable_enrichment_with_rag.json --ir ../../data/graph/finance_graph_ir.json --output ../../data/enriched/enriched_graph.json",
+      "requires_files": [
+        "variable_enrichment_with_rag.json",
+        "data/graph/finance_graph_ir.json"
+      ],
+      "produces_files": ["data/enriched/enriched_graph.json"],
+      "postcondition": "data/enriched/enriched_graph.json exists"
+    },
+    "p0": {
+      "name": "build_vector_store",
+      "description": "Python: build LanceDB with all 8 tables and embeddings",
+      "command": "python3 scripts/build_vector_store.py",
+      "requires_files": [
+        "rag_index.json",
+        "data/graph/finance_graph_ir.json",
+        "variable_enrichment_with_rag.json"
+      ],
+      "requires_tables": [],
+      "produces_tables": ["chunks", "functions", "variables", "params"],
+      "postcondition_table_min_rows": {
+        "chunks": 2000,
+        "functions": 800,
+        "variables": 1000,
+        "params": 2000
+      }
+    },
+    "p1": {
+      "name": "citation_grounding",
+      "description": "Python: per-param citation grounding from RAG → citations + params tables",
+      "command": "python3 scripts/ghost_protocol.py --pass 1",
+      "requires_files": ["variable_enrichment_with_rag.json"],
+      "requires_tables": ["chunks", "functions"],
+      "produces_tables": ["citations", "params"],
+      "postcondition_table_min_rows": {
+        "citations": 1
+      }
+    },
+    "p2": {
+      "name": "ghost_node_discovery",
+      "description": "Python: LLM discovers ghost nodes per domain batch",
+      "command": "python3 scripts/ghost_protocol.py --pass 2",
+      "requires_files": [
+        "variable_enrichment_with_rag.json",
+        "batch_queries.json"
+      ],
+      "requires_tables": ["chunks"],
+      "produces_tables": ["ghost_nodes"],
+      "produces_files": ["data/ghost_enrichment/ghost_nodes.json"],
+      "postcondition_table_min_rows": {
+        "ghost_nodes": 10
+      }
+    },
+    "p3": {
+      "name": "term_disambiguation",
+      "description": "Python: cluster top-collision params into TERM_DISTINCTION nodes",
+      "command": "python3 scripts/ghost_protocol.py --pass 3",
+      "requires_files": ["variable_enrichment_with_rag.json"],
+      "requires_tables": ["chunks", "params"],
+      "produces_files": ["data/ghost_enrichment/disambiguation.json"],
+      "produces_tables": [],
+      "postcondition": "data/ghost_enrichment/disambiguation.json exists"
+    },
+    "p4": {
+      "name": "qa_grounding",
+      "description": "Python: compute per-param grounding scores from vector search",
+      "command": "python3 scripts/ghost_protocol.py --pass 4",
+      "requires_tables": ["chunks", "params"],
+      "produces_tables": ["grounding_qa"],
+      "produces_files": ["data/ghost_enrichment/qa_report.json"],
+      "postcondition_table_min_rows": {
+        "grounding_qa": 500
+      }
+    },
+    "p5": {
+      "name": "regime_graph",
+      "description": "Python: build regime activation graph from implicit_constraints",
+      "command": "python3 scripts/ghost_protocol.py --pass 5",
+      "requires_files": ["variable_enrichment_with_rag.json"],
+      "requires_tables": ["chunks"],
+      "produces_files": ["data/ghost_enrichment/regime_graph.json"],
+      "postcondition": "data/ghost_enrichment/regime_graph.json exists"
+    },
+    "p6": {
+      "name": "panel_content",
+      "description": "Python: LLM-perfected grounded panel content per function",
+      "command": "python3 scripts/ghost_protocol.py --pass 6",
+      "requires_files": ["variable_enrichment_with_rag.json"],
+      "requires_tables": ["chunks", "functions"],
+      "produces_tables": ["panel_content"],
+      "produces_files": ["data/enriched/enriched_graph_v2.json"],
+      "postcondition_table_min_rows": {
+        "panel_content": 100
+      }
+    },
+    "d1": {
+      "name": "deep_reader",
+      "description": "Python: 10-20 page windows extracted from textbooks → source_extracts table",
+      "command": "python3 scripts/source_intelligence.py --pass d1",
+      "requires_files": [],
+      "requires_tables": [],
+      "produces_tables": ["source_extracts"],
+      "postcondition_table_min_rows": {
+        "source_extracts": 1000
+      }
+    },
+    "d2": {
+      "name": "equation_discovery",
+      "description": "Python: vector-match textbook equations vs corpus → novel_equations.json",
+      "command": "python3 scripts/source_intelligence.py --pass d2",
+      "requires_tables": ["source_extracts", "functions"],
+      "produces_files": [
+        "data/ghost_enrichment/novel_equations.json",
+        "data/ghost_enrichment/coverage_map.json"
+      ],
+      "postcondition": "data/ghost_enrichment/novel_equations.json exists"
+    },
+    "d3": {
+      "name": "cross_validation",
+      "description": "Python: validate enriched descriptions vs textbook sources",
+      "command": "python3 scripts/source_intelligence.py --pass d3",
+      "requires_files": ["variable_enrichment_with_rag.json"],
+      "requires_tables": ["source_extracts", "params"],
+      "produces_tables": ["cross_validation"],
+      "produces_files": ["data/ghost_enrichment/cross_validation.json"],
+      "postcondition_table_min_rows": {
+        "cross_validation": 500
+      }
+    },
+    "d4": {
+      "name": "golden_vectors",
+      "description": "Python: extract worked examples → verifiable test inputs/outputs",
+      "command": "python3 scripts/source_intelligence.py --pass d4",
+      "requires_tables": ["source_extracts", "functions"],
+      "produces_tables": ["golden_vectors"],
+      "produces_files": ["data/ghost_enrichment/golden_vectors.json"],
+      "postcondition": "data/ghost_enrichment/golden_vectors.json exists"
+    },
+    "e1": {
+      "name": "provenance_init",
+      "description": "Python: initialise provenance table in LanceDB",
+      "command": "python3 scripts/provenance.py --init",
+      "requires_tables": [],
+      "produces_tables": ["provenance"],
+      "postcondition": "lancedb/provenance.lance exists or provenance table accessible"
+    },
+    "e3": {
+      "name": "verify_all",
+      "description": "Python: batch re-verify all enrichment against grounding_qa + cross_validation",
+      "command": "python3 scripts/verify_all.py",
+      "requires_tables": ["params", "grounding_qa"],
+      "produces_files": ["data/ghost_enrichment/verification_report.json"],
+      "postcondition": "data/ghost_enrichment/verification_report.json exists"
+    }
+  },
+  "dependency_order": [
+    "e1", "a1", "a2", "a3",
+    "p0", "p1", "p2", "p3", "p4", "p5",
+    "d1", "d2", "d3", "d4",
+    "p6", "e3"
+  ],
+  "parallel_groups": [
+    ["a1", "a2", "a3"],
+    ["p2", "p3", "p5"],
+    ["d2", "d3", "d4"]
+  ]
+}

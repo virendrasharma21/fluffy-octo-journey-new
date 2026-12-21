@@ -1,0 +1,193 @@
+[
+  {
+    "function_name": "linear_quadratic_alpha_beta_ratio",
+    "function_context": "Returns the two canonical Linear-Quadratic alpha/beta ratios as a fixed tuple (10.0 Gy for tumors/early-responding tissue, 3.0 Gy for late-responding normal tissue), each being the absorbed dose at which the LQ linear (alpha*D) and quadratic (beta*D^2) cell-kill terms are equal.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The returned alpha/beta values are valid only within the clinical dose-per-fraction range (~1-10 Gy) where the LQ approximation to the log-survival curve holds; at very high single-fraction SBRT/SRS doses the pure LQ may overpredict kill.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict use of these alpha/beta values to the conventional clinical dose-per-fraction regime (~1-10 Gy), rather than applying pure LQ at very high single-fraction doses? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Underlying radiobiological assumptions: well-oxygenated cells, full sublethal-damage repair between fractions, and no repopulation or reoxygenation corrections (those enter via the extended LQ time factor).",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume well-oxygenated cells with full inter-fraction repair and no repopulation/reoxygenation correction when using these alpha/beta ratios? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The 10 Gy value applies to early-responding tissues and most tumors (nearly straight log-survival, weak fractionation sparing); the 3 Gy value applies to late-responding normal tissues (curvy survival, strong fractionation sparing).",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer correctly assign ~10 Gy to tumor/early-responding tissue and ~3 Gy to late-responding normal tissue? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Constant output: always returns (10.0, 3.0) regardless of any context; carries no input parameters.",
+      "These are representative population-average canonical values; specific tissues (e.g. prostate ~1.5 Gy, spinal cord ~2 Gy) deviate and must be substituted explicitly downstream.",
+      "Used as denominator in BED = n*d*(1 + d/(alpha/beta)); since both returned values are strictly positive, no division-by-zero occurs downstream from these constants."
+    ]
+  },
+  {
+    "function_name": "dose_rate_effect_factor",
+    "function_context": "Computes the dimensionless Lea-Catcheside dose-protraction factor G that weights the LQ beta term, via numerical double-integration of the dose-rate profile against an exponential sublethal-damage repair kernel over the triangular time domain, normalized by the square of the total delivered dose.",
+    "params": {
+      "dose_rate_profile": {
+        "precise_description": "Instantaneous absorbed-dose-rate history D-dot(t) in Gy/s, supplied either as a callable returning the rate at any time t in [0,t_total] or as a single float promoted to a constant flat profile. Its time integral fixes the total delivered dose D_tot used to normalize G, while its temporal SHAPE (not magnitude) determines how strongly the repair kernel suppresses the quadratic kill term.",
+        "canonical_names": [
+          "dose rate D-dot(t)",
+          "instantaneous dose rate profile"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the total absorbed dose D_tot (this is the time-dependent rate whose integral yields D_tot)",
+          "not the dose-per-fraction d (this is a continuous rate function, not a discrete per-fraction dose)",
+          "not the cumulative dose D(t) (this is dD/dt, the derivative)",
+          "not a constant scalar dose-rate in Gy alone (units are Gy per second)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "non-negative dose rate in Gy/s; conventional EBRT ~0.01-0.1 Gy/s, FLASH \u003e40 Gy/s, LDR brachytherapy ~1e-5 Gy/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "ultra-high-dose-rate FLASH or instantaneous-burst approximations may exceed normal clinical rates"
+        },
+        "invalid_conditions": [
+          "negative dose rate at any time (unphysical, negative energy deposition)",
+          "profile whose integral over [0,t_total] is zero or negative (no dose delivered; function returns G=1)",
+          "callable that returns non-finite values within [0,t_total]"
+        ]
+      },
+      "mu_repair": {
+        "precise_description": "First-order sublethal-damage repair rate constant in s^-1, the decay constant of the exponential repair kernel exp(-mu*(t-s)) giving the probability that a sublethal lesion created at time s is still unrepaired at time t. Related to the tissue repair half-time by mu = ln2 / T_half, with T_half of order minutes to a couple of hours. Larger mu means faster repair and stronger protraction sparing (smaller G).",
+        "canonical_names": [
+          "repair rate constant mu",
+          "sublethal damage repair rate"
+        ],
+        "source_type": "measured",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the repair half-time T_half (this is the rate constant mu = ln2/T_half, inverse time)",
+          "not a radioactive decay constant lambda of the source (this is the biological lesion-repair rate)",
+          "not the cell repopulation/proliferation rate (that enters the LQ time factor separately)",
+          "not a frequency in Hz of a measurable oscillation (it is a first-order kinetic rate constant)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.01,
+          "note": "s^-1; T_half ~0.5-2 h corresponds to mu ~1e-4 to 4e-4 s^-1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "very fast repair (sub-minute T_half) or mu-\u003e0 acute limit"
+        },
+        "invalid_conditions": [
+          "negative mu (would imply lesions accumulate/grow rather than repair)",
+          "non-finite mu"
+        ]
+      },
+      "t_total": {
+        "precise_description": "Total irradiation duration in seconds, the upper limit T of both the outer dose-rate integral and the inner repair integral. Together with mu it sets the controlling dimensionless group mu*T (delivery time over repair time) that governs the magnitude of protraction sparing.",
+        "canonical_names": [
+          "total delivery time T",
+          "irradiation duration"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the repair half-time T_half (this is the physical delivery duration)",
+          "not the inter-fraction interval (this is the duration of a single continuous delivery over which the profile is integrated)",
+          "not the source half-life of a decaying radionuclide (this is the irradiation window, possibly shorter)",
+          "not the integration dummy times s or t (this is their shared upper limit)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "seconds; acute beams ~1-600 s, permanent-implant brachytherapy up to weeks/months (~1e6-1e7 s)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "very long protracted/LDR deliveries; t_total\u003c=0 returns degenerate acute G=1"
+        },
+        "invalid_conditions": [
+          "t_total \u003c 0 (negative duration unphysical)",
+          "t_total \u003c= 0 treated as degenerate acute case (function returns G=1)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "G is dimensionless and bounded in (0,1]: G=1 in the acute/instantaneous limit (mu*T-\u003e0) and G-\u003e0 in the extreme protracted/low-dose-rate limit (mu*T-\u003einfinity).",
+        "binding": "hard",
+        "variables_bound": [
+          "mu_repair",
+          "t_total"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the computed G strictly within (0,1], equal to 1 only in the acute limit? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Sublethal-damage repair is assumed first-order (mono-exponential) with a single repair rate constant mu; this excludes multi-component or saturable repair kinetics.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu_repair"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume mono-exponential first-order sublethal repair with a single rate constant mu? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The total delivered dose D_tot equals the integral of the dose-rate profile over [0,t_total] and must be positive for G to be defined; zero/negative D_tot returns G=1.",
+        "binding": "hard",
+        "variables_bound": [
+          "dose_rate_profile",
+          "t_total"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer require a strictly positive total delivered dose (positive time-integral of the dose-rate profile)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "G enters the LQ survival law S=exp(-alpha*D_tot - beta*G*D_tot^2) multiplying only the quadratic beta term; the linear alpha single-track term is unaffected by protraction.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer apply G only to the quadratic beta*D^2 term and leave the linear alpha*D term unmodified? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Repopulation and reoxygenation effects are not included; G captures only intra-delivery sublethal-damage repair kinetics.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu_repair",
+          "t_total"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat G as capturing only sublethal-repair protraction, excluding repopulation and reoxygenation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "t_total \u003c= 0: returns G=1.0 exactly (degenerate acute case).",
+      "D_tot \u003c= 0 (zero or non-positive integrated dose): returns G=1.0 to avoid division by zero.",
+      "mu_repair * t_total \u003c 1e-9 (acute limit): returns G=1.0 exactly, since the repair kernel is ~1 and lesions pair fully.",
+      "mu_repair * t_total -\u003e infinity (extreme protraction/LDR): G-\u003e0, only alpha-mediated single-track kill survives.",
+      "Constant-rate profile reproduces the closed form G=(2/(mu*T)^2)*(mu*T - 1 + exp(-mu*T)).",
+      "Numerical quadrature (scipy quad, limit=200) may lose accuracy for highly oscillatory pulsed profiles or extremely long protractions; G remains numerically clamped near (0,1]."
+    ]
+  }
+]

@@ -1,0 +1,509 @@
+[
+  {
+    "function_name": "turbulent_boundary_layer_thickness",
+    "function_context": "Computes the 99-percent turbulent boundary-layer thickness delta(x) over a smooth flat plate at zero pressure gradient via the one-seventh-power-law correlation delta = 0.37*x/Re_x^(1/5).",
+    "params": {
+      "Re_x": {
+        "precise_description": "Local (length-based) Reynolds number Re_x = U_inf*x/nu, dimensionless, formed from free-stream speed, the same streamwise distance x, and kinematic viscosity. It enters as Re_x^(0.2) in the denominator so larger Re_x thins the relative layer delta/x.",
+        "canonical_names": [
+          "local Reynolds number Re_x",
+          "streamwise Reynolds number"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the momentum-thickness Reynolds number Re_theta = U*theta/nu",
+          "not the displacement-thickness Reynolds number Re_delta*",
+          "not the critical transition Reynolds number (this is the local running value, not 5e5)",
+          "not a global plate Reynolds number Re_L based on total plate length"
+        ],
+        "valid_range": {
+          "min": 500000,
+          "max": 10000000,
+          "note": "fully turbulent flat-plate band ~5e5 to 1e7"
+        },
+        "edge_range": {
+          "min": 300000,
+          "max": 100000000,
+          "note": "extended/extrapolated use beyond strict correlation validity"
+        },
+        "invalid_conditions": [
+          "Re_x \u003c= 0",
+          "Re_x below transition (~5e5) where laminar Blasius applies instead"
+        ]
+      },
+      "x": {
+        "precise_description": "Streamwise distance from the plate leading edge, in metres; the running coordinate along which the boundary layer develops. It appears linearly in the numerator and is also the length used to form Re_x, giving overall delta ~ x^(4/5) growth.",
+        "canonical_names": [
+          "streamwise distance x",
+          "downstream coordinate from leading edge"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the wall-normal coordinate y",
+          "not the boundary-layer thickness delta (this is the surface coordinate, delta is the output)",
+          "not the total plate length L",
+          "not the transition location x_tr"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "positive, downstream of transition point, in metres"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "very near leading edge (correlation invalid) or very long plates"
+        },
+        "invalid_conditions": [
+          "x \u003c= 0",
+          "x upstream of transition point where flow is laminar"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Correlation valid only for fully turbulent flow on a smooth flat plate at zero pressure gradient, roughly 5e5 \u003c Re_x \u003c 1e7, incompressible (low Mach), low free-stream turbulence.",
+        "binding": "soft",
+        "variables_bound": [
+          "Re_x",
+          "x"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Re_x \u003e 500000 and Re_x \u003c 10000000",
+        "judge_rubric": "Is the flow fully turbulent over a smooth flat plate at zero pressure gradient with Re_x in the turbulent band? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Closure assumes Prandtl's 1/7-power mean-velocity profile and Blasius skin-friction law; it is an empirical engineering estimate not an exact solution.",
+        "binding": "soft",
+        "variables_bound": [
+          "Re_x",
+          "x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat delta as an empirical 1/7-power-law estimate rather than an exact solution? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Re_x -\u003e 0 gives delta -\u003e infinity (unphysical, singularity)",
+      "as x -\u003e 0 delta -\u003e 0 but correlation invalid near leading edge",
+      "Re_x below ~5e5 the laminar Blasius relation should be used instead",
+      "large Re_x yields very thin relative layer delta/x"
+    ]
+  },
+  {
+    "function_name": "von_karman_momentum_integral",
+    "function_context": "Marches the von Karman momentum-integral ODE for a 2D incompressible laminar boundary layer with a prescribed edge velocity U(x), using the Pohlhausen cubic closure to return theta(x), C_f(x) and tau_w(x).",
+    "params": {
+      "U_of_x": {
+        "precise_description": "Callable U(x) returning the boundary-layer edge (free-stream/inviscid slip) velocity in m/s as a function of streamwise coordinate x in metres. Its derivative dU/dx supplies the imposed streamwise pressure gradient driving the (2+H)(theta/U)dU/dx term.",
+        "canonical_names": [
+          "edge velocity U_e(x)",
+          "free-stream velocity distribution"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the local in-layer velocity u(y) (this is the edge value)",
+          "not the constant flat-plate U_inf (this is a general distribution)",
+          "not a velocity scalar (this is a function/callable)",
+          "not the friction velocity u_tau"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 300,
+          "note": "physical subsonic edge speeds in m/s; must return positive values"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000,
+          "note": "near-stagnation or high-speed (but still incompressible) edge flows"
+        },
+        "invalid_conditions": [
+          "returns non-positive velocity (code clamps to 1e-12)",
+          "returns velocities implying compressible/high-Mach flow"
+        ]
+      },
+      "n_eval": {
+        "precise_description": "Number of uniformly spaced output sample points along x_span (default 200) at which theta, C_f and tau_w are reported. Controls output resolution only, not the adaptive RK45 solver accuracy.",
+        "canonical_names": [
+          "number of evaluation points",
+          "output sample count"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the solver step count (adaptive)",
+          "not a physical length",
+          "not the integration accuracy tolerance"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 100000,
+          "note": "positive integer count of output stations"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 1000000,
+          "note": "very fine output sampling"
+        },
+        "invalid_conditions": [
+          "n_eval \u003c 2",
+          "non-integer or negative values"
+        ]
+      },
+      "nu": {
+        "precise_description": "Kinematic viscosity nu = mu/rho in m^2/s; sets the diffusive growth rate and enters the wall-shear closure C_f/2 = nu*(3/2)/(U*delta) and Re_x = U*x/nu.",
+        "canonical_names": [
+          "kinematic viscosity nu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the dynamic viscosity mu (this is mu/rho)",
+          "not the momentum diffusivity in a turbulent sense (this is molecular)",
+          "not the thermal diffusivity"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.001,
+          "note": "typical gases/liquids, e.g. air ~1.5e-5 m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "very low (liquid metals) to very high (oils) viscosity fluids"
+        },
+        "invalid_conditions": [
+          "nu \u003c= 0"
+        ]
+      },
+      "profile": {
+        "precise_description": "String selecting the velocity-profile closure; only the Pohlhausen cubic u/U = 1.5*eta - 0.5*eta^3 ('pohlhausen') is implemented, fixing theta/delta = 39/280 and H = 105/39 ~ 2.692. Any other value raises ValueError.",
+        "canonical_names": [
+          "profile closure selector"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical quantity (a string flag)",
+          "not the shape factor H",
+          "not a quartic Karman-Pohlhausen closure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "only 'pohlhausen' accepted"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "no other valid values"
+        },
+        "invalid_conditions": [
+          "any string other than 'pohlhausen'"
+        ]
+      },
+      "rho": {
+        "precise_description": "Fluid mass density in kg/m^3 (default 1.0); affects neither theta nor C_f and enters only as the multiplicative scale in dimensional wall shear tau_w = 0.5*rho*U^2*C_f.",
+        "canonical_names": [
+          "fluid mass density rho"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not the momentum thickness",
+          "not a number density (this is mass density)",
+          "does not affect C_f or theta (only tau_w scaling)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 20000,
+          "note": "gases ~1, water ~1000 kg/m^3"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 100000,
+          "note": "rarefied gases to dense liquids/metals"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0"
+        ]
+      },
+      "theta0": {
+        "precise_description": "Initial momentum (impulse) thickness theta(x0) in metres seeding the ODE (default 1e-5); the integrated momentum deficit per unit span already present at x0.",
+        "canonical_names": [
+          "initial momentum thickness theta(x0)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the displacement thickness delta_star",
+          "not the 99-percent thickness delta",
+          "not the boundary-layer thickness at x1 (this is the seed at x0)"
+        ],
+        "valid_range": {
+          "min": 1e-8,
+          "max": 0.01,
+          "note": "small positive seed in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 0.1,
+          "note": "near-zero seed (leading-edge-like) to large initial deficit"
+        },
+        "invalid_conditions": [
+          "theta0 \u003c 0",
+          "theta0 = 0 exactly (clamped to avoid singularity)"
+        ]
+      },
+      "x_span": {
+        "precise_description": "Tuple (x0, x1) giving the streamwise integration interval in metres, marched from x0 to x1; x0 must be strictly positive to avoid the leading-edge similarity singularity at x=0.",
+        "canonical_names": [
+          "integration interval (x0, x1)",
+          "streamwise span"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a single position (this is an interval)",
+          "not the wall-normal extent",
+          "x0 is not the transition location"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 100,
+          "note": "x0 \u003e 0 strictly; metres"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000,
+          "note": "very near leading edge to long plates"
+        },
+        "invalid_conditions": [
+          "x0 \u003c= 0 (leading-edge singularity)",
+          "x1 \u003c= x0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Flow is steady, two-dimensional, incompressible and laminar with the Pohlhausen cubic profile closure (fixed H ~ 2.692).",
+        "binding": "hard",
+        "variables_bound": [
+          "U_of_x",
+          "nu",
+          "profile"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the boundary layer as steady, 2D, incompressible and laminar with a Pohlhausen cubic closure? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Integration start x0 must be strictly positive to avoid the leading-edge similarity singularity where theta-\u003e0 and C_f-\u003einfinity.",
+        "binding": "hard",
+        "variables_bound": [
+          "x_span"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "x_span[0] \u003e 0",
+        "judge_rubric": "Is the integration start x0 strictly positive? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Method does not resolve separation; under sufficiently strong adverse gradient C_f-\u003e0 and the integral closure breaks down.",
+        "binding": "soft",
+        "variables_bound": [
+          "U_of_x"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize that the result is invalid past laminar separation (C_f -\u003e 0)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "x0 -\u003e 0 hits leading-edge singularity (code requires x0\u003e0)",
+      "U(x) -\u003e 0 clamped to 1e-12, producing very large C_f",
+      "strong adverse dU/dx drives C_f toward zero (separation, method invalid)",
+      "theta clamped to \u003e=1e-15 to avoid division by zero in delta",
+      "on flat plate (dU/dx=0) recovers theta = sqrt(3*39/280)*sqrt(nu*x/U), C_f ~ 0.6464/sqrt(Re_x)"
+    ]
+  },
+  {
+    "function_name": "boundary_layer_transition_reynolds",
+    "function_context": "Returns the canonical critical transition Reynolds number Re_x,crit ~ 5e5 for laminar-to-turbulent breakdown on a smooth flat plate at zero pressure gradient.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The nominal value 5e5 applies to a smooth, sharp-edged flat plate at zero incidence and zero pressure gradient with low free-stream turbulence; actual values range ~3e5 to 3e6.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat 5e5 as a nominal smooth-flat-plate value subject to roughness/turbulence/pressure-gradient variation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "constant value 5e5 regardless of inputs",
+      "rough or high-turbulence conditions lower the true value toward 3e5",
+      "very quiet/favorable-gradient conditions raise it toward 3e6",
+      "linear-stability onset (Re_x ~ 9e4) is much lower than this fully-transitioned value"
+    ]
+  },
+  {
+    "function_name": "separation_pressure_gradient",
+    "function_context": "Predicts the laminar boundary-layer separation location x_s under an arbitrary edge velocity U_e(x) via Thwaites' integral method, locating the root of the Thwaites parameter lambda(x) = -0.09.",
+    "params": {
+      "U_e": {
+        "precise_description": "Optional callable U_e(x) returning the external inviscid edge velocity in m/s versus streamwise position x in metres; its derivative dU_e/dx sets the pressure-gradient sign and it drives the theta^2 integral of U_e^5 and the Thwaites parameter lambda. If None the function returns 0.0 (the tau_w=0 separation criterion).",
+        "canonical_names": [
+          "edge velocity U_e(x)",
+          "inviscid slip velocity distribution"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the in-layer velocity profile u(y)",
+          "not a constant free-stream scalar (this is a function)",
+          "not the friction velocity",
+          "not the velocity at separation specifically"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 300,
+          "note": "subsonic incompressible edge speeds in m/s; must be positive on the interval"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "near-stagnation to high incompressible speeds"
+        },
+        "invalid_conditions": [
+          "returns U_e \u003c= 0 (division by U_e^6 fails)",
+          "compressible/high-Mach distributions"
+        ]
+      },
+      "nu": {
+        "precise_description": "Kinematic viscosity of the fluid in m^2/s (= dynamic viscosity / density); required whenever U_e is supplied. It scales theta^2 (proportional to nu) and appears in lambda = (theta^2/nu) dU_e/dx.",
+        "canonical_names": [
+          "kinematic viscosity nu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not dynamic viscosity mu",
+          "not thermal diffusivity",
+          "not eddy viscosity (this is molecular)"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.001,
+          "note": "typical fluids, air ~1.5e-5 m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "liquid metals to viscous oils"
+        },
+        "invalid_conditions": [
+          "nu \u003c= 0",
+          "nu = None when U_e is supplied"
+        ]
+      },
+      "x_range": {
+        "precise_description": "Tuple (x_min, x_max) in metres bracketing the streamwise search interval for the separation point; brentq requires lambda(x)+0.09 to change sign across this bracket. Returns NaN if no sign change.",
+        "canonical_names": [
+          "search bracket (x_min, x_max)",
+          "streamwise separation search interval"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the separation location itself (this is the search interval)",
+          "not the wall-normal extent",
+          "x_min is not the leading edge necessarily"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 100,
+          "note": "positive metres downstream of leading edge"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000,
+          "note": "very near leading edge to long surfaces"
+        },
+        "invalid_conditions": [
+          "x_min \u003c= 0",
+          "x_max \u003c= x_min",
+          "no sign change of lambda+0.09 in bracket (returns NaN)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Flow is steady, incompressible, two-dimensional and LAMINAR; Thwaites does not apply to turbulent layers, which resist separation far longer.",
+        "binding": "hard",
+        "variables_bound": [
+          "U_e",
+          "nu"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the boundary layer as steady, 2D, incompressible and laminar (Thwaites regime)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Thwaites momentum-thickness closure assumes a sharp leading edge with theta(0)=0 and integrates U_e^5 from x=0.",
+        "binding": "hard",
+        "variables_bound": [
+          "U_e"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a sharp leading edge with theta(0)=0? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Separation requires an adverse pressure gradient (dU_e/dx \u003c 0) somewhere in the interval to drive lambda below -0.09.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "U_e",
+          "x_range"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the edge velocity have an adverse-gradient region (dU_e/dx\u003c0) producing lambda\u003c-0.09 in the bracket? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "U_e is None returns 0.0 (the tau_w=0 separation criterion)",
+      "no sign change of lambda+0.09 in bracket returns NaN (no separation predicted)",
+      "U_e -\u003e 0 makes theta^2 = 0.45*nu/U_e^6 * integral diverge (singular)",
+      "purely favorable gradient (dU_e/dx\u003e0 throughout) gives lambda\u003e0, never reaches -0.09",
+      "result is the attached/laminar separation point only; does not resolve reverse flow downstream"
+    ]
+  },
+  {
+    "function_name": "boundary_layer_transition",
+    "function_context": "Returns the canonical critical local Reynolds number Re_x,crit ~ 5e5 marking laminar-to-turbulent transition onset in a flat-plate (Blasius, zero-pressure-gradient) boundary layer.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Nominal value 5e5 is for a smooth flat plate at zero pressure gradient and low free-stream turbulence; the true transition Reynolds number ranges ~3e5 (rough/turbulent/adverse) to ~3e6 (smooth/quiet/favorable), with linear-stability onset much lower (~9e4).",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat 5e5 as a nominal smooth-flat-plate engineering value subject to surface/turbulence/pressure-gradient dependence? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "constant value 5e5 independent of inputs",
+      "rough surfaces or high turbulence intensity shift effective threshold toward 3e5",
+      "favorable pressure gradient / quiet flow can raise it toward 3e6",
+      "this is the fully-transitioned threshold, higher than the linear-stability critical Re_x ~ 9e4"
+    ]
+  }
+]

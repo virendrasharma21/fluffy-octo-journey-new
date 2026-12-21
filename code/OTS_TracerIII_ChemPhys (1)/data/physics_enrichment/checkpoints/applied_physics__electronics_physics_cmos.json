@@ -1,0 +1,699 @@
+[
+  {
+    "function_name": "cmos_dynamic_power",
+    "function_context": "Computes the dynamic (switching) power of a CMOS node as P = C_load * V_dd^2 * f_clock with activity factor implicitly equal to 1 (one full charge-discharge cycle per clock).",
+    "params": {
+      "C_load": {
+        "precise_description": "Total switched load capacitance of the driven node in farads: the lumped sum of downstream gate-input, drain/junction diffusion, and interconnect wire capacitance that is charged from 0 to V_dd and discharged each cycle. It sets the energy-per-cycle E_cycle = C_load*V_dd^2 and scales dynamic power linearly.",
+        "canonical_names": [
+          "load capacitance C_load",
+          "switched capacitance C_L"
+        ],
+        "source_type": "derived",
+        "economic_type": "capacitance",
+        "is_not": [
+          "not the gate-oxide capacitance per unit area C_ox",
+          "not the decoupling/PDN capacitance",
+          "not the single intrinsic transistor capacitance only (this is the aggregate node load)",
+          "not a per-area or per-length specific capacitance"
+        ],
+        "valid_range": {
+          "min": 1e-18,
+          "max": 0.000001,
+          "note": "attofarads (single gate) to microfarads (aggregated large block) in F"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 0.001,
+          "note": "very large aggregated die-level switched capacitance"
+        },
+        "invalid_conditions": [
+          "C_load \u003c= 0",
+          "negative capacitance"
+        ]
+      },
+      "V_dd": {
+        "precise_description": "Supply rail voltage in volts through which the load capacitance swings on each full transition; enters quadratically so it is the dominant power-reduction lever (halving V_dd cuts dynamic power ~4x). This is the full rail-to-rail swing assumed equal to the supply.",
+        "canonical_names": [
+          "supply voltage V_dd",
+          "rail voltage V_DD"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the threshold voltage V_th",
+          "not the logic swing if reduced-swing signaling were used (here equals full rail)",
+          "not the switching threshold V_M",
+          "not the gate overdrive V_dd-V_th"
+        ],
+        "valid_range": {
+          "min": 0.3,
+          "max": 5,
+          "note": "modern CMOS supply rails in V"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 12,
+          "note": "sub-threshold operation to legacy/high-voltage rails"
+        },
+        "invalid_conditions": [
+          "V_dd \u003c= 0",
+          "negative supply voltage"
+        ]
+      },
+      "f_clock": {
+        "precise_description": "Effective node-switching frequency in hertz: the rate of complete charge-discharge cycles, taken as the clock frequency with activity factor alpha=1 (node toggles once per clock). Power scales linearly with it; for realistic logic multiply by alpha in [0,1].",
+        "canonical_names": [
+          "clock frequency f_clock",
+          "switching frequency f"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the angular frequency omega (this is ordinary frequency in Hz)",
+          "not the maximum frequency f_max=1/t_pd",
+          "not the average switching rate alpha*f (alpha=1 here)",
+          "not the ring-oscillator frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "DC to ~10 GHz clock in Hz"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "up to terahertz in extreme device characterization"
+        },
+        "invalid_conditions": [
+          "f_clock \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Activity factor alpha = 1 is assumed; result is the upper-bound dynamic power for a node toggling every clock cycle.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_clock"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat f_clock as the full switching rate with activity factor 1 (no alpha\u003c1 scaling applied)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Only dynamic switching power is computed; short-circuit (crowbar) and static leakage power are excluded from this term.",
+        "binding": "hard",
+        "variables_bound": [
+          "C_load",
+          "V_dd",
+          "f_clock"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer exclude leakage and short-circuit power, computing only the C*V^2*f switching term? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Full rail-to-rail voltage swing equal to V_dd on each transition.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume full-swing transitions to/from V_dd (not reduced-swing signaling)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "f_clock=0 gives zero power (idle, only leakage would remain)",
+      "C_load=0 gives zero power (no switched charge)",
+      "V_dd=0 gives zero power",
+      "power grows without bound as any factor -\u003e infinity",
+      "quadratic sensitivity to V_dd dominates scaling behavior"
+    ]
+  },
+  {
+    "function_name": "cmos_propagation_delay",
+    "function_context": "Computes CMOS gate propagation delay to the 50% logic threshold in the constant-average-current model as t_pd = C_load*V_dd/(2*I_avg).",
+    "params": {
+      "C_load": {
+        "precise_description": "Total load capacitance seen at the gate output node in farads: lumped downstream gate-input, drain junction, and interconnect wire capacitance that must be (dis)charged through the output swing. Scales delay linearly and equals the same C that sets dynamic energy E=(1/2)C_load*V_dd^2.",
+        "canonical_names": [
+          "load capacitance C_load",
+          "output node capacitance C_L"
+        ],
+        "source_type": "derived",
+        "economic_type": "capacitance",
+        "is_not": [
+          "not the gate-oxide capacitance C_ox",
+          "not the per-unit-area specific capacitance",
+          "not the single-transistor intrinsic capacitance only",
+          "not the input capacitance of the driving gate"
+        ],
+        "valid_range": {
+          "min": 1e-18,
+          "max": 1e-9,
+          "note": "single gate to heavily loaded node in F"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 0.000001,
+          "note": "very large fan-out / long-wire loads"
+        },
+        "invalid_conditions": [
+          "C_load \u003c= 0",
+          "negative capacitance"
+        ]
+      },
+      "I_avg": {
+        "precise_description": "Average effective drive current of the conducting switching transistor during the output transition in amperes: the time-averaged PMOS source current (rising) or NMOS sink current (falling) delivering the charge. It encapsulates device strength W/L, C_ox, mobility, and overdrive (V_dd-V_th); appears in the denominator so larger drive gives shorter delay.",
+        "canonical_names": [
+          "average drive current I_avg",
+          "switching current I_avg"
+        ],
+        "source_type": "derived",
+        "economic_type": "current",
+        "is_not": [
+          "not the leakage current I_leakage (this is the active on-current)",
+          "not the peak saturation current (this is time-averaged over the transition)",
+          "not the short-circuit crowbar current",
+          "not the dynamic supply current P/V_dd"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "nA to ~A drive current per device in A"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 10,
+          "note": "sub-threshold drive to large multi-finger devices"
+        },
+        "invalid_conditions": [
+          "I_avg \u003c= 0",
+          "division by zero at I_avg=0"
+        ]
+      },
+      "V_dd": {
+        "precise_description": "Supply rail-to-rail voltage in volts setting the full logic swing; the charge to reach the 50% threshold is C_load*V_dd/2 (numerator). V_dd also modulates I_avg externally but here enters only as the explicit swing factor.",
+        "canonical_names": [
+          "supply voltage V_dd",
+          "rail voltage V_DD"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the threshold voltage V_th",
+          "not the 50% threshold V_dd/2 itself (this is the full rail)",
+          "not the gate overdrive",
+          "not the switching threshold V_M"
+        ],
+        "valid_range": {
+          "min": 0.3,
+          "max": 5,
+          "note": "modern CMOS supply in V"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 12,
+          "note": "sub-threshold to legacy high-voltage"
+        },
+        "invalid_conditions": [
+          "V_dd \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Drive current is approximately constant (or suitably time-averaged) over the transition, i.e. the current-source / velocity-saturated charge-transfer model rather than linear RC.",
+        "binding": "soft",
+        "variables_bound": [
+          "I_avg"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a constant average drive current (current-source model) rather than a linear on-resistance RC decay? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Delay is measured at the 50% logic threshold (V_dd/2), which is the origin of the factor 2 in the denominator.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer define t_pd at the 50% crossing (V_dd/2)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Single isolated gate driving a lumped capacitive load with a step (fast) input; no contention/short-circuit current and no distributed RC or inductance.",
+        "binding": "soft",
+        "variables_bound": [
+          "C_load",
+          "I_avg",
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the load as a single lumped capacitor driven by one gate with a fast input, neglecting distributed RC/inductance? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "I_avg -\u003e 0 gives diverging delay (transistor cannot drive the node)",
+      "C_load=0 gives zero delay",
+      "V_dd=0 gives zero delay (no swing)",
+      "delay scales linearly with C_load and V_dd and inversely with I_avg",
+      "as V_dd approaches V_th the externally-coupled I_avg collapses making delay rise super-linearly (not captured by explicit form)"
+    ]
+  },
+  {
+    "function_name": "cmos_static_power",
+    "function_context": "Computes static (leakage/standby) power of a quiescent CMOS circuit as P_static = I_leakage * V_dd.",
+    "params": {
+      "I_leakage": {
+        "precise_description": "Total quiescent leakage current drawn from the supply in amperes when the logic is non-switching: the lumped sum of subthreshold weak-inversion, gate-oxide tunnelling, reverse-bias junction/band-to-band, GIDL, and punchthrough/DIBL components. Treated here as a fixed effective current though physically a strong function of V_th, V_dd, temperature, and body bias.",
+        "canonical_names": [
+          "leakage current I_leakage",
+          "quiescent current I_off"
+        ],
+        "source_type": "measured",
+        "economic_type": "current",
+        "is_not": [
+          "not the active drive/on current I_on (this is the OFF-state leakage)",
+          "not the dynamic supply current P_dyn/V_dd",
+          "not the short-circuit crowbar current",
+          "not the subthreshold component alone (this is the total lumped leakage)"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "pA per gate to hundreds of mA aggregated over a die in A"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 10,
+          "note": "fA ultra-low-leakage devices to large hot dies"
+        },
+        "invalid_conditions": [
+          "I_leakage \u003c 0"
+        ]
+      },
+      "V_dd": {
+        "precise_description": "Supply rail voltage in volts applied across the leaking transistor stack; the positive potential difference driving leakage. Sets the bias for every leakage mechanism, so true P_static dependence on V_dd is super-linear, but here enters only as the explicit linear factor.",
+        "canonical_names": [
+          "supply voltage V_dd",
+          "rail voltage V_DD"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the threshold voltage V_th",
+          "not the thermal voltage kT/q",
+          "not the gate-source voltage of a single device",
+          "not the body-bias voltage"
+        ],
+        "valid_range": {
+          "min": 0.3,
+          "max": 1.5,
+          "note": "modern logic supply ~0.5-1.2 V"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 5,
+          "note": "near-threshold to legacy or stress/burn-in voltages"
+        },
+        "invalid_conditions": [
+          "V_dd \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Quiescent (non-switching, clock-idle) steady state assumed; this term excludes dynamic and short-circuit power.",
+        "binding": "hard",
+        "variables_bound": [
+          "I_leakage",
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the circuit as quiescent/idle, computing only standby leakage power? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Single lumped effective leakage current and a single supply voltage; I_leakage held fixed rather than re-evaluated as a function of V_dd/T.",
+        "binding": "soft",
+        "variables_bound": [
+          "I_leakage",
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use a fixed lumped leakage current rather than re-deriving its V_dd/temperature dependence inside this relation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "I_leakage=0 gives zero static power (ideal CMOS)",
+      "V_dd=0 gives zero static power",
+      "power grows linearly in both factors at fixed leakage but physically super-linear because leakage rises with V_dd and temperature (electrothermal feedback)",
+      "no singularities"
+    ]
+  },
+  {
+    "function_name": "cmos_inverter_switching_threshold",
+    "function_context": "Computes the CMOS inverter switching (logic) threshold voltage V_M where V_out=V_in and both FETs saturate, using the square-law current-balance closed form V_M = (V_tn + r*(V_dd + V_tp))/(1+r) with r = sqrt(kp_p/kp_n).",
+    "params": {
+      "V_dd": {
+        "precise_description": "Positive supply rail voltage in volts; sets the upper bound of the VTC and the symmetric ideal trip point V_dd/2, and bounds the PMOS overdrive (V_dd - V_M - |V_tp|). The result scales with V_dd and the whole transfer curve stretches with supply scaling.",
+        "canonical_names": [
+          "supply voltage V_dd",
+          "rail voltage V_DD"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the switching threshold V_M itself (this is the rail)",
+          "not the threshold voltages V_tn/V_tp",
+          "not the ideal trip point V_dd/2",
+          "not the gate overdrive"
+        ],
+        "valid_range": {
+          "min": 0.3,
+          "max": 5,
+          "note": "modern CMOS supply in V"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 12,
+          "note": "sub-threshold to legacy/high-voltage"
+        },
+        "invalid_conditions": [
+          "V_dd \u003c= 0",
+          "V_dd \u003c= V_tn (NMOS never turns on)"
+        ]
+      },
+      "V_tn": {
+        "precise_description": "NMOS threshold voltage in volts, positive for an enhancement nFET; the NMOS conducts once V_in - V_tn \u003e 0. Appears additively in the numerator so larger V_tn raises the input needed to switch and shifts V_M upward.",
+        "canonical_names": [
+          "NMOS threshold voltage V_tn",
+          "V_TN"
+        ],
+        "source_type": "measured",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the PMOS threshold V_tp (which is negative)",
+          "not the switching threshold V_M",
+          "not the supply V_dd",
+          "not the gate overdrive V_dd-V_tn"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 1,
+          "note": "typical enhancement nFET threshold in V"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "near-zero-V_th to high-V_th devices"
+        },
+        "invalid_conditions": [
+          "V_tn \u003c 0 (would be depletion-mode, outside model)",
+          "V_tn \u003e= V_dd"
+        ]
+      },
+      "V_tp": {
+        "precise_description": "PMOS threshold voltage in volts supplied as a NEGATIVE number for an enhancement pFET; its magnitude |V_tp| is the PMOS turn-on overdrive from V_dd, so (V_dd + V_tp) = (V_dd - |V_tp|). A more negative V_tp lowers PMOS pull-up strength and shifts V_M downward.",
+        "canonical_names": [
+          "PMOS threshold voltage V_tp",
+          "V_TP"
+        ],
+        "source_type": "measured",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the NMOS threshold V_tn (which is positive)",
+          "not the magnitude |V_tp| (sign matters; supplied negative)",
+          "not the supply voltage",
+          "not the switching threshold V_M"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": -0.1,
+          "note": "negative enhancement pFET threshold in V"
+        },
+        "edge_range": {
+          "min": -2,
+          "max": 0,
+          "note": "near-zero to high-magnitude thresholds"
+        },
+        "invalid_conditions": [
+          "V_tp \u003e 0 (sign convention violated)",
+          "V_dd + V_tp \u003c 0 (PMOS never turns on)"
+        ]
+      },
+      "kp_n": {
+        "precise_description": "NMOS transconductance parameter kp_n = mu_n*C_ox*(W_n/L_n) in A/V^2 (pull-down drive strength). Enters only through the ratio r = sqrt(kp_p/kp_n); larger kp_n strengthens the NMOS and pulls V_M downward toward V_tn.",
+        "canonical_names": [
+          "NMOS transconductance parameter kp_n",
+          "beta_n"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the PMOS parameter kp_p",
+          "not the oxide capacitance C_ox alone (includes mobility and W/L)",
+          "not a dimensionless ratio (r is the ratio)",
+          "not the small-signal transconductance gm"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "process-geometry transconductance in A/V^2"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "weak to very strong/wide devices"
+        },
+        "invalid_conditions": [
+          "kp_n \u003c= 0 (division by zero / non-physical)"
+        ]
+      },
+      "kp_p": {
+        "precise_description": "PMOS transconductance parameter kp_p = mu_p*C_ox*(W_p/L_p) in A/V^2 (pull-up drive strength). Enters through r = sqrt(kp_p/kp_n); larger kp_p (e.g. wider PMOS to offset mu_p\u003cmu_n) raises V_M toward the upper rail; r=1 balances drives for V_M=V_dd/2.",
+        "canonical_names": [
+          "PMOS transconductance parameter kp_p",
+          "beta_p"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the NMOS parameter kp_n",
+          "not the oxide capacitance C_ox alone",
+          "not a dimensionless ratio",
+          "not the small-signal transconductance gm"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "process-geometry transconductance in A/V^2"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "weak to very strong/wide devices"
+        },
+        "invalid_conditions": [
+          "kp_p \u003c 0 (negative -\u003e sqrt of negative)",
+          "kp_n=0 making the ratio diverge"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Square-law (Shockley long-channel) MOSFET model with both devices in saturation at V_M; neglects channel-length modulation, velocity saturation, body effect, and subthreshold conduction.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_tn",
+          "V_tp",
+          "kp_n",
+          "kp_p",
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the long-channel square-law saturation model (no velocity saturation / channel-length modulation)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "V_tp must be supplied as a negative number (enhancement pFET sign convention) for the closed form to be correct.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_tp"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "V_tp \u003c 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both transconductance parameters strictly positive so r = sqrt(kp_p/kp_n) is real and finite.",
+        "binding": "hard",
+        "variables_bound": [
+          "kp_n",
+          "kp_p"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "kp_n \u003e 0 and kp_p \u003e 0"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Physical V_M must lie between V_tn and V_dd-|V_tp| so both devices saturate at the crossover.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_tn",
+          "V_tp",
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer ensure V_M falls between V_tn and V_dd-|V_tp| (both FETs in saturation)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "r=1 (matched kp and symmetric thresholds) gives V_M=V_dd/2 ideal trip point",
+      "kp_n -\u003e 0 makes r -\u003e infinity and V_M -\u003e V_dd+V_tp (PMOS dominates)",
+      "kp_p -\u003e 0 makes r -\u003e 0 and V_M -\u003e V_tn (NMOS dominates)",
+      "kp_p\u003c0 yields a non-physical complex sqrt",
+      "if V_dd+V_tp \u003c V_tn the model has no valid both-saturated crossover"
+    ]
+  },
+  {
+    "function_name": "applied_mosfet_gate_delay_fn",
+    "function_context": "Computes first-order MOSFET/CMOS gate propagation delay in the constant-current charging model as tau = C_gate*V_dd/I_on (full-swing charge transfer, no 50% factor).",
+    "params": {
+      "C_gate": {
+        "precise_description": "Load/gate capacitance in farads that must be charged or discharged during a logic transition: aggregate of intrinsic gate-oxide capacitance of the driven stage, interconnect wire capacitance, and fan-out gate loads. Appears linearly in the numerator so larger load or fan-out increases delay.",
+        "canonical_names": [
+          "gate/load capacitance C_gate",
+          "C_L"
+        ],
+        "source_type": "derived",
+        "economic_type": "capacitance",
+        "is_not": [
+          "not the gate-oxide capacitance per unit area C_ox",
+          "not the single intrinsic transistor capacitance only",
+          "not the dynamic switched node capacitance in the power formula (same physical class but here used for one full-swing charge of Q=C*V_dd)",
+          "not a specific per-length capacitance"
+        ],
+        "valid_range": {
+          "min": 1e-18,
+          "max": 1e-9,
+          "note": "single gate to heavily loaded node in F"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 0.000001,
+          "note": "very large fan-out / long-wire loads"
+        },
+        "invalid_conditions": [
+          "C_gate \u003c= 0"
+        ]
+      },
+      "I_on": {
+        "precise_description": "On-state saturation drive current in amperes that the conducting pull-up/pull-down transistor sources/sinks while charging the node, typically I_on ~ (W/L)*mu*C_ox*(V_dd-V_th)^alpha. Appears in the denominator and defines the effective drive resistance R_on ~ V_dd/I_on; higher drive gives proportionally shorter delay.",
+        "canonical_names": [
+          "on-state drive current I_on",
+          "saturation drain current I_DS,sat"
+        ],
+        "source_type": "derived",
+        "economic_type": "current",
+        "is_not": [
+          "not the leakage current I_leakage (this is the active on-current)",
+          "not the time-averaged transition current I_avg of the 50%-threshold model (here treated as the full saturation drive over a full swing)",
+          "not the short-circuit current",
+          "not the dynamic supply current"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "nA to ~A per device in A"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 10,
+          "note": "sub-threshold to large multi-finger devices"
+        },
+        "invalid_conditions": [
+          "I_on \u003c= 0",
+          "division by zero at I_on=0"
+        ]
+      },
+      "V_dd": {
+        "precise_description": "Supply rail voltage in volts giving the full logic voltage swing the node traverses, setting the charge Q = C_gate*V_dd to be moved (numerator). Lowering V_dd reduces delay-charge and dynamic energy but also lowers I_on, the central tension of voltage scaling.",
+        "canonical_names": [
+          "supply voltage V_dd",
+          "rail voltage V_DD"
+        ],
+        "source_type": "defined",
+        "economic_type": "voltage",
+        "is_not": [
+          "not the threshold voltage V_th",
+          "not the 50% threshold (this form uses full swing, no factor of 2)",
+          "not the gate overdrive V_dd-V_th",
+          "not the switching threshold V_M"
+        ],
+        "valid_range": {
+          "min": 0.3,
+          "max": 5,
+          "note": "modern CMOS supply in V"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 12,
+          "note": "sub-threshold to legacy/high-voltage"
+        },
+        "invalid_conditions": [
+          "V_dd \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Single dominant constant (saturation) drive current per transition; current-drive / alpha-power model rather than linear RC.",
+        "binding": "soft",
+        "variables_bound": [
+          "I_on"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a single constant saturation drive current (current-drive model) over the full transition? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Full rail-to-rail charge transfer Q=C_gate*V_dd assumed (no 50%-threshold factor of 2, unlike cmos_propagation_delay).",
+        "binding": "hard",
+        "variables_bound": [
+          "C_gate",
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the delay as a full-swing charge transfer (no factor of 1/2 for the 50% crossing)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Lumped single-pole load; neglects short-circuit current, distributed interconnect RC, slew-dependent input coupling, and threshold/velocity-saturation nonlinearity in I_on.",
+        "binding": "soft",
+        "variables_bound": [
+          "C_gate",
+          "I_on",
+          "V_dd"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the load as a lumped single-pole capacitance and neglect distributed RC / short-circuit current? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "I_on -\u003e 0 gives diverging delay (device cannot drive node)",
+      "C_gate=0 gives zero delay",
+      "V_dd=0 gives zero delay (no swing)",
+      "delay scales linearly with C_gate and V_dd and inversely with I_on",
+      "as V_dd approaches V_th the externally-coupled I_on collapses, slowing the gate super-linearly (not captured by the explicit linear V_dd factor)"
+    ]
+  }
+]

@@ -1,0 +1,899 @@
+[
+  {
+    "function_name": "point_charge_density",
+    "function_context": "Computes the regularized (nascent-delta/mollified) point-charge volume density at a field point r as a normalized isotropic 3-D Gaussian of total charge q centered at r0 with width epsilon_reg.",
+    "params": {
+      "epsilon_reg": {
+        "precise_description": "Gaussian regularization (smearing) width playing the role of the standard deviation sigma of the isotropic 3-D Gaussian charge cloud, in metres. Sets the rms radius sqrt(3)*epsilon and FWHM 2*sqrt(2*ln2)*epsilon; smaller values give a taller, narrower density approaching a Dirac delta while keeping the total charge fixed.",
+        "canonical_names": [
+          "regularization width epsilon",
+          "Gaussian standard deviation sigma"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical particle radius (it is a numerical smoothing scale)",
+          "not the rms radius sqrt(3)*epsilon (this is the std-dev sigma)",
+          "not the FWHM",
+          "not the distance |r-r0| from the charge"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "positive smearing widths in metres; nuclear to lab scales"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1000000,
+          "note": "extreme widths; very small approaches delta limit, very large gives diffuse cloud"
+        },
+        "invalid_conditions": [
+          "epsilon_reg \u003c= 0 (division by zero and undefined normalization)"
+        ]
+      },
+      "q": {
+        "precise_description": "Total electric charge of the modeled point source in coulombs, equal to the exact volume integral of rho over all space for any width. Sets the overall amplitude and sign of the density (negative for an electron-like charge).",
+        "canonical_names": [
+          "total charge q",
+          "point charge q"
+        ],
+        "source_type": "defined",
+        "economic_type": "charge",
+        "is_not": [
+          "not a charge density (this is total charge in C, output is C/m^3)",
+          "not a surface charge density sigma",
+          "not a current",
+          "not an elementary charge unit count"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "any real charge in coulombs; commonly multiples of e ~ 1.6e-19 C"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "large macroscopic charges in pulsed-power/electrostatic contexts"
+        }
+      },
+      "r0_vec": {
+        "precise_description": "Cartesian position r0 of the center of the smeared point charge, a length-3 sequence in metres, where the Gaussian density attains its peak value q*(2*pi*epsilon^2)^(-3/2). The density depends only on |r-r0|.",
+        "canonical_names": [
+          "source position r0",
+          "charge center r0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the field/evaluation point r (this is the source center)",
+          "not a displacement vector (this is an absolute position)",
+          "not a velocity",
+          "must be length-3"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary far placements"
+        },
+        "invalid_conditions": [
+          "length != 3",
+          "non-finite components"
+        ]
+      },
+      "r_vec": {
+        "precise_description": "Cartesian field point r at which the charge density is evaluated, a length-3 sequence in metres. Only the radial distance |r-r0| enters because the density is isotropic about r0.",
+        "canonical_names": [
+          "field point r",
+          "evaluation position r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the source center r0 (this is where density is sampled)",
+          "not a displacement (it is an absolute coordinate)",
+          "not a wavevector",
+          "must be length-3"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "far-field points where density is exponentially negligible"
+        },
+        "invalid_conditions": [
+          "length != 3",
+          "non-finite components"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "dimensional",
+        "constraint": "r_vec and r0_vec must be 3-component Cartesian vectors in the same units (metres).",
+        "binding": "hard",
+        "variables_bound": [
+          "r_vec",
+          "r0_vec"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are r_vec and r0_vec both length-3 Cartesian position vectors in metres? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Regularization width must be strictly positive for the normalization to be finite.",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_reg"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "epsilon_reg \u003e 0"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "The normalization prefactor (2*pi*epsilon^2)^(-3/2) makes the all-space volume integral exactly q independent of epsilon (total charge conserved).",
+        "binding": "hard",
+        "variables_bound": [
+          "q",
+          "epsilon_reg"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the density integrate to the total charge q over all space independent of epsilon? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "epsilon_reg -\u003e 0: peak value diverges as epsilon^-3 and width shrinks, converging weakly to q*delta^3(r-r0)",
+      "|r-r0| -\u003e infinity: density decays to zero as a Gaussian",
+      "epsilon_reg \u003c= 0: division by zero / invalid normalization",
+      "q = 0: density is identically zero"
+    ]
+  },
+  {
+    "function_name": "delta3_normalization",
+    "function_context": "Numerically integrates the regularized Gaussian point-charge density over a cube of half-edge half_box centered on r0 via 3-D adaptive quadrature, returning the enclosed charge q*[erf(half_box/(sqrt(2)*epsilon_reg))]^3.",
+    "params": {
+      "epsilon_reg": {
+        "precise_description": "Gaussian regularization (smearing) width of the mollified point charge in metres; enters only through the dimensionless ratio half_box/(sqrt(2)*epsilon_reg) inside the error function. Smaller values give a sharper, more delta-like density; the distributional point-charge limit is epsilon_reg -\u003e 0.",
+        "canonical_names": [
+          "regularization width epsilon",
+          "Gaussian standard deviation sigma"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical particle radius",
+          "not the half-box integration extent half_box",
+          "not the rms radius sqrt(3)*epsilon",
+          "not the FWHM"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "positive widths in metres; should satisfy epsilon \u003c\u003c half_box"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1000000,
+          "note": "extreme widths; comparable to half_box gives truncated lobe"
+        },
+        "invalid_conditions": [
+          "epsilon_reg \u003c= 0"
+        ]
+      },
+      "half_box": {
+        "precise_description": "Half-edge length of the cubic integration domain in metres; the box spans r0_i +/- half_box on each Cartesian axis. The fraction of charge captured per axis is erf(half_box/(sqrt(2)*epsilon_reg)), so half_box should exceed several epsilon_reg to recover q.",
+        "canonical_names": [
+          "integration half-width L",
+          "half-box edge"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the full box edge length (this is half the edge)",
+          "not the regularization width epsilon",
+          "not a radius (it is a Cartesian half-extent of a cube)",
+          "not the box volume"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1000000,
+          "note": "positive half-edge in metres; recommended \u003e~ 5*epsilon_reg"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "very small captures only the central lobe; very large saturates erf to 1"
+        },
+        "invalid_conditions": [
+          "half_box \u003c= 0"
+        ]
+      },
+      "q": {
+        "precise_description": "Total charge of the point source in coulombs, the prefactor of the Gaussian density and the exact value to which the volume integral converges as half_box \u003e\u003e epsilon_reg. The returned integral scales linearly and sign-preservingly in q.",
+        "canonical_names": [
+          "total charge q",
+          "enclosed charge Q_enc"
+        ],
+        "source_type": "defined",
+        "economic_type": "charge",
+        "is_not": [
+          "not a charge density (this is total charge in C)",
+          "not the returned enclosed charge (output is q*erf^3, generally \u003c q)",
+          "not a surface charge density",
+          "not a current"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "any real charge in coulombs"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "macroscopic charges"
+        }
+      },
+      "r0_vec": {
+        "precise_description": "Charge location r0 = (x0,y0,z0) in metres, the center of both the Gaussian density and the cubic integration domain (limits are r0 +/- half_box per axis). The erf^3 result is independent of r0 provided the box is built around it.",
+        "canonical_names": [
+          "source position r0",
+          "charge center r0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a field point (it is the source center and box center)",
+          "not an absolute box corner (it is the box center)",
+          "not a displacement",
+          "must be length-3"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary placement (result is r0-independent)"
+        },
+        "invalid_conditions": [
+          "length != 3",
+          "non-finite components"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "For the integral to recover q (proper normalization), the box must span many widths: half_box \u003e\u003e epsilon_reg.",
+        "binding": "soft",
+        "variables_bound": [
+          "half_box",
+          "epsilon_reg"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "half_box \u003e 5 * epsilon_reg"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both widths must be strictly positive for the integrand and erf argument to be well defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_reg",
+          "half_box"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "epsilon_reg \u003e 0 and half_box \u003e 0"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "The cube is centered on r0 so that the Gaussian is symmetric within it, making the integral exactly q*erf^3 independent of r0.",
+        "binding": "hard",
+        "variables_bound": [
+          "r0_vec",
+          "half_box"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the integration cube centered on the charge location r0? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "half_box -\u003e infinity: erf -\u003e 1 and integral -\u003e q (full charge captured)",
+      "half_box \u003c~ epsilon_reg: integral underestimates q by the erf^3 deficit",
+      "epsilon_reg -\u003e 0 with fixed half_box: erf -\u003e 1, integral -\u003e q (delta limit)",
+      "epsilon_reg \u003c= 0 or half_box \u003c= 0: invalid integrand or zero-volume box"
+    ]
+  },
+  {
+    "function_name": "dipole_density_from_delta",
+    "function_context": "Computes the regularized electric point-dipole volume charge density rho = -p . grad_r g at a field point, using a normalized 3-D Gaussian mollifier g whose gradient is taken by 2nd-order central finite differences with step h = 1e-4*epsilon.",
+    "params": {
+      "epsilon_reg": {
+        "precise_description": "Gaussian regularization (mollifier) width eps in metres controlling how sharply the nascent delta is peaked; also sets the finite-difference step h = 1e-4*eps. Smaller eps approaches the ideal point dipole (peak |rho| ~ |p|/eps^4, lobe separation ~ eps) while leaving the integrated dipole moment p unchanged.",
+        "canonical_names": [
+          "regularization width epsilon",
+          "mollifier width sigma"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the physical charge separation d of two real charges (it is a smoothing scale)",
+          "not the finite-difference step h (h = 1e-4*eps)",
+          "not the dipole length",
+          "not an rms radius"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "positive widths in metres"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1000000,
+          "note": "very small approaches singular point-dipole limit"
+        },
+        "invalid_conditions": [
+          "epsilon_reg \u003c= 0 (zero finite-difference step and undefined normalization)"
+        ]
+      },
+      "p_vec": {
+        "precise_description": "Electric dipole moment vector p = (px,py,pz), a length-3 sequence in coulomb-metres. Sets both the strength |p| (scales rho linearly) and the orientation of the dipole axis, with rho positive on the side of r0 toward which p points and the charge cloud antisymmetric about the plane perpendicular to p through r0.",
+        "canonical_names": [
+          "dipole moment p",
+          "electric dipole moment vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a charge q (it is charge times displacement, C*m)",
+          "not a polarization density P (C/m^2)",
+          "not a position vector (it is a moment)",
+          "not a magnetic dipole moment"
+        ],
+        "valid_range": {
+          "min": -1e-20,
+          "max": 1e-20,
+          "note": "molecular dipoles ~ 1e-30 to 1e-29 C*m (1 Debye ~ 3.34e-30 C*m)"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "macroscopic engineered dipoles"
+        },
+        "invalid_conditions": [
+          "length != 3",
+          "non-finite components"
+        ]
+      },
+      "r0_vec": {
+        "precise_description": "Dipole location r0 = (x0,y0,z0), a length-3 sequence in metres, the center about which the positive and negative charge lobes are arranged. The density depends only on the displacement s = r - r0.",
+        "canonical_names": [
+          "dipole center r0",
+          "source position r0"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the field point r (it is the dipole center)",
+          "not the dipole moment direction (that is p)",
+          "not a displacement",
+          "must be length-3"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "arbitrary placement"
+        },
+        "invalid_conditions": [
+          "length != 3",
+          "non-finite components"
+        ]
+      },
+      "r_vec": {
+        "precise_description": "Field point r = (x,y,z) at which the dipole charge density is evaluated, a length-3 sequence in metres; enters through s = r - r0. The result is largest in magnitude near |s| ~ eps along the p axis and vanishes on the midplane where p.(r-r0) = 0 and as |s| -\u003e infinity.",
+        "canonical_names": [
+          "field point r",
+          "evaluation position r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the dipole center r0 (it is where density is sampled)",
+          "not a displacement (absolute coordinate)",
+          "not the dipole moment p",
+          "must be length-3"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "far points where density is exponentially negligible"
+        },
+        "invalid_conditions": [
+          "length != 3",
+          "non-finite components"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "The dipole density carries zero net charge (monopole moment integral of rho dV = 0) while its first moment integral recovers p.",
+        "binding": "hard",
+        "variables_bound": [
+          "p_vec",
+          "epsilon_reg"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the density integrate to zero net charge while its first moment returns the dipole moment p? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Regularization width must be strictly positive so the Gaussian normalization and finite-difference step h = 1e-4*eps are well defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_reg"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "epsilon_reg \u003e 0"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "The density is antisymmetric (odd) about r0 along the p axis: positive lobe on +p side, negative on -p side, vanishing on the perpendicular midplane.",
+        "binding": "hard",
+        "variables_bound": [
+          "p_vec",
+          "r0_vec",
+          "r_vec"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the resulting charge density odd about r0 along the dipole axis with vanishing value on the midplane? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "epsilon_reg -\u003e 0: peak |rho| diverges as |p|/eps^4 and lobes coalesce, converging to -p.grad delta^3",
+      "p.(r-r0) = 0 (midplane): rho = 0",
+      "|r-r0| -\u003e infinity: rho decays to zero",
+      "epsilon_reg \u003c= 0: zero finite-difference step (division by zero) and invalid normalization"
+    ]
+  },
+  {
+    "function_name": "capacitance_parallel_plate",
+    "function_context": "Computes the ideal parallel-plate capacitance C = epsilon_r*epsilon_0*A/d in the infinite-plate (no-fringing) uniform-field electrostatic limit.",
+    "params": {
+      "A": {
+        "precise_description": "Overlapping area of one plate in square metres in the parallel-plate uniform-field approximation; capacitance is directly proportional to A. Assumes the two plates are congruent and fully overlapping.",
+        "canonical_names": [
+          "plate area A"
+        ],
+        "source_type": "measured",
+        "economic_type": "area",
+        "is_not": [
+          "not the plate perimeter or lateral dimension sqrt(A)",
+          "not a volume",
+          "not the cross-sectional area of a single conductor wire",
+          "not the dielectric thickness"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 10000,
+          "note": "positive plate areas in m^2; mm^2 to large industrial plates"
+        },
+        "edge_range": {
+          "min": 1e-20,
+          "max": 100000000,
+          "note": "micro/nano-scale capacitors to very large structures"
+        },
+        "invalid_conditions": [
+          "A \u003c= 0"
+        ]
+      },
+      "d": {
+        "precise_description": "Perpendicular separation between the two plates in metres; appears in the denominator so capacitance is inversely proportional to d. Must satisfy d \u003c\u003c sqrt(A) for the uniform-field, fringing-neglected approximation; also sets the breakdown voltage V_max = E_breakdown*d.",
+        "canonical_names": [
+          "plate separation d",
+          "gap distance d"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the plate lateral size sqrt(A)",
+          "not a radius",
+          "not the dielectric thickness if dielectric only partially fills the gap (here it fills fully)",
+          "not a diameter"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "positive gaps in metres; nm thin films to cm-scale gaps"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 100,
+          "note": "atomic-scale to very wide gaps (fringing dominates)"
+        },
+        "invalid_conditions": [
+          "d \u003c= 0 (division by zero / infinite capacitance)"
+        ]
+      },
+      "epsilon_r": {
+        "precise_description": "Relative permittivity (dielectric constant) of the medium filling the gap, dimensionless and \u003e= 1 for ordinary passive dielectrics (1 for vacuum, ~80 for water, ~3-4 for common plastics). Multiplies the vacuum result linearly, quantifying how polarization enhances capacitance by partially screening the internal field.",
+        "canonical_names": [
+          "relative permittivity epsilon_r",
+          "dielectric constant"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute permittivity epsilon = epsilon_r*epsilon_0 (F/m)",
+          "not the vacuum permittivity epsilon_0",
+          "not the electric susceptibility chi_e = epsilon_r - 1",
+          "not a refractive index"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "ordinary passive dielectrics; high-k ceramics reach thousands"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "ferroelectric/high-k materials near phase transitions"
+        },
+        "invalid_conditions": [
+          "epsilon_r \u003c 1 for a passive non-metamaterial dielectric",
+          "epsilon_r \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Infinite-plate uniform-field limit: fringing (edge) fields neglected, valid only when d \u003c\u003c sqrt(A).",
+        "binding": "soft",
+        "variables_bound": [
+          "A",
+          "d"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "d \u003c (A ** 0.5)"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear, homogeneous, isotropic, lossless dielectric below electrical breakdown, under quasi-static (electrostatic) conditions.",
+        "binding": "soft",
+        "variables_bound": [
+          "epsilon_r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume a linear, lossless, below-breakdown dielectric under quasi-static conditions? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Plate separation must be strictly positive (nonzero gap).",
+        "binding": "hard",
+        "variables_bound": [
+          "d"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "d \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "d -\u003e 0: capacitance diverges (idealized; real breakdown intervenes)",
+      "d \u003e\u003e sqrt(A): formula invalid, fringing dominates and overestimates C",
+      "A -\u003e 0: capacitance -\u003e 0",
+      "epsilon_r = 1: vacuum/air result"
+    ]
+  },
+  {
+    "function_name": "capacitance_cylindrical",
+    "function_context": "Computes the total capacitance of a coaxial (cylindrical) capacitor, C = 2*pi*epsilon_r*epsilon_0*L/ln(b/a), in the end-effect-free electrostatic limit.",
+    "params": {
+      "L": {
+        "precise_description": "Axial length of the overlapping coaxial conductors in metres; capacitance is directly proportional to L (the per-unit-length value is C/L). Assumes L is large compared with the gap (b - a) so end fringing is negligible.",
+        "canonical_names": [
+          "cylinder length L",
+          "axial length L"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not a radius (it is the axial extent)",
+          "not the gap thickness b - a",
+          "not a diameter",
+          "not the circumference"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 10000,
+          "note": "positive lengths in metres; mm to km cable runs"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000000,
+          "note": "nanoscale to very long transmission lines"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0"
+        ]
+      },
+      "a_inner": {
+        "precise_description": "Radius of the inner conductor in metres; must be positive and strictly less than b_outer. Enters as the lower limit of the radial potential integral and the denominator of the ratio b/a; the field is maximal at r = a (E_max = V/(a*ln(b/a))), where breakdown initiates.",
+        "canonical_names": [
+          "inner conductor radius a"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the outer shield radius b_outer",
+          "not a diameter (it is a radius)",
+          "not the gap b - a",
+          "not the axial length L"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "positive, less than b_outer"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 100,
+          "note": "thin wires to large conductors"
+        },
+        "invalid_conditions": [
+          "a_inner \u003c= 0",
+          "a_inner \u003e= b_outer"
+        ]
+      },
+      "b_outer": {
+        "precise_description": "Inner radius of the outer conductor (shield) in metres; must satisfy b_outer \u003e a_inner. Sets the upper limit of the radial field integration; capacitance depends only logarithmically on the ratio b_outer/a_inner.",
+        "canonical_names": [
+          "outer conductor radius b",
+          "shield radius b"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the inner conductor radius a_inner",
+          "not the outer conductor outer radius (it is the inner surface of the shield)",
+          "not a diameter",
+          "not the gap b - a"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 10,
+          "note": "positive, greater than a_inner"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000,
+          "note": "very large shields"
+        },
+        "invalid_conditions": [
+          "b_outer \u003c= a_inner",
+          "b_outer \u003c= 0"
+        ]
+      },
+      "epsilon_r": {
+        "precise_description": "Relative permittivity (dielectric constant) of the homogeneous linear medium filling the annular gap; dimensionless and \u003e= 1 (1 for vacuum/air). Multiplied internally by epsilon_0 to give the absolute permittivity; raising it scales the capacitance linearly.",
+        "canonical_names": [
+          "relative permittivity epsilon_r",
+          "dielectric constant"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute permittivity epsilon = epsilon_r*epsilon_0",
+          "not epsilon_0",
+          "not the susceptibility chi_e = epsilon_r - 1",
+          "not a refractive index"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "ordinary dielectrics; cable insulations ~2-4"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "high-k materials"
+        },
+        "invalid_conditions": [
+          "epsilon_r \u003c 1 for a passive dielectric",
+          "epsilon_r \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Radius ordering b_outer \u003e a_inner \u003e 0 required for a positive, finite logarithm.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_inner",
+          "b_outer"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "b_outer \u003e a_inner \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Infinite-length (end-effect-free) limit: L \u003e\u003e (b - a) so end fringing is negligible.",
+        "binding": "soft",
+        "variables_bound": [
+          "L",
+          "a_inner",
+          "b_outer"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "L \u003e (b_outer - a_inner)"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Homogeneous, isotropic, linear, lossless dielectric fully filling the annulus; perfect equipotential conductors; quasi-static conditions.",
+        "binding": "soft",
+        "variables_bound": [
+          "epsilon_r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume a uniform linear lossless dielectric, perfect conductors, and quasi-static electrostatics? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "b_outer -\u003e a_inner: ln(b/a) -\u003e 0 so capacitance diverges (thin-gap parallel-plate limit)",
+      "b_outer/a_inner -\u003e infinity: capacitance -\u003e 0",
+      "L -\u003e 0: capacitance -\u003e 0",
+      "a_inner \u003e= b_outer: invalid (non-positive or undefined log)"
+    ]
+  },
+  {
+    "function_name": "capacitance_spherical",
+    "function_context": "Computes the capacitance of a concentric spherical-shell capacitor, C = 4*pi*epsilon_r*epsilon_0*a*b/(b-a), in the ideal electrostatic limit.",
+    "params": {
+      "a_inner": {
+        "precise_description": "Radius of the inner conducting sphere in metres (a \u003e 0), the smaller radius where the field and surface charge density are largest. Appears in the product a*b in the numerator and the gap (b - a); for fixed b, larger a (smaller gap) increases C.",
+        "canonical_names": [
+          "inner sphere radius a"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the outer shell radius b_outer",
+          "not a diameter",
+          "not the gap b - a",
+          "not a cylindrical radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "positive, less than b_outer"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 100,
+          "note": "atomic-scale to large electrode spheres"
+        },
+        "invalid_conditions": [
+          "a_inner \u003c= 0",
+          "a_inner \u003e= b_outer"
+        ]
+      },
+      "b_outer": {
+        "precise_description": "Radius of the outer concentric conducting shell in metres, with b \u003e a. Appears in the product a*b in the numerator and sets the gap (b - a) in the denominator; as b -\u003e infinity the device becomes an isolated sphere of self-capacitance 4*pi*epsilon_0*epsilon_r*a.",
+        "canonical_names": [
+          "outer shell radius b"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the inner sphere radius a_inner",
+          "not a diameter",
+          "not the gap b - a",
+          "not a cylindrical shield radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 10,
+          "note": "positive, greater than a_inner"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1e+30,
+          "note": "very large b approaches isolated-sphere limit"
+        },
+        "invalid_conditions": [
+          "b_outer \u003c= a_inner",
+          "b_outer \u003c= 0"
+        ]
+      },
+      "epsilon_r": {
+        "precise_description": "Relative permittivity (dielectric constant) of the homogeneous linear dielectric filling the gap between the shells; dimensionless, \u003e= 1 (1 for vacuum). Multiplies epsilon_0 to give the absolute permittivity and scales the capacitance linearly while reducing the in-gap field for fixed charge.",
+        "canonical_names": [
+          "relative permittivity epsilon_r",
+          "dielectric constant"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute permittivity epsilon = epsilon_r*epsilon_0",
+          "not epsilon_0",
+          "not the susceptibility chi_e = epsilon_r - 1",
+          "not a refractive index"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "ordinary dielectrics"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "high-k materials"
+        },
+        "invalid_conditions": [
+          "epsilon_r \u003c 1 for a passive dielectric",
+          "epsilon_r \u003c= 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Radius ordering b_outer \u003e a_inner \u003e 0 required for positive capacitance and a nonzero gap.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_inner",
+          "b_outer"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "b_outer \u003e a_inner \u003e 0"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Perfect concentricity and spherical symmetry assumed so the field is purely radial.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_inner",
+          "b_outer"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume perfectly concentric spheres with radial-only field? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Ideal conductors (equipotential surfaces), homogeneous isotropic linear lossless dielectric, no free charge in the gap, pure electrostatics.",
+        "binding": "soft",
+        "variables_bound": [
+          "epsilon_r"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the answer assume ideal conductors, a uniform linear dielectric, and electrostatic conditions? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "b_outer -\u003e a_inner: (b-a) -\u003e 0 so capacitance diverges (thin-gap parallel-plate limit)",
+      "b_outer -\u003e infinity: reduces to isolated-sphere self-capacitance 4*pi*epsilon_0*epsilon_r*a",
+      "a_inner -\u003e 0: capacitance -\u003e 0",
+      "a_inner \u003e= b_outer: invalid (zero or negative gap, divergent or negative C)"
+    ]
+  }
+]

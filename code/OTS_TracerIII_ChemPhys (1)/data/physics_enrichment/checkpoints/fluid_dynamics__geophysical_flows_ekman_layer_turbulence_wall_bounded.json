@@ -1,0 +1,797 @@
+[
+  {
+    "function_name": "ekman_layer_thickness",
+    "function_context": "Computes the Ekman layer thickness (Ekman depth) delta_E = sqrt(2*nu/f), the e-folding vertical decay scale of the rotating viscous boundary layer.",
+    "params": {
+      "f_coriolis": {
+        "precise_description": "Coriolis parameter f = 2*Omega*sin(latitude) in s^-1, the local planetary rotation rate that confines momentum laterally; appears under the square root in the denominator so delta_E scales as 1/sqrt(f). For a thin well-defined layer it must be nonzero and used as magnitude (formula assumes positive argument).",
+        "canonical_names": [
+          "Coriolis parameter f",
+          "planetary vorticity f"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the planetary angular velocity Omega (this is f = 2*Omega*sin(lat))",
+          "not the inertial frequency 2*pi/f (this is f itself)",
+          "not the relative vorticity zeta of the flow",
+          "not a temporal oscillation frequency of a wave"
+        ],
+        "valid_range": {
+          "min": 0.00001,
+          "max": 0.00015,
+          "note": "typical Earth mid- to high-latitude |f| in s^-1"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.0007,
+          "note": "near-equatorial tiny f (degenerate) to rapidly rotating laboratory/planetary values"
+        },
+        "invalid_conditions": [
+          "f_coriolis = 0 (equatorial singularity, delta_E -\u003e infinity)",
+          "negative argument 2*nu/f giving nan from sqrt"
+        ]
+      },
+      "nu_visc": {
+        "precise_description": "Kinematic (molecular) or, in geophysical practice, turbulent eddy viscosity nu in m^2/s controlling vertical diffusion of horizontal momentum; delta_E grows as sqrt(nu). Molecular value ~1e-6 m^2/s gives delta_E ~0.1 m, while ocean/atmosphere eddy viscosities 1e-2 to 1e-1 m^2/s give tens to hundreds of metres. Must be positive.",
+        "canonical_names": [
+          "kinematic viscosity nu",
+          "vertical eddy viscosity A_v"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the dynamic viscosity mu (this is nu = mu/rho)",
+          "not a thermal/scalar diffusivity (this is the momentum diffusivity)",
+          "not a horizontal eddy viscosity (this is the vertical A_v)",
+          "not the molecular value when used for ocean/atmosphere (use turbulent A_v)"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.1,
+          "note": "molecular seawater to realistic turbulent eddy viscosity in m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-7,
+          "max": 100,
+          "note": "very low molecular to extreme eddy/laboratory values"
+        },
+        "invalid_conditions": [
+          "nu_visc \u003c= 0 (unphysical negative or zero momentum diffusivity)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Steady, horizontally homogeneous Ekman balance: Coriolis force balances vertical eddy-viscous stress divergence with constant viscosity.",
+        "binding": "hard",
+        "variables_bound": [
+          "nu_visc",
+          "f_coriolis"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a steady, horizontally homogeneous, constant-viscosity rotating boundary layer (Ekman balance)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Thin-layer regime requires low Ekman number (delta_E \u003c\u003c L); the formula degenerates as f -\u003e 0 near the equator.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_coriolis"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_coriolis != 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Argument 2*nu/f must be non-negative for a real thickness.",
+        "binding": "hard",
+        "variables_bound": [
+          "nu_visc",
+          "f_coriolis"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(nu_visc / f_coriolis) \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "f -\u003e 0: delta_E -\u003e infinity (equatorial breakdown)",
+      "nu -\u003e 0: delta_E -\u003e 0 (vanishing viscous layer)",
+      "negative f or nu: sqrt of negative -\u003e nan",
+      "very large nu: layer fills entire fluid depth, thin-layer assumption fails"
+    ]
+  },
+  {
+    "function_name": "ekman_pumping_velocity",
+    "function_context": "Computes the vertical Ekman pumping/suction velocity w_E = curl_z(tau)/(rho*f) at a horizontal point by numerically differentiating a supplied wind-stress field.",
+    "params": {
+      "f_coriolis": {
+        "precise_description": "Coriolis parameter f = 2*Omega*sin(latitude) in s^-1, positive in the Northern Hemisphere and negative in the Southern; enters as 1/f in the prefactor so the relation strengthens toward higher latitude and is singular at the equator. Sign sets whether cyclonic curl produces upwelling or downwelling.",
+        "canonical_names": [
+          "Coriolis parameter f"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not |f| (sign is retained and physically meaningful here)",
+          "not the beta parameter df/dy",
+          "not the relative vorticity of the flow",
+          "not the planetary rotation rate Omega"
+        ],
+        "valid_range": {
+          "min": -0.00015,
+          "max": 0.00015,
+          "note": "signed Earth Coriolis parameter excluding the equator"
+        },
+        "edge_range": {
+          "min": -0.0007,
+          "max": 0.0007,
+          "note": "rapidly rotating regimes; very small |f| approaching equatorial singularity"
+        },
+        "invalid_conditions": [
+          "f_coriolis = 0 (division by zero, equatorial singularity)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step in metres for the adaptive numerical derivative of the stress field; a purely numerical control parameter (default 1e-2 m) that does not affect the analytic result for smooth stress fields. Should be small relative to the spatial scale over which tau varies.",
+        "canonical_names": [
+          "finite-difference step h",
+          "derivative initial step"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the Ekman layer thickness delta_E",
+          "not the fluid depth H",
+          "not a physical length scale of the flow (numerical only)",
+          "not the spatial grid spacing of a field"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "small step relative to the stress-field spatial scale, in metres"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 1000,
+          "note": "very fine (rounding-limited) to coarse step sizes"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (non-positive step)",
+          "h comparable to or larger than the stress variation scale (inaccurate derivative)"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-2 iterable (x, y) giving the horizontal evaluation point in metres where the local stress curl and w_E are computed; x is zonal/eastward and y meridional/northward, consistent with curl_z = d(tau_y)/dx - d(tau_x)/dy.",
+        "canonical_names": [
+          "evaluation point (x, y)",
+          "horizontal position"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a vertical depth z",
+          "not a wavenumber or grid index",
+          "not the Ekman transport vector",
+          "not a velocity coordinate"
+        ],
+        "valid_range": {
+          "min": -10000000,
+          "max": 10000000,
+          "note": "horizontal coordinates spanning ocean-basin scales in metres"
+        },
+        "edge_range": {
+          "min": -40000000,
+          "max": 40000000,
+          "note": "global-scale coordinates"
+        },
+        "invalid_conditions": [
+          "length != 2",
+          "non-finite coordinate values"
+        ]
+      },
+      "rho": {
+        "precise_description": "Reference Boussinesq fluid density in kg/m^3 converting wind-stress curl into a transport divergence; appears as 1/rho so larger density gives weaker pumping. Use ~1025 kg/m^3 for seawater or ~1.2 kg/m^3 for air.",
+        "canonical_names": [
+          "reference density rho",
+          "Boussinesq density rho_0"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not a density anomaly or perturbation (this is the reference density)",
+          "not air density when oceanic (choose consistent fluid)",
+          "not a column-integrated mass",
+          "not the potential density sigma"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1030,
+          "note": "air (~1.2) to seawater (~1025) in kg/m^3"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 1100,
+          "note": "low-density gas to dense brine"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (unphysical density)"
+        ]
+      },
+      "tau_func": {
+        "precise_description": "Callable tau(x, y) returning the two horizontal surface wind-stress components (tau_x, tau_y) in Pa = N/m^2, the air-sea momentum flux per unit area driving Ekman transport. Its vertical curl d(tau_y)/dx - d(tau_x)/dy is the forcing whose sign sets upwelling vs downwelling.",
+        "canonical_names": [
+          "surface wind-stress field tau(x,y)",
+          "momentum flux per unit area"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not a pressure field (it is a momentum flux with stress units Pa)",
+          "not the Ekman transport (transport = (k x tau)/(rho*f))",
+          "not a scalar stress magnitude (it is a 2-vector)",
+          "not the bottom stress (this is the surface stress)"
+        ],
+        "valid_range": {
+          "min": -2,
+          "max": 2,
+          "note": "typical wind-stress component magnitudes in Pa"
+        },
+        "edge_range": {
+          "min": -10,
+          "max": 10,
+          "note": "extreme storm/hurricane wind stress"
+        },
+        "invalid_conditions": [
+          "returns non-length-2 output",
+          "non-differentiable or discontinuous stress field"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Thin steady linear Ekman layer with constant rho, locally constant f (f-plane), hydrostatic Boussinesq dynamics and eddy-viscosity closure.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho",
+          "f_coriolis",
+          "tau_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a thin steady linear Ekman layer with constant density and locally constant Coriolis parameter? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Relation is singular near the equator where f -\u003e 0 and the thin-Ekman-layer assumption breaks down.",
+        "binding": "hard",
+        "variables_bound": [
+          "f_coriolis"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_coriolis != 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Stress field must be sufficiently smooth (continuously differentiable) for the numerical curl to be meaningful.",
+        "binding": "soft",
+        "variables_bound": [
+          "tau_func",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied stress field smooth and differentiable at the evaluation point? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "f -\u003e 0: w_E -\u003e infinity (equatorial singularity)",
+      "zero stress curl: w_E = 0 (no pumping)",
+      "discontinuous/noisy tau_func: numerical derivative may be inaccurate",
+      "h too large: poor gradient estimate; h too small: rounding error"
+    ]
+  },
+  {
+    "function_name": "ekman_spiral_velocity",
+    "function_context": "Solves the steady bottom (frictional) Ekman layer BVP for the horizontal velocity components (u, v) at height z_eval, matching no-slip wall to interior geostrophic flow, allowing depth-dependent eddy viscosity.",
+    "params": {
+      "Az_func": {
+        "precise_description": "Vertical eddy (turbulent) viscosity A_z in m^2/s, supplied as a constant float or callable A_z(z) for depth-dependent mixing (default 0.05); it closes the vertical Reynolds-stress term and controls layer thickness via delta = sqrt(2*A_z/|f|). When callable it forces the numerical BVP solution.",
+        "canonical_names": [
+          "vertical eddy viscosity A_z",
+          "turbulent momentum diffusivity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the molecular kinematic viscosity nu (this is the turbulent A_z)",
+          "not a horizontal eddy viscosity",
+          "not a scalar/thermal diffusivity",
+          "not the dynamic viscosity mu"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "realistic turbulent vertical eddy viscosity in m^2/s"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 10,
+          "note": "molecular to very vigorous turbulent mixing"
+        },
+        "invalid_conditions": [
+          "A_z \u003c= 0 anywhere (unphysical, code floors at 1e-12)"
+        ]
+      },
+      "U_geostrophic": {
+        "precise_description": "Interior geostrophic speed U_g in m/s along the +x axis (default 10), so (u_g, v_g) = (U_g, 0); the pressure-gradient-balanced flow above the friction layer that the velocity must approach as z -\u003e z_max. Sets the linear velocity scale of the entire spiral and defines the reference direction.",
+        "canonical_names": [
+          "geostrophic velocity U_g",
+          "interior free-stream speed"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the friction velocity u_tau (no-slip wall scale)",
+          "not the local boundary-layer velocity u (this is the matched interior value)",
+          "not the Ekman transport speed",
+          "not the phase speed"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "typical geostrophic wind/current speeds in m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 200,
+          "note": "zero (no flow) to extreme jet-stream speeds"
+        },
+        "invalid_conditions": [
+          "negative magnitude treated as reversed direction (acceptable but changes orientation)"
+        ]
+      },
+      "f_coriolis": {
+        "precise_description": "Coriolis parameter f = 2*Omega*sin(latitude) in s^-1 (default 1e-4, mid-latitude), setting the Coriolis term f x u and the sense/magnitude of spiral turning; enters delta = sqrt(2*A_z/|f|), so larger |f| yields a thinner, more tightly wound layer.",
+        "canonical_names": [
+          "Coriolis parameter f"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the inertial period 2*pi/f",
+          "not Omega the planetary rotation rate",
+          "not the relative vorticity of the flow",
+          "not a temporal wave frequency"
+        ],
+        "valid_range": {
+          "min": 0.00001,
+          "max": 0.00015,
+          "note": "Earth mid- to high-latitude |f| in s^-1"
+        },
+        "edge_range": {
+          "min": -0.00015,
+          "max": 0.0007,
+          "note": "signed/rapidly rotating; near-zero approaches equatorial degeneracy"
+        },
+        "invalid_conditions": [
+          "f_coriolis = 0 (delta diverges, BVP ill-posed)"
+        ]
+      },
+      "z_eval": {
+        "precise_description": "Height above the bottom solid boundary in metres at which (u, v) is evaluated; z = 0 is the no-slip wall and z -\u003e z_max approaches geostrophy. The dimensionless ratio z/delta controls both the exponential decay and the spiral rotation angle.",
+        "canonical_names": [
+          "wall-normal height z",
+          "evaluation height above bed"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the Ekman depth delta (this is the position)",
+          "not a horizontal coordinate",
+          "not z_max the domain top",
+          "not a dimensionless z/delta (this is dimensional metres)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "from the wall to several Ekman depths in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5000,
+          "note": "very deep evaluation within an atmospheric/oceanic layer"
+        },
+        "invalid_conditions": [
+          "z_eval \u003c 0 (below the wall)",
+          "z_eval \u003e z_max (outside integration domain)"
+        ]
+      },
+      "z_max": {
+        "precise_description": "Top of the integration domain in metres where the geostrophic matching condition (u, v) -\u003e (U_g, 0) is imposed; if None defaults to about six Ekman depths (6*delta) computed from a representative A_z, deep enough that residual spiral oscillations are negligible.",
+        "canonical_names": [
+          "domain top z_max",
+          "matching height"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the Ekman depth delta (it is ~6*delta)",
+          "not the physical fluid depth H necessarily",
+          "not the evaluation height z_eval",
+          "not a velocity bound"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 5000,
+          "note": "several Ekman depths in metres"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 10000,
+          "note": "shallow truncated to very deep domains"
+        },
+        "invalid_conditions": [
+          "z_max \u003c= 0",
+          "z_max less than a few Ekman depths (truncation error, spiral not decayed)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Steady, horizontally homogeneous, hydrostatic Boussinesq f-plane momentum balance with no-slip wall and geostrophic matching aloft.",
+        "binding": "hard",
+        "variables_bound": [
+          "Az_func",
+          "f_coriolis",
+          "U_geostrophic"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a steady horizontally homogeneous f-plane Ekman balance with no-slip wall and geostrophic matching? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "No-slip at z=0 (u=v=0) and geostrophic matching (u,v)-\u003e(U_g,0) at z=z_max.",
+        "binding": "hard",
+        "variables_bound": [
+          "z_eval",
+          "z_max",
+          "U_geostrophic"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Were no-slip wall and geostrophic top boundary conditions applied? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Evaluation height must lie within the integration domain.",
+        "binding": "hard",
+        "variables_bound": [
+          "z_eval",
+          "z_max"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0.0 \u003c= z_eval \u003c= z_max"
+      }
+    ],
+    "edge_case_behavior": [
+      "z_eval = 0: returns (0, 0) by no-slip BC",
+      "z_eval \u003e\u003e delta: approaches (U_g, 0) geostrophic",
+      "f -\u003e 0: delta diverges, ill-posed",
+      "A_z -\u003e 0: floored at 1e-12 to avoid division blowup",
+      "z_max too small: spiral not fully decayed, BVP solution biased"
+    ]
+  },
+  {
+    "function_name": "wall_y_plus",
+    "function_context": "Computes the dimensionless wall coordinate y+ = y*u_tau/nu, the wall-normal distance in viscous inner units (a local friction Reynolds number).",
+    "params": {
+      "nu_visc": {
+        "precise_description": "Kinematic viscosity nu = mu/rho of the fluid in m^2/s, the molecular momentum-diffusion coefficient setting the viscous length scale delta_nu = nu/u_tau. Appears in the denominator, so larger nu thickens the viscous sublayer and lowers y+ at fixed physical distance. Must be positive.",
+        "canonical_names": [
+          "kinematic viscosity nu"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the dynamic viscosity mu (this is nu = mu/rho)",
+          "not a turbulent eddy viscosity (this is molecular)",
+          "not the viscous length delta_nu = nu/u_tau",
+          "not a thermal diffusivity"
+        ],
+        "valid_range": {
+          "min": 1e-7,
+          "max": 0.0015,
+          "note": "gases and common liquids in m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 0.1,
+          "note": "very low (liquid metals) to highly viscous fluids"
+        },
+        "invalid_conditions": [
+          "nu_visc \u003c= 0 (division by zero or unphysical viscosity)"
+        ]
+      },
+      "u_tau": {
+        "precise_description": "Friction (shear) velocity u_tau = sqrt(tau_w/rho) in m/s, the characteristic velocity scale of the near-wall region built from mean wall shear stress and density. Appears in the numerator, so larger wall stress compresses the viscous length and raises y+ at fixed physical distance. Must be positive.",
+        "canonical_names": [
+          "friction velocity u_tau",
+          "shear velocity u_*"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the free-stream/geostrophic velocity U",
+          "not the local mean velocity at y",
+          "not the wall shear stress tau_w itself (this is its velocity scale)",
+          "not the bulk/mean velocity"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 10,
+          "note": "typical friction velocities in m/s"
+        },
+        "edge_range": {
+          "min": 0.00001,
+          "max": 100,
+          "note": "near-laminar wall to extreme high-speed flows"
+        },
+        "invalid_conditions": [
+          "u_tau \u003c= 0 (no wall shear, undefined inner scaling)"
+        ]
+      },
+      "y_wall": {
+        "precise_description": "Physical wall-normal distance y from the solid surface to the point of interest in metres, with y=0 at the wall. Enters linearly in the numerator, so y+ is directly proportional to y. Dividing by the viscous length delta_nu = nu/u_tau yields y+.",
+        "canonical_names": [
+          "wall-normal distance y",
+          "wall distance"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the dimensionless y+ (this is the dimensional precursor)",
+          "not the boundary-layer thickness delta",
+          "not a streamwise or spanwise coordinate",
+          "not the viscous length delta_nu"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "from wall up to outer boundary-layer scale in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "atmospheric surface-layer heights to micro-scale"
+        },
+        "invalid_conditions": [
+          "y_wall \u003c 0 (point inside the wall)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Inner (viscous) wall scaling assumes a wall-bounded turbulent shear flow with a well-defined wall shear stress.",
+        "binding": "soft",
+        "variables_bound": [
+          "u_tau",
+          "nu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat y+ as the inner-scaled wall coordinate of a wall-bounded turbulent flow? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All inputs positive (y_wall non-negative) so y+ is non-negative and finite.",
+        "binding": "hard",
+        "variables_bound": [
+          "y_wall",
+          "u_tau",
+          "nu_visc"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "y_wall \u003e= 0 and u_tau \u003e 0 and nu_visc \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "y_wall = 0: y+ = 0 (at the wall)",
+      "nu -\u003e 0: y+ -\u003e infinity (high-Reynolds limit)",
+      "u_tau -\u003e 0: y+ -\u003e 0 (no wall shear)",
+      "nu -\u003e infinity or u_tau = 0: degenerate/undefined inner scaling"
+    ]
+  },
+  {
+    "function_name": "log_law_buffer_layer",
+    "function_context": "Returns the dimensionless mean streamwise velocity u+ as a piecewise function of y+ across the viscous sublayer (u+=y+), buffer layer (u+=5*ln(y+)-3.05), and logarithmic layer (u+=ln(y+)/0.41+5.2).",
+    "params": {
+      "y_plus": {
+        "precise_description": "Dimensionless wall coordinate y+ = y*u_tau/nu measuring wall-normal distance in viscous length scales delta_nu = nu/u_tau; dimensionless and non-negative. Its value selects the inner-layer zone: y+\u003c5 viscous sublayer, 5\u003c=y+\u003c30 buffer layer, y+\u003e=30 log law.",
+        "canonical_names": [
+          "wall coordinate y+",
+          "dimensionless wall distance"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the dimensional wall distance y (this is in viscous units)",
+          "not the dimensionless velocity u+ (this is the abscissa)",
+          "not the friction Reynolds number Re_tau (that is y+ at the edge)",
+          "not a streamwise x+ coordinate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "from wall through log layer in inner units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "out to very high friction Reynolds numbers"
+        },
+        "invalid_conditions": [
+          "y_plus \u003c 0 (point inside wall)",
+          "y_plus = 0 giving ln undefined in buffer/log branches (only reached for y+\u003e=5)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Statistically steady, fully developed turbulent wall-bounded flow at high Reynolds number, hydraulically smooth wall, zero or mild pressure gradient, no outer wake.",
+        "binding": "hard",
+        "variables_bound": [
+          "y_plus"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a high-Reynolds, smooth-wall, zero-pressure-gradient fully developed turbulent flow with no wake correction? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Branch selection by y+ thresholds (5 and 30) reflects viscous, buffer, and logarithmic inner-layer regimes.",
+        "binding": "hard",
+        "variables_bound": [
+          "y_plus"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "y_plus \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "y_plus = 0: returns 0 (viscous sublayer u+=y+)",
+      "y_plus near 5: small discontinuity between linear and buffer fit",
+      "y_plus near 30: minor mismatch between buffer fit and log law",
+      "y_plus -\u003e infinity: u+ grows logarithmically (no outer wake captured)"
+    ]
+  },
+  {
+    "function_name": "wake_law",
+    "function_context": "Evaluates Coles' law of the wake at the boundary-layer edge (y/delta=1, W=2), giving the maximum u+ = ln(y+)/kappa + 5.2 + 2*Pi/kappa.",
+    "params": {
+      "Pi_w": {
+        "precise_description": "Coles' wake-strength parameter (dimensionless) quantifying the outer-layer departure from the log law; the additive defect at the boundary-layer edge is 2*Pi/kappa. Pi is near 0 in fully developed pipe/channel flow, about 0.55 for a zero-pressure-gradient flat-plate boundary layer (default), and rises under adverse pressure gradients toward separation.",
+        "canonical_names": [
+          "Coles wake-strength parameter Pi",
+          "wake parameter Pi"
+        ],
+        "source_type": "measured",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the von Karman constant kappa",
+          "not the log-law intercept B",
+          "not the wake function W (this is its amplitude)",
+          "not the mathematical constant pi"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.7,
+          "note": "from pipe/channel (~0) to ZPG boundary layer (~0.55)"
+        },
+        "edge_range": {
+          "min": -0.2,
+          "max": 7,
+          "note": "favorable pressure gradient (slightly negative) to strong adverse near separation"
+        },
+        "invalid_conditions": [
+          "strongly negative Pi giving unphysical defect (model breakdown)"
+        ]
+      },
+      "kappa_w": {
+        "precise_description": "Von Karman constant (dimensionless), the universal slope parameter of the logarithmic overlap region; appears as 1/kappa multiplying both the log term and the wake term. Canonical value ~0.41 (literature range 0.38-0.42); smaller kappa steepens the profile.",
+        "canonical_names": [
+          "von Karman constant kappa"
+        ],
+        "source_type": "fundamental_constant",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the wake parameter Pi",
+          "not the log-law intercept B (=5.2 here)",
+          "not a thermal conductivity",
+          "not the wavenumber"
+        ],
+        "valid_range": {
+          "min": 0.38,
+          "max": 0.42,
+          "note": "accepted smooth-wall von Karman constant range"
+        },
+        "edge_range": {
+          "min": 0.35,
+          "max": 0.45,
+          "note": "wider literature spread across flows and fitting methods"
+        },
+        "invalid_conditions": [
+          "kappa_w \u003c= 0 (division by zero, unphysical)"
+        ]
+      },
+      "y_plus_w": {
+        "precise_description": "Wall-normal distance in inner (viscous) units, y+ = y*u_tau/nu (dimensionless), taken here at the boundary-layer edge (y=delta) so that y+ corresponds to the friction Reynolds number; sets the argument of the logarithm, valid only above the buffer layer (y+\u003e~30) and must be positive.",
+        "canonical_names": [
+          "wall coordinate y+ at edge",
+          "edge friction Reynolds number Re_tau"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the dimensional wall distance y",
+          "not the dimensionless velocity u+ (this is the abscissa)",
+          "not the y/delta wake argument (=1 here)",
+          "not a streamwise coordinate"
+        ],
+        "valid_range": {
+          "min": 30,
+          "max": 100000,
+          "note": "log/wake region up to high friction Reynolds numbers"
+        },
+        "edge_range": {
+          "min": 30,
+          "max": 1000000,
+          "note": "extreme high-Reynolds atmospheric/geophysical flows"
+        },
+        "invalid_conditions": [
+          "y_plus_w \u003c= 0 (ln undefined)",
+          "y_plus_w \u003c ~30 (below log-law validity)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Valid in the fully turbulent overlap+wake region (y+\u003e~30 up to y/delta~1) at high Reynolds number; breaks down in viscous sublayer and buffer layer.",
+        "binding": "hard",
+        "variables_bound": [
+          "y_plus_w"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "y_plus_w \u003e 30"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Evaluated at the boundary-layer edge y/delta=1 where Coles' wake function W=2 (giving the 2*Pi/kappa term).",
+        "binding": "hard",
+        "variables_bound": [
+          "Pi_w",
+          "kappa_w"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer evaluate the wake law at the boundary-layer edge (y/delta=1, W=2)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Smooth-wall, mild-to-moderate pressure gradient; roughness shift Delta-u+ neglected and intercept B fixed at 5.2.",
+        "binding": "soft",
+        "variables_bound": [
+          "Pi_w"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a smooth wall with intercept B=5.2 and no roughness correction? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "y_plus_w -\u003e 0+: ln(y+) -\u003e -infinity (model invalid, sublayer)",
+      "kappa_w -\u003e 0: u+ -\u003e infinity (division blowup)",
+      "Pi=0: reduces to pure log law u+=ln(y+)/kappa+5.2",
+      "large Pi (adverse gradient): large wake bulge approaching separation"
+    ]
+  }
+]

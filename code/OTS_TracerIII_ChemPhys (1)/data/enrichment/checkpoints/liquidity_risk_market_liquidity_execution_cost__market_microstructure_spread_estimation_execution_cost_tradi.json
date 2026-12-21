@@ -1,0 +1,729 @@
+[
+  {
+    "function_name": "roll_implied_spread",
+    "function_context": "Estimates the effective bid-ask spread from transaction price data alone using Roll's (1984) model, which exploits the negative first-order serial covariance of price changes induced by the bid-ask bounce; the spread is computed as 2√(−Cov(Δpₜ, Δpₜ₋₁)) when the autocovariance is negative, and zero otherwise.",
+    "params": {
+      "prices": {
+        "precise_description": "A time-ordered array or Series of sequential transaction prices for a single security. These are actual trade prices (not mid-quotes), as the Roll model specifically requires transaction prices that alternate between bid and ask due to the bid-ask bounce. The array must contain at least 3 observations to compute two consecutive price changes and their covariance.",
+        "canonical_names": [
+          "transaction prices",
+          "trade prices",
+          "last sale prices"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not mid-quote prices (which would not exhibit the bid-ask bounce that Roll's model exploits)",
+          "not bid or ask prices individually (the model requires actual transaction prices that bounce between bid and ask)",
+          "not log prices (the implementation takes raw price levels and computes first differences, not log returns)",
+          "not volume-weighted average prices"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Positive transaction prices for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Fewer than 3 prices (cannot compute autocovariance of price changes)",
+          "Contains NaN or infinite values",
+          "All prices identical (zero variance, covariance is zero, returns spread of 0)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Roll model assumes that the true (efficient) price follows a random walk and that trades occur equally likely at the bid or ask. Under these assumptions, the first-order autocovariance of price changes equals −s²/4 where s is the spread, yielding s = 2√(−Cov). When the empirical autocovariance is non-negative, the model is undefined and the function returns 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The Roll model is designed for equity and similar securities traded in dealer or auction markets where the bid-ask bounce is the dominant source of negative serial correlation in transaction prices.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The implementation uses np.cov which computes the sample covariance (dividing by N-1), consistent with standard statistical estimation. The covariance is computed between dp[1:] and dp[:-1], i.e., between consecutive non-overlapping price changes.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The model assumes no information asymmetry or inventory effects beyond the simple bid-ask bounce. In practice, informed trading, order flow autocorrelation, and other microstructure effects can cause the autocovariance to be positive, in which case the function returns 0.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all prices are identical, all price changes are zero, covariance is zero (or NaN due to zero variance), and the function returns 0.0.",
+      "If the autocovariance of price changes is positive (e.g., due to momentum or trending prices), the function returns 0.0 rather than an imaginary number.",
+      "With exactly 3 prices, there are only 2 price changes, so the covariance is computed from a sample of size 1 for each lag pair, which is statistically unreliable.",
+      "Very large price arrays will produce a more stable estimate but the Roll model assumes stationarity of the spread over the sample period."
+    ]
+  },
+  {
+    "function_name": "slippage",
+    "function_context": "Computes slippage as the simple arithmetic difference between the actual execution price and the expected (decision/target) price, measuring the cost of execution degradation; positive values indicate the trader paid more than expected (unfavorable for a buyer), consistent with the Encyclopedia of Financial Models' definition of market impact as the difference between execution price and a fair market benchmark.",
+    "params": {
+      "actual_execution_price": {
+        "precise_description": "The price at which the trade was actually executed in the market. This is the fill price reported on the trade confirmation, reflecting all market impact, timing delays, and order handling effects. In the context of the Encyclopedia of Financial Models, this corresponds to pₑₓ in the market impact formulas.",
+        "canonical_names": [
+          "execution price",
+          "fill price",
+          "trade price",
+          "pex"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the mid-quote price at the time of execution (which would be the benchmark, not the actual fill)",
+          "not the VWAP of the execution (which is a volume-weighted average across multiple fills)",
+          "not the limit price on the order (which is the maximum/minimum acceptable price, not the actual fill)",
+          "not the closing price or any post-trade benchmark"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Any positive traded price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 500000,
+          "note": "Penny stocks or high-priced securities"
+        },
+        "invalid_conditions": [
+          "Negative or zero price",
+          "NaN or infinite values"
+        ]
+      },
+      "expected_price": {
+        "precise_description": "The price the trader expected or targeted at the time the trade decision was made. This is a pre-trade benchmark price, such as the mid-quote at decision time, the arrival price, or the price at order submission. In the Encyclopedia of Financial Models' terminology, this corresponds to pₚᵣₑ (the pre-trade price benchmark) used in MIₚᵣₑ = (pₑₓ/pₚᵣₑ − 1)·χ, though here the computation is an absolute difference rather than a relative one.",
+        "canonical_names": [
+          "decision price",
+          "arrival price",
+          "benchmark price",
+          "target price",
+          "pre-trade price",
+          "ppre"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the post-trade benchmark price (e.g., closing price), which would measure a different type of impact",
+          "not the VWAP benchmark (which is a same-day average measure)",
+          "not the limit price on the order",
+          "not the previous day's closing price unless that is specifically chosen as the benchmark"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Any positive benchmark price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 500000,
+          "note": "Penny stocks or high-priced securities"
+        },
+        "invalid_conditions": [
+          "Negative or zero price",
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The sign convention is that positive slippage means the execution price exceeded the expected price, which is unfavorable for a buyer but favorable for a seller. Users must interpret the sign in the context of trade direction (buy vs. sell). The Encyclopedia of Financial Models uses a direction indicator χ (±1) to handle this, but this function does not incorporate trade direction.",
+        "binding": "soft",
+        "variables_bound": [
+          "actual_execution_price",
+          "expected_price"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "This is an absolute (dollar) measure of slippage, not a relative (percentage) measure. To convert to a percentage, divide by expected_price. The Encyclopedia of Financial Models' MI formulas use relative measures (pₑₓ/pₚᵣₑ − 1).",
+        "binding": "hard",
+        "variables_bound": [
+          "actual_execution_price",
+          "expected_price"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both prices should be for the same security and denominated in the same currency. The expected_price should be contemporaneous with or prior to the trade decision time.",
+        "binding": "hard",
+        "variables_bound": [
+          "actual_execution_price",
+          "expected_price"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If actual_execution_price equals expected_price, slippage is exactly 0, indicating perfect execution.",
+      "Negative slippage (actual \u003c expected) indicates price improvement for a buyer, which can occur with limit orders or favorable market moves.",
+      "Very large positive slippage may indicate a market impact event or erroneous trade data."
+    ]
+  },
+  {
+    "function_name": "adverse_selection_cost",
+    "function_context": "Computes the adverse selection component of the bid-ask spread as the difference between the effective spread and the realized spread, representing the permanent price impact attributable to informed trading; this decomposition follows the Huang and Stoll (1996) / Glosten and Harris (1988) framework where the effective spread is split into a transitory component (realized spread, compensating the liquidity provider) and a permanent component (adverse selection cost, reflecting information asymmetry).",
+    "params": {
+      "effective_spread": {
+        "precise_description": "The effective spread for a given trade, typically computed as 2 × |trade_price − midpoint| where midpoint is the prevailing mid-quote at the time of the trade. It measures the total round-trip cost of immediacy paid by the liquidity demander. This is the ex-ante cost of executing at the trade price relative to the fair value (mid-quote). Per the Encyclopedia of Financial Models, the bid-ask spread is a key explicit/implicit transaction cost component.",
+        "canonical_names": [
+          "effective spread",
+          "effective bid-ask spread",
+          "realized effective spread"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the quoted spread (best ask − best bid), which is the displayed spread before any trade occurs",
+          "not the realized spread (which is the ex-post revenue to the liquidity provider after price adjustment)",
+          "not the Roll implied spread (which is estimated from autocovariance of price changes)",
+          "not a percentage spread (this is in price units, typically dollars per share times 2)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Non-negative; typically a few cents to a few dollars for equities"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Very illiquid securities may have large effective spreads"
+        },
+        "invalid_conditions": [
+          "Negative effective spread (by definition it is non-negative since it uses absolute value)"
+        ]
+      },
+      "realized_spread": {
+        "precise_description": "The realized spread for a given trade, typically computed as 2 × direction × (trade_price − midpoint_{t+Δ}) where direction is +1 for buyer-initiated and −1 for seller-initiated trades, and midpoint_{t+Δ} is the mid-quote at some fixed interval (e.g., 5 minutes, 30 minutes) after the trade. It measures the ex-post revenue to the liquidity provider after the permanent price impact has been absorbed. Can be negative if the price moves against the liquidity provider.",
+        "canonical_names": [
+          "realized spread",
+          "ex-post spread",
+          "liquidity provider revenue"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the effective spread (which is the ex-ante total cost, not the ex-post provider revenue)",
+          "not the quoted spread",
+          "not the adverse selection component itself (this is the complement of adverse selection within the effective spread)",
+          "not the price impact in percentage terms"
+        ],
+        "valid_range": {
+          "min": -50,
+          "max": 100,
+          "note": "Can be negative when informed trading causes the price to move against the liquidity provider"
+        },
+        "edge_range": {
+          "min": -20,
+          "max": 50,
+          "note": "Highly negative realized spreads indicate strong adverse selection"
+        },
+        "invalid_conditions": [
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "By construction, effective_spread = realized_spread + adverse_selection_cost. This is an accounting identity in the spread decomposition literature (Huang \u0026 Stoll, 1996). The function computes the residual: adverse_selection_cost = effective_spread − realized_spread.",
+        "binding": "hard",
+        "variables_bound": [
+          "effective_spread",
+          "realized_spread"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both effective_spread and realized_spread must be computed using the same units (e.g., both in dollars per share, or both in basis points) and the same trade direction convention. The time horizon Δ for the realized spread must be consistently applied.",
+        "binding": "hard",
+        "variables_bound": [
+          "effective_spread",
+          "realized_spread"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The decomposition assumes that the permanent price change after the trade reflects information content (adverse selection), while the transitory component reflects inventory costs, order processing costs, and other non-informational factors. This interpretation relies on the semi-strong form efficient market hypothesis.",
+        "binding": "soft",
+        "variables_bound": [
+          "effective_spread",
+          "realized_spread"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If realized_spread equals effective_spread, adverse selection cost is zero, implying no information content in the trade.",
+      "If realized_spread is zero, the entire effective spread is attributed to adverse selection.",
+      "If realized_spread is negative, adverse selection cost exceeds the effective spread, indicating the liquidity provider lost money on the trade due to informed trading.",
+      "If effective_spread is zero (trade at midpoint), adverse selection cost equals the negative of the realized spread."
+    ]
+  },
+  {
+    "function_name": "fill_ratio",
+    "function_context": "Computes the fill ratio (also called fill rate) as the proportion of the total submitted order quantity that was actually executed, yielding a value between 0 and 1 that measures execution completeness; this is a fundamental order quality metric in transaction cost analysis, particularly relevant for limit orders where execution is not guaranteed (as noted in the Encyclopedia of Financial Models: limit orders guarantee price but not execution).",
+    "params": {
+      "executed_quantity": {
+        "precise_description": "The number of shares (or contracts/units) of the order that were actually filled/executed in the market. This is the cumulative quantity that received a trade confirmation, which may be less than or equal to the submitted quantity. For a fully filled order, this equals submitted_quantity; for an unfilled order, this is zero.",
+        "canonical_names": [
+          "filled quantity",
+          "executed shares",
+          "fill size",
+          "traded quantity"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the submitted/ordered quantity (which is the total amount requested)",
+          "not the remaining/unfilled quantity (which is submitted minus executed)",
+          "not the displayed quantity (which may differ in iceberg/reserve orders)",
+          "not the dollar value of the execution (this is in share/unit terms)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative integer or fractional shares; zero means no fill"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Very large block orders"
+        },
+        "invalid_conditions": [
+          "Negative quantity",
+          "Exceeds submitted_quantity (cannot fill more than ordered in standard markets)",
+          "NaN"
+        ]
+      },
+      "submitted_quantity": {
+        "precise_description": "The total number of shares (or contracts/units) originally submitted in the order to the market or broker. This is the full intended trade size before any partial fills or cancellations. It serves as the denominator in the fill ratio calculation and must be strictly positive.",
+        "canonical_names": [
+          "order quantity",
+          "submitted shares",
+          "order size",
+          "total order quantity"
+        ],
+        "source_type": "contractual",
+        "economic_type": "count",
+        "is_not": [
+          "not the executed/filled quantity (which is the amount actually traded)",
+          "not the average daily volume of the security",
+          "not the displayed quantity in an iceberg order",
+          "not the dollar notional of the order"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000000000,
+          "note": "Must be strictly positive; at least 1 share/unit"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000000000,
+          "note": "Very large institutional block orders"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative quantity",
+          "NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "executed_quantity must be less than or equal to submitted_quantity for the fill ratio to be in [0, 1]. If executed_quantity \u003e submitted_quantity, the ratio exceeds 1, which is economically invalid under normal market conditions (no overfill).",
+        "binding": "hard",
+        "variables_bound": [
+          "executed_quantity",
+          "submitted_quantity"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Both quantities must be in the same units (shares, contracts, lots, etc.) for the ratio to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "executed_quantity",
+          "submitted_quantity"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Fill ratio is most meaningful for limit orders and other conditional orders where partial fills are common. For market orders in liquid markets, the fill ratio is typically 1.0 (complete fill guaranteed).",
+        "binding": "soft",
+        "variables_bound": [
+          "executed_quantity",
+          "submitted_quantity"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If executed_quantity is 0, fill ratio is 0.0, indicating the order was completely unfilled (e.g., limit price never reached).",
+      "If executed_quantity equals submitted_quantity, fill ratio is 1.0, indicating complete execution.",
+      "If submitted_quantity is 0, a ZeroDivisionError will occur.",
+      "If executed_quantity exceeds submitted_quantity (e.g., due to data error), the ratio exceeds 1.0, which is economically anomalous."
+    ]
+  },
+  {
+    "function_name": "kyle_lambda",
+    "function_context": "Estimates Kyle's lambda (λ), the price impact coefficient from Kyle's (1985) sequential trade model, by regressing observed price changes on signed order flow using OLS; lambda measures the permanent price impact per unit of order flow and reflects the degree of information asymmetry in the market, where higher lambda indicates less liquid markets with greater adverse selection.",
+    "params": {
+      "order_flow": {
+        "precise_description": "An array of signed (directional) order flow values for each observation period. Positive values represent net buying pressure (buyer-initiated volume minus seller-initiated volume) and negative values represent net selling pressure. In Kyle's (1985) model, this corresponds to the total order flow x = u + v where u is informed trading and v is noise trading. The sign classification is typically done using the Lee-Ready algorithm or similar trade classification methods. Each element corresponds to the same time period as the corresponding element in price_changes.",
+        "canonical_names": [
+          "signed order flow",
+          "net order flow",
+          "order imbalance",
+          "trade imbalance"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "count",
+        "is_not": [
+          "not unsigned (absolute) volume or turnover",
+          "not the number of trades (this is volume-based, not count-based)",
+          "not price changes (which are the dependent variable in the regression)",
+          "not the bid-ask spread or any spread measure",
+          "not a single scalar value (it is a time series array)"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Signed values; magnitude depends on share volume units"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Very large order imbalances in highly traded securities"
+        },
+        "invalid_conditions": [
+          "All zeros (no variation in order flow, regression undefined)",
+          "Fewer than 2 observations",
+          "NaN or infinite values",
+          "Different length than price_changes"
+        ]
+      },
+      "price_changes": {
+        "precise_description": "An array of price changes (Δp) for each observation period, computed as the difference in price between consecutive periods (pₜ − pₜ₋₁) or equivalently the change in the efficient/transaction price. In Kyle's (1985) model, the market maker sets prices as a linear function of total order flow: Δp = λ·(order_flow) + ε. Each element corresponds to the same time period as the corresponding element in order_flow.",
+        "canonical_names": [
+          "price changes",
+          "price innovations",
+          "delta p",
+          "price increments"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not price levels (these are first differences of prices)",
+          "not returns (percentage changes); these are absolute price changes in currency units",
+          "not order flow (which is the independent variable)",
+          "not log returns",
+          "not a single scalar value (it is a time series array)"
+        ],
+        "valid_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "Signed price changes in currency units; magnitude depends on price level"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "Large price moves in volatile or high-priced securities"
+        },
+        "invalid_conditions": [
+          "All zeros (no price variation, regression trivial)",
+          "Fewer than 2 observations",
+          "NaN or infinite values",
+          "Different length than order_flow"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The regression is Δp = α + λ·(order_flow) + ε, estimated by OLS with a constant (intercept) added via sm.add_constant. Kyle's lambda is the slope coefficient (model.params[1]). The intercept captures any drift in prices unrelated to order flow.",
+        "binding": "hard",
+        "variables_bound": [
+          "order_flow",
+          "price_changes"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Kyle's (1985) model assumes a single informed trader, competitive risk-neutral market makers, and normally distributed asset values. The linear price impact (Δp = λ·q) is an equilibrium result under these assumptions. In practice, lambda is estimated empirically and the linearity assumption may not hold for very large order flows.",
+        "binding": "soft",
+        "variables_bound": [
+          "order_flow",
+          "price_changes"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "order_flow and price_changes must have the same length and be aligned in time (same observation periods). The time frequency (tick, minute, 5-minute, daily) affects the magnitude and interpretation of lambda.",
+        "binding": "hard",
+        "variables_bound": [
+          "order_flow",
+          "price_changes"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A positive lambda indicates that buying pressure raises prices and selling pressure lowers them, consistent with the information asymmetry interpretation. Lambda should be positive in well-functioning markets; a negative lambda would suggest model misspecification or data issues.",
+        "binding": "soft",
+        "variables_bound": [
+          "order_flow",
+          "price_changes"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If order_flow has zero variance (all identical values), the OLS regression will fail or produce undefined coefficients due to perfect multicollinearity with the constant.",
+      "With very few observations (e.g., 2-3), the regression will have no degrees of freedom for inference, and r_squared may be misleadingly high.",
+      "If price_changes and order_flow are uncorrelated, lambda will be near zero and r_squared will be near zero, indicating no detectable price impact.",
+      "Outliers in order_flow or price_changes can heavily influence the OLS estimate of lambda."
+    ]
+  },
+  {
+    "function_name": "price_impact",
+    "function_context": "Computes the percentage price impact of a trade as the relative deviation of the execution price from the mid-market price, expressed in percentage points; this corresponds to the pre-trade market impact measure MI = (pₑₓ/pₚᵣₑ − 1) from the Encyclopedia of Financial Models where the mid-price serves as the benchmark, without a trade direction indicator.",
+    "params": {
+      "execution_price": {
+        "precise_description": "The actual price at which the trade was executed in the market. This is the fill price on the trade confirmation, reflecting all market impact, spread costs, and order handling effects. In the Encyclopedia of Financial Models' notation, this is pₑₓ. For a buy order, this is typically above the mid-price; for a sell order, typically below.",
+        "canonical_names": [
+          "execution price",
+          "fill price",
+          "trade price",
+          "pex"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the mid-quote price (which is the benchmark denominator)",
+          "not the limit price on the order",
+          "not the VWAP execution price (which averages across multiple fills)",
+          "not the closing or opening price used as a post-trade benchmark"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Strictly positive traded price"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 500000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Zero (would produce -100% impact)",
+          "Negative price",
+          "NaN or infinite"
+        ]
+      },
+      "mid_price": {
+        "precise_description": "The mid-market price at the time the order was placed or immediately before execution, computed as the average of the best bid and best ask prices: (bid + ask) / 2. This serves as the fair value benchmark against which execution quality is measured. In the Encyclopedia of Financial Models' framework, this corresponds to the pre-trade benchmark pₚᵣₑ. It represents the no-trade price estimate.",
+        "canonical_names": [
+          "mid-price",
+          "mid-quote",
+          "midpoint price",
+          "mid-market price",
+          "fair value benchmark"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the execution price (which is the actual fill price)",
+          "not the bid price alone or ask price alone",
+          "not the VWAP benchmark (which is a volume-weighted average over a period)",
+          "not the last trade price (which may differ from the current mid-quote)",
+          "not the closing price or any post-trade benchmark"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Strictly positive; must be between bid and ask"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 500000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative price",
+          "NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The result is in percentage points (multiplied by 100), not in decimal form. A result of 0.5 means 0.5% price impact, not 50%. This is a relative measure consistent with MI = (pₑₓ/pₚᵣₑ − 1) × 100.",
+        "binding": "hard",
+        "variables_bound": [
+          "execution_price",
+          "mid_price"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "No trade direction indicator (χ) is applied, unlike the Encyclopedia of Financial Models' formula. For buy orders, positive impact means the trader paid above mid (unfavorable). For sell orders, negative impact means the trader received below mid (also unfavorable). Users must interpret the sign based on trade direction.",
+        "binding": "soft",
+        "variables_bound": [
+          "execution_price",
+          "mid_price"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The mid_price should be the prevailing mid-quote at or immediately before the trade execution time. Using a stale mid-price introduces measurement error in the impact estimate.",
+        "binding": "hard",
+        "variables_bound": [
+          "execution_price",
+          "mid_price"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If execution_price equals mid_price, price impact is exactly 0%, indicating execution at fair value (no market impact).",
+      "If mid_price approaches zero, the percentage impact approaches ±infinity, which is economically meaningless.",
+      "Negative price impact (execution_price \u003c mid_price) indicates price improvement for a buyer or adverse execution for a seller.",
+      "Very large positive values (e.g., \u003e5%) may indicate a block trade in an illiquid security or erroneous data."
+    ]
+  },
+  {
+    "function_name": "vwap_benchmark",
+    "function_context": "Computes the Volume-Weighted Average Price (VWAP) benchmark as sum(Pₜ × Vₜ) / sum(Vₜ) over a set of market price-volume observations, used as a same-day/average benchmark for evaluating execution quality in transaction cost analysis; as described in the Encyclopedia of Financial Models, VWAP is one of the three standard approaches to measuring market impact, representing a same-day or average measure.",
+    "params": {
+      "prices": {
+        "precise_description": "An array-like of market transaction prices at each time interval (e.g., each trade, each minute bar, each 5-minute bar) over the benchmark period, typically the full trading day. These are the market-wide prices (not the trader's own execution prices) used to construct the benchmark against which the trader's execution will be compared. Each element corresponds to the same time interval as the corresponding element in volumes.",
+        "canonical_names": [
+          "market prices",
+          "interval prices",
+          "trade prices",
+          "Pₜ"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the trader's own execution prices (those are compared against this VWAP benchmark)",
+          "not bid or ask quotes (these should be actual transaction prices or bar prices)",
+          "not a single price (this is an array of prices over time)",
+          "not volumes (which are the weighting factors)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Positive prices for any traded security"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 500000,
+          "note": "Penny stocks or very high-priced securities"
+        },
+        "invalid_conditions": [
+          "Contains negative or zero prices",
+          "Empty array",
+          "Different length than volumes",
+          "NaN or infinite values"
+        ]
+      },
+      "volumes": {
+        "precise_description": "An array-like of market trading volumes at each time interval corresponding to the prices array. These represent the number of shares (or contracts) traded in each interval across the entire market (not just the trader's own volume). Volumes serve as weights in the VWAP calculation, giving more weight to prices at which more trading occurred. As described in the Encyclopedia of Financial Models' VWAP example: VWAP = (4000×80 + 4000×81 + 2000×82)/10000 = $80.80.",
+        "canonical_names": [
+          "market volumes",
+          "interval volumes",
+          "trading volume",
+          "Vₜ"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "count",
+        "is_not": [
+          "not the trader's own order volumes (those are separate from the market benchmark)",
+          "not prices (which are the values being averaged)",
+          "not dollar volumes (these are share/unit counts)",
+          "not a single aggregate volume (this is an array of volumes over time intervals)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative volumes; zero volume intervals contribute nothing to the weighted average"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Very high volume intervals in liquid large-cap securities"
+        },
+        "invalid_conditions": [
+          "All zeros (division by zero in sum(volumes))",
+          "Negative volumes",
+          "Empty array",
+          "Different length than prices",
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "VWAP = Σ(Pₜ × Vₜ) / Σ(Vₜ). The total volume Σ(Vₜ) must be strictly positive to avoid division by zero. The result is a weighted average price that lies between the minimum and maximum prices in the array (assuming all volumes are non-negative).",
+        "binding": "hard",
+        "variables_bound": [
+          "prices",
+          "volumes"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "VWAP is typically computed over the full trading day for the security across all market participants, not just the trader's own executions. When used as a benchmark, the trader's execution VWAP is compared against this market VWAP. The Encyclopedia of Financial Models defines MIVWAP = (trader's VWAP / ppre − 1) × χ.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices",
+          "volumes"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "prices and volumes must be of the same length and aligned in time (each price[i] corresponds to volume[i] for the same time interval).",
+        "binding": "hard",
+        "variables_bound": [
+          "prices",
+          "volumes"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "VWAP is a standard benchmark for equity execution quality analysis. It is less commonly used for fixed income, FX, or derivatives where volume data may be less transparent or the concept of a single VWAP is less well-defined.",
+        "binding": "soft",
+        "variables_bound": [
+          "prices",
+          "volumes"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all volumes are zero, a ZeroDivisionError (or NaN) will result from dividing by zero.",
+      "If only one interval has non-zero volume, the VWAP equals the price at that interval.",
+      "If all prices are identical, the VWAP equals that common price regardless of volume distribution.",
+      "If volumes contain a single extremely large value, the VWAP will be dominated by the price at that interval, effectively reducing to a single-price estimate."
+    ]
+  }
+]

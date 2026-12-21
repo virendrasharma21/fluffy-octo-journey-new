@@ -1,0 +1,951 @@
+[
+  {
+    "function_name": "autocorrelation_time",
+    "function_context": "Computes the integrated autocorrelation time tau_int of a stationary time series by summing the normalized autocorrelation function starting at 1/2 and truncating at the first negative lag, then rescaling by the sampling interval dt.",
+    "params": {
+      "acf": {
+        "precise_description": "The autocovariance (autocorrelation) function as a 1-D array indexed by integer lag t=0,1,2,...; element 0 is the zero-lag variance C(0) used as the normalization C0, and element i is the covariance C(i*dt) between samples separated by i steps. Units are the observable squared, or dimensionless if a pre-normalized rho(t) is passed (then acf[0]=1).",
+        "canonical_names": [
+          "autocovariance function C(t)",
+          "autocorrelation function",
+          "ACF"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the normalized ACF rho(t) (unless the caller pre-normalizes; the routine itself divides by acf[0])",
+          "not a power spectral density (this is the time-domain correlation, not its Fourier transform)",
+          "not a cross-correlation between two distinct series (this is an autocorrelation of one observable)",
+          "not the integrated quantity tau_int itself (this is the per-lag input)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "acf[0] must be strictly positive (variance); subsequent lags may be positive or negative"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "noisy tails fluctuate in sign; the routine stops at the first negative lag"
+        },
+        "invalid_conditions": [
+          "acf[0] \u003c= 0 (zero or negative variance is unphysical and causes division blow-up)",
+          "empty array",
+          "computed from a non-stationary / non-equilibrated series"
+        ]
+      },
+      "dt": {
+        "precise_description": "Physical time interval between consecutive samples (the lag spacing), in seconds or the simulation's time unit. It rescales the dimensionless integrated sum (measured in sampling steps) into physical time units. Set dt=1 to obtain tau_int directly in number of sampling steps.",
+        "canonical_names": [
+          "sampling interval dt",
+          "lag spacing",
+          "sampling time step"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the integration time step of an underlying ODE/MD solver unless they coincide with the sampling interval",
+          "not the total run length T",
+          "not the autocorrelation time itself",
+          "not a frequency (this is a time interval)"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "strictly positive time interval"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1,
+          "note": "dt=1 returns tau in units of steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0 (non-positive sampling interval is unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The series must be stationary and equilibrated (post-burn-in) for the autocovariance to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the autocorrelation function estimated from a stationary, equilibrated time series (not transient/burn-in data)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "First-zero-crossing windowing assumes the true rho(t) is non-negative and decaying; sign-fluctuating noise beyond the first negative lag is discarded.",
+        "binding": "soft",
+        "variables_bound": [
+          "acf"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the autocorrelation decay monotonically without genuine negative lobes that the first-zero-crossing window would wrongly truncate? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Zero-lag autocovariance must be positive to serve as a normalization.",
+        "binding": "hard",
+        "variables_bound": [
+          "acf"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "acf[0] \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "If acf[1] is already negative, the loop breaks immediately and tau=0.5, returning 0.5*dt (the minimum, i.i.d.-like value).",
+      "If acf[0]=0 the normalization divides by zero (NaN/inf).",
+      "If all lags are positive, the sum runs to the end of the array (no windowing), risking an inflated estimate from the noisy tail.",
+      "Very long correlation with array truncated too early underestimates tau_int."
+    ]
+  },
+  {
+    "function_name": "dmc_branching",
+    "function_context": "Computes the Diffusion Monte Carlo branching/reweighting weight w = exp(-(E_local - E_trial)*dt) for a single walker over one short imaginary-time step.",
+    "params": {
+      "E_local": {
+        "precise_description": "Local energy E_L = (H Psi_T)/Psi_T evaluated at the walker's many-body configuration R; the instantaneous energy felt by the walker, fluctuating about the VMC/DMC energy estimator and equal to the exact eigenvalue only when Psi_T is exact. In energy units (eV here; Hartree in atomic units).",
+        "canonical_names": [
+          "local energy E_L",
+          "E_local"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the trial/reference energy E_T (this is the configuration-dependent local energy)",
+          "not the ground-state eigenvalue E_0 (it equals E_0 only for an exact trial function)",
+          "not the total Hamiltonian expectation (this is the local quotient at one walker)",
+          "not a kinetic-only or potential-only term"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "energy in eV; can be large in magnitude near nodes/nuclei"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "diverges near nodes or nuclear cusps if Psi_T lacks proper cusp conditions"
+        },
+        "invalid_conditions": [
+          "NaN/inf from exact node crossing",
+          "complex value (local energy must be real for Hermitian H)"
+        ]
+      },
+      "E_trial": {
+        "precise_description": "Trial/reference energy E_T, an energy offset subtracted to make the projector exp(-(H-E_T)*tau) population-stable; feedback-adjusted during the run and converging to the ground-state eigenvalue E_0 in the long-imaginary-time limit. In energy units (eV; Hartree in atomic units).",
+        "canonical_names": [
+          "trial energy E_T",
+          "reference energy"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the local energy E_L (this is the population-control reference offset)",
+          "not necessarily the exact E_0 (it converges to E_0 only asymptotically)",
+          "not the VMC variational mean per se (it is dynamically adjusted for walker stability)",
+          "not a fixed constant during a run (it is feedback-updated)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "energy in eV, near the mean local energy"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "transiently far from mean during equilibration"
+        },
+        "invalid_conditions": [
+          "NaN/inf"
+        ]
+      },
+      "dt": {
+        "precise_description": "Imaginary-time step size (tau step), the short increment of the discretized imaginary-time evolution. In atomic units it has dimensions of inverse energy (since energy*time/hbar is dimensionless with hbar=1). Smaller dt reduces O(dt) Trotter bias; results are extrapolated to dt-\u003e0.",
+        "canonical_names": [
+          "imaginary-time step dt",
+          "tau step",
+          "Trotter time step"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a real (lab) time (this is imaginary time tau = i*t/hbar)",
+          "not the total projection time tau (this is one step)",
+          "not a sampling interval of an observable",
+          "not a length or spatial step"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1,
+          "note": "inverse-Hartree (atomic units); small for low Trotter bias"
+        },
+        "edge_range": {
+          "min": 1e-8,
+          "max": 5,
+          "note": "very large dt gives large time-step bias and unstable branching"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0 (non-positive imaginary-time step is unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid only in the short-time (Trotter) limit where the kinetic-potential split commutator error is O(dt); accuracy requires dt-\u003e0 extrapolation.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the branching factor as a short-time approximation requiring dt-\u003e0 extrapolation? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The exponent (E_local - E_trial)*dt must be dimensionless (energy times inverse-energy in atomic units, hbar=1).",
+        "binding": "hard",
+        "variables_bound": [
+          "E_local",
+          "E_trial",
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the product of energy difference and time step dimensionless (consistent atomic-unit / hbar=1 convention)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "E_local = E_trial gives w=1 (neutral walker).",
+      "E_local \u003c\u003c E_trial gives w\u003e\u003e1 (rapid replication, requires population control).",
+      "E_local \u003e\u003e E_trial gives w-\u003e0 (walker death).",
+      "Divergent E_local near a node makes w-\u003e0 or overflow, exactly the suppression the branching enforces.",
+      "dt-\u003e0 gives w-\u003e1 (no branching per step)."
+    ]
+  },
+  {
+    "function_name": "fe_h_refinement_error",
+    "function_context": "Estimates the a priori L2 discretization error of an h-version finite element solution as C*h^(p+1), the optimal algebraic convergence rate for a smooth solution.",
+    "params": {
+      "C_const": {
+        "precise_description": "The positive asymptotic error constant C, independent of h but depending on the (p+1)-th-derivative Sobolev seminorm of the exact solution, the PDE coefficients, element shape-regularity, and the chosen norm. It absorbs the Bramble-Hilbert interpolation constant and Cea quasi-optimality factor and carries whatever units make C*h^(p+1) match the error-norm dimensions.",
+        "canonical_names": [
+          "error constant C",
+          "interpolation constant"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the error itself (it is the prefactor)",
+          "not the polynomial degree or order (it is the magnitude coefficient)",
+          "not the condition number of the stiffness matrix",
+          "not the convergence rate exponent (that is p+1)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "strictly positive; units depend on solution norm"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "large for solutions with large high derivatives"
+        },
+        "invalid_conditions": [
+          "C \u003c 0 (negative error constant is unphysical)"
+        ]
+      },
+      "h_element": {
+        "precise_description": "Characteristic element (mesh cell) size h, a length scale measuring mesh fineness, typically the element diameter or maximum edge length. Smaller h means a finer mesh (h-refinement). In meters. The error scales as h^(p+1).",
+        "canonical_names": [
+          "mesh size h",
+          "element diameter h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the polynomial degree p (this is the geometric cell size)",
+          "not a time step (this is a spatial mesh length)",
+          "not the domain size (this is per-element)",
+          "not the number of elements (this is a length, not a count)"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "positive length; small for fine meshes"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000,
+          "note": "very fine meshes approach roundoff-limited error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (non-positive mesh size is unphysical)"
+        ]
+      },
+      "p_order": {
+        "precise_description": "Polynomial degree p of the element shape/basis functions (1=linear, 2=quadratic, ...), a dimensionless integer \u003e= 1 set by the finite-element family. It gives the optimal L2 convergence exponent p+1 (and energy/H1 rate p).",
+        "canonical_names": [
+          "polynomial degree p",
+          "element order"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the mesh size h (this is the basis degree)",
+          "not the spatial dimension of the domain",
+          "not the convergence exponent directly (the exponent is p+1)",
+          "not the number of nodes per element"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10,
+          "note": "integer polynomial degree \u003e= 1"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 20,
+          "note": "very high-order spectral elements"
+        },
+        "invalid_conditions": [
+          "p \u003c 1 or non-integer (must be a positive integer basis degree)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The optimal rate p+1 holds only for a sufficiently smooth (regular) exact solution; singularities (re-entrant corners, point loads, interfaces) degrade the rate to min(p+1, lambda).",
+        "binding": "soft",
+        "variables_bound": [
+          "p_order",
+          "C_const"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the exact solution is sufficiently smooth (in H^{p+1}) for the optimal L2 rate to apply? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "This is an asymptotic (h-\u003e0) leading-order estimate; pre-asymptotic meshes may show different observed slopes.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the estimate treated as valid in the asymptotic small-h regime rather than for coarse meshes? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Requires shape-regular (non-degenerate) elements for the constant C to remain bounded.",
+        "binding": "soft",
+        "variables_bound": [
+          "C_const",
+          "h_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the analysis assume shape-regular, non-degenerate mesh elements? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "h-\u003e0 gives error-\u003e0 at rate p+1.",
+      "h=1 returns C exactly.",
+      "Increasing p exponentially reduces the estimated error for fixed h\u003c1 but increases it for h\u003e1.",
+      "Non-smooth solutions break the assumed rate (estimate becomes optimistic)."
+    ]
+  },
+  {
+    "function_name": "nonlinear_lorenz_max_lyapunov",
+    "function_context": "Computes the largest Lyapunov exponent of the Lorenz-63 flow via the Benettin-Wolf algorithm, co-integrating the state and tangent-vector variational equations with periodic renormalization.",
+    "params": {
+      "beta": {
+        "precise_description": "Geometric aspect-ratio factor beta of the convection rolls in the Lorenz-63 model; sets the (-beta) damping of the z mode and contributes -beta to the Jacobian trace. Dimensionless and positive (classic value 8/3 ~ 2.6667).",
+        "canonical_names": [
+          "beta",
+          "Lorenz geometric parameter b"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Prandtl number sigma",
+          "not the Rayleigh-like drive rho",
+          "not an inverse temperature beta=1/kT",
+          "not a Lyapunov exponent"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 20,
+          "note": "positive dimensionless; classic 8/3"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 10,
+          "note": "non-classic aspect ratios"
+        },
+        "invalid_conditions": [
+          "beta \u003c= 0 (would remove dissipation in z and break attractor structure)"
+        ]
+      },
+      "dt": {
+        "precise_description": "Benettin renormalization interval: the dimensionless Lorenz-time duration over which the tangent vector is grown before its log-norm is accumulated and the vector is rescaled to unit length. Must be short enough that |v| stays numerically safe yet long enough to sample local stretching (default 0.5).",
+        "canonical_names": [
+          "renormalization interval dt",
+          "rescaling time"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the internal adaptive ODE solver step (solve_ivp chooses its own substeps)",
+          "not the total averaging time T",
+          "not a physical SI time (this is dimensionless Lorenz time)",
+          "not the transient time"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 5,
+          "note": "Lorenz time units; moderate intervals"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 20,
+          "note": "very large dt risks tangent-vector overflow / saturation"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt so large that |v| overflows before renormalization"
+        ]
+      },
+      "rho": {
+        "precise_description": "Rayleigh number rho (normalized by its critical value), the dimensionless buoyancy/thermal-forcing drive and principal bifurcation parameter; appears as (rho-z) in dy/dt and in the Jacobian. Dimensionless, positive (classic chaotic value 28; for rho\u003c1 the origin is globally stable).",
+        "canonical_names": [
+          "Rayleigh number rho",
+          "Lorenz drive parameter r"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a mass/charge density",
+          "not the Prandtl number sigma",
+          "not the geometric factor beta",
+          "not a probability density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "positive dimensionless; chaos near 28 for classic sigma,beta"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "rho\u003c1: stable origin, negative max exponent"
+        },
+        "invalid_conditions": [
+          "rho \u003c 0 (negative forcing is unphysical for this model)"
+        ]
+      },
+      "sigma": {
+        "precise_description": "Prandtl number sigma (ratio of momentum to thermal diffusivity); sets the linear coupling sigma(y-x) in dx/dt and the (-sigma) diagonal Jacobian damping. Dimensionless, positive (classic value 10).",
+        "canonical_names": [
+          "Prandtl number sigma"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a standard deviation",
+          "not a cross-section",
+          "not the Rayleigh drive rho",
+          "not a conductivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "positive dimensionless; classic 10"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 50,
+          "note": "non-classic Prandtl numbers"
+        },
+        "invalid_conditions": [
+          "sigma \u003c= 0 (non-positive Prandtl number is unphysical)"
+        ]
+      },
+      "t_total": {
+        "precise_description": "Total integration (averaging) time T after the transient, in dimensionless Lorenz time units; the Lyapunov average is taken over T = n_steps*dt, so larger T reduces the statistical/convergence error of lambda_max (default 200).",
+        "canonical_names": [
+          "averaging time T",
+          "total integration time"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the transient/burn-in time",
+          "not the renormalization interval dt",
+          "not a physical SI duration (dimensionless Lorenz time)",
+          "not the Lyapunov time 1/lambda"
+        ],
+        "valid_range": {
+          "min": 10,
+          "max": 100000,
+          "note": "Lorenz time; large for converged average"
+        },
+        "edge_range": {
+          "min": 50,
+          "max": 1000000,
+          "note": "short T gives noisy, poorly converged exponent"
+        },
+        "invalid_conditions": [
+          "t_total \u003c= 0",
+          "t_total \u003c dt (fewer than one step)"
+        ]
+      },
+      "t_transient": {
+        "precise_description": "Initial settling (burn-in) time integrated then discarded so the state relaxes onto the attractor before Lyapunov averaging begins, eliminating transient bias; in dimensionless Lorenz time units (default 20).",
+        "canonical_names": [
+          "transient time",
+          "burn-in time"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the averaging time t_total",
+          "not the renormalization dt",
+          "not a physical SI time",
+          "not part of the Lyapunov average (it is discarded)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "Lorenz time; enough to reach the attractor"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "too short leaves transient bias in the average"
+        },
+        "invalid_conditions": [
+          "t_transient \u003c 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The trajectory must settle onto the attractor (sufficient t_transient) before averaging for the exponent to be the attractor's Lyapunov exponent.",
+        "binding": "soft",
+        "variables_bound": [
+          "t_transient"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the computation discard a transient so averaging occurs on the attractor rather than during relaxation? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "The sum of all three Lyapunov exponents must equal tr(J) = -(sigma+1+beta), a consistency check (this routine returns only the maximal exponent).",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma",
+          "beta"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the phase-space contraction (sum of exponents = -(sigma+1+beta)) respected as a consistency check? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Benettin renormalization keeps the tangent vector aligned with the fastest-growing direction; dt must be small enough to avoid saturation/overflow.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the renormalization interval kept short enough that the tangent vector did not overflow or fully align/saturate? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Averaging time must contain many renormalization steps for statistical convergence.",
+        "binding": "soft",
+        "variables_bound": [
+          "t_total",
+          "dt"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "t_total \u003e dt"
+      }
+    ],
+    "edge_case_behavior": [
+      "For classic parameters returns ~0.9056 (chaos).",
+      "rho\u003c1: origin stable, returns negative exponent.",
+      "At periodic windows / Hopf onset returns ~0 (marginal).",
+      "Very small t_total gives a noisy, non-converged value.",
+      "Excessively large dt can saturate the tangent vector and bias the estimate.",
+      "Trajectory landing on an exact fixed point gives no tangent growth (exponent reflects local linear stability)."
+    ]
+  },
+  {
+    "function_name": "iterative_refinement",
+    "function_context": "Performs one classical iterative refinement (residual-correction) step on the scalar model A*x=b, returning x_new = x + (b - A*x)/A_approx.",
+    "params": {
+      "A": {
+        "precise_description": "The true system coefficient (scalar stand-in for the matrix operator A), with units mapping the unknown x to the units of b so that A*x has the units of b. It is used to form the residual r = b - A*x; using the true A here is what makes the residual meaningful.",
+        "canonical_names": [
+          "system coefficient A",
+          "true operator A"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the approximate/factored operator A_approx (this is the exact operator forming the residual)",
+          "not the right-hand side b",
+          "not the solution x",
+          "not the residual r"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "nonzero coefficient; units map x to b"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "near-zero A makes the system ill-conditioned"
+        },
+        "invalid_conditions": [
+          "A = 0 (singular system, no unique solution)"
+        ]
+      },
+      "A_approx": {
+        "precise_description": "The approximate (possibly inexact/lower-precision) coefficient used only to solve the correction equation A_approx*d = r, i.e. d = r/A_approx. Defaults to the true A, giving an exact 1D correction. Its quality sets the iteration matrix M = I - A_approx^{-1}A and the convergence rate; shares the units of A.",
+        "canonical_names": [
+          "approximate operator A_approx",
+          "preconditioner / factored operator"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the true operator A used to form the residual (this is the cheaper correction operator)",
+          "not the residual or update",
+          "not the right-hand side b",
+          "not the spectral radius of the iteration matrix"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "nonzero; sufficiently close to A for convergence"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "poor approximation gives rho(M)\u003e=1 (divergence)"
+        },
+        "invalid_conditions": [
+          "A_approx = 0 (division by zero in the correction solve)",
+          "A_approx with opposite sign or far from A causing spectral radius \u003e= 1"
+        ]
+      },
+      "b": {
+        "precise_description": "The right-hand side / source term of the linear system, in the units of A*x. It defines the target the iterate is driven to satisfy (A*x=b); the residual r=b-A*x measures the shortfall of the current estimate.",
+        "canonical_names": [
+          "right-hand side b",
+          "source vector"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the solution x (this is the known source)",
+          "not the residual r",
+          "not the operator A",
+          "not the correction d"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any value in units of A*x"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "b=0 gives homogeneous system"
+        },
+        "invalid_conditions": [
+          "NaN/inf"
+        ]
+      },
+      "x": {
+        "precise_description": "The current solution estimate (iterate x_k), carrying the units of the unknown being solved for. It is the input guess the single refinement step improves; downstream it is replaced by the returned x_new for the next sweep.",
+        "canonical_names": [
+          "current iterate x_k",
+          "approximate solution"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the exact solution x* = b/A (this is the current approximation)",
+          "not the correction d",
+          "not the right-hand side b",
+          "not the residual r"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real estimate in units of the unknown"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "far-off initial guess still converges if rho(M)\u003c1"
+        },
+        "invalid_conditions": [
+          "NaN/inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Convergence requires the spectral radius of M = I - A_approx^{-1}A to be \u003c 1, i.e. A_approx must be a sufficiently good approximation to A.",
+        "binding": "hard",
+        "variables_bound": [
+          "A",
+          "A_approx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the approximate operator close enough to the true operator that the iteration matrix has spectral radius \u003c 1 (convergent)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Residual should ideally be evaluated in higher precision so small residuals are not destroyed by cancellation (the point of iterative refinement).",
+        "binding": "soft",
+        "variables_bound": [
+          "A",
+          "x",
+          "b"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer account for the role of higher-precision residual accumulation in iterative refinement? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "A and A_approx must carry the same units so that r/A_approx has the units of the unknown x.",
+        "binding": "hard",
+        "variables_bound": [
+          "A",
+          "A_approx",
+          "x",
+          "b"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are A and A_approx dimensionally consistent so the correction has the units of the unknown? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "A_approx = A gives the exact solution b/A in one step.",
+      "A_approx = 0 causes division by zero (inf/NaN).",
+      "rho(M) \u003e= 1 (poor A_approx) diverges over repeated sweeps.",
+      "Near-singular A (|A|-\u003e0) is ill-conditioned and amplifies residual roundoff.",
+      "Already-exact x (r=0) returns x unchanged."
+    ]
+  },
+  {
+    "function_name": "adaptive_step_size",
+    "function_context": "Computes the next time step for an embedded Runge-Kutta integrator via the I-controller formula safety*dt*(err_target/err)^(1/(p+1)), driving the local truncation error toward the target.",
+    "params": {
+      "dt": {
+        "precise_description": "The current (just-attempted) step size in the independent variable (time, arc length, or pseudo-time) used to produce the error estimate err. Same units as the returned step. The controller rescales it by the safety-weighted (p+1)-th root of the error ratio.",
+        "canonical_names": [
+          "current step size dt",
+          "attempted step h"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the returned next step (this is the input/current step)",
+          "not the renormalization interval of a Lyapunov calculation",
+          "not the error estimate (this is the step length)",
+          "not the total integration time"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "positive step in the independent variable"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 10000000000,
+          "note": "near roundoff-limited or very coarse steps"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0 (non-positive step is unphysical)"
+        ]
+      },
+      "err": {
+        "precise_description": "Estimated magnitude of the local truncation error of the current step, typically the norm of the embedded-pair difference (or from step-doubling). Same units as the integrated state or dimensionless in a scaled WRMS/mixed-tolerance norm; must be strictly positive (a floor is applied in practice to avoid division by zero).",
+        "canonical_names": [
+          "estimated local error",
+          "local truncation error estimate"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the target error err_target (this is the measured error)",
+          "not the global/accumulated error (this is per-step local)",
+          "not the solution itself",
+          "not the step size"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "strictly positive error estimate"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 10000000000,
+          "note": "near roundoff (err-\u003e0) gives huge step growth, normally clamped"
+        },
+        "invalid_conditions": [
+          "err \u003c= 0 (division by zero / undefined)",
+          "NaN/inf from a failed step"
+        ]
+      },
+      "err_target": {
+        "precise_description": "Desired tolerance error per step (the absolute and/or relative accuracy goal). Same units/scaling as err so the ratio is dimensionless; positive. Larger values yield coarser, faster integration; smaller values yield finer, more accurate but more expensive integration.",
+        "canonical_names": [
+          "target tolerance err_target",
+          "tolerance per step"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the measured error err (this is the user-set goal)",
+          "not the global tolerance over the whole run (this is per-step)",
+          "not the step size",
+          "not the order p"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "strictly positive tolerance"
+        },
+        "edge_range": {
+          "min": 1e-14,
+          "max": 0.1,
+          "note": "machine-precision-tight to loose tolerances"
+        },
+        "invalid_conditions": [
+          "err_target \u003c= 0 (non-positive tolerance is meaningless)"
+        ]
+      },
+      "p_order": {
+        "precise_description": "Order p of the propagated solution of the method (default 4, e.g. the 4th-order member of an RKF45/Dormand-Prince pair); it sets the controller exponent 1/(p+1) because local truncation error scales as dt^(p+1) (error-per-step convention). Dimensionless integer.",
+        "canonical_names": [
+          "method order p",
+          "solution order"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the order of the error estimator member used for comparison (use the propagated solution's order)",
+          "not the FEM polynomial degree",
+          "not the number of stages",
+          "not the step size"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 12,
+          "note": "positive integer method order"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 14,
+          "note": "very high-order methods (DOP853 etc.)"
+        },
+        "invalid_conditions": [
+          "p_order \u003c 1 or non-integer",
+          "p_order = -1 (zero divisor in exponent)"
+        ]
+      },
+      "safety": {
+        "precise_description": "Dimensionless sub-unity safety factor (typically 0.8-0.95, default 0.9) multiplying the predicted ideal step to add a conservative margin, absorbing neglected higher-order terms, reducing rejected-step frequency, and damping oscillatory step sequences.",
+        "canonical_names": [
+          "safety factor",
+          "controller safety coefficient"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a growth-factor clamp (min/max bounds are applied separately)",
+          "not the tolerance",
+          "not the method order",
+          "not a step size"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1,
+          "note": "dimensionless, typically 0.8-0.95"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 1,
+          "note": "very cautious (small) to aggressive (near 1)"
+        },
+        "invalid_conditions": [
+          "safety \u003c= 0",
+          "safety \u003e 1 (would predict larger-than-ideal steps, frequent rejections)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid in the asymptotic regime where local truncation error scales as dt^(p+1); the prediction degrades for very large steps where higher-order terms dominate.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "p_order"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the local error follows the asymptotic dt^(p+1) scaling? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "err must be strictly positive (a floor is applied in practice) to avoid division by zero and unbounded step growth.",
+        "binding": "hard",
+        "variables_bound": [
+          "err"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "err \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "err and err_target must share the same units/scaling so their ratio is dimensionless before being raised to the 1/(p+1) power.",
+        "binding": "hard",
+        "variables_bound": [
+          "err",
+          "err_target"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are err and err_target measured in the same units/norm so the ratio is dimensionless? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Output should be clamped by min/max step and max-growth-factor bounds in production (not applied here).",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "safety"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer note that the raw predicted step is normally clamped by growth/min/max limits? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "err = err_target gives next step = safety*dt (slight shrink by the margin).",
+      "err \u003e\u003e err_target shrinks the step (and the step is typically rejected/retried).",
+      "err \u003c\u003c err_target (err-\u003e0) gives a very large predicted step, normally clamped by a max-growth factor.",
+      "err = 0 causes division by zero (inf).",
+      "p_order = -1 gives a zero exponent / undefined power."
+    ]
+  }
+]

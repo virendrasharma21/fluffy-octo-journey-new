@@ -1,0 +1,265 @@
+[
+  {
+    "function_name": "nonlinear_lyapunov_duffing_variational",
+    "function_context": "Computes the largest Lyapunov exponent lambda_max of a continuous-time forced Duffing or unforced van der Pol oscillator using the Benettin variational (tangent-space) method, co-integrating the state ODE with its exact Jacobian linearization and accumulating log stretching factors of a periodically renormalized tangent vector.",
+    "params": {
+      "T": {
+        "precise_description": "Total averaging (integration) time in dimensionless time units used for the Lyapunov accumulation, measured AFTER the transient has been discarded. The accumulated log-stretch sum is divided by T (more precisely by nsteps*dt_renorm), so larger T reduces statistical scatter and improves convergence of lambda_max.",
+        "canonical_names": [
+          "averaging time T",
+          "integration window"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the transient discard time (this is the post-transient averaging horizon)",
+          "not the renormalization interval dt_renorm (this is the whole accumulation span)",
+          "not the drive period 2*pi/omega",
+          "not the Lyapunov time 1/lambda_max (that is a result, not an input)"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 100000,
+          "note": "dimensionless time; must span many drive periods for convergence"
+        },
+        "edge_range": {
+          "min": 10,
+          "max": 1000000,
+          "note": "short T gives noisy lambda_max; very long T costs compute"
+        },
+        "invalid_conditions": [
+          "T \u003c= 0",
+          "T \u003c dt_renorm (would give zero renormalization windows)"
+        ]
+      },
+      "dt_renorm": {
+        "precise_description": "Time interval (dimensionless time units) between successive Gram-Schmidt renormalizations of the tangent vector. Sets nsteps = round(T/dt_renorm) integration windows; each window the tangent grows and its norm is logged then reset to unit length to prevent floating-point overflow.",
+        "canonical_names": [
+          "renormalization interval",
+          "Benettin reorthonormalization time"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the solver internal step size (solve_ivp chooses that adaptively)",
+          "not the total averaging time T",
+          "not the drive period",
+          "not the transient duration"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "short enough to avoid overflow, long enough to amortize integrator restarts"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "too large risks tangent overflow before renormalization; too small wastes restarts"
+        },
+        "invalid_conditions": [
+          "dt_renorm \u003c= 0",
+          "dt_renorm \u003e T"
+        ]
+      },
+      "params": {
+        "precise_description": "Dictionary of dimensionless physical oscillator parameters overriding the defaults. For Duffing: delta (linear damping, \u003e=0), alpha (linear stiffness; \u003c0 yields a double well), beta (cubic stiffness), gamma (harmonic drive amplitude), omega (drive angular frequency). For van der Pol: mu (nonlinear damping/relaxation strength, \u003e0). None selects the built-in defaults.",
+        "canonical_names": [
+          "oscillator parameter set",
+          "Duffing/van der Pol coefficients"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the state vector y0",
+          "not numerical tolerances",
+          "not a single scalar parameter (this is a dict)",
+          "the keys depend on which system is selected"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "dict, not numeric; entries are dimensionless reals with physical sign conventions"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "alpha\u003c0 double well, beta\u003c0 softening, gamma=0 unforced (Duffing then non-chaotic)"
+        },
+        "invalid_conditions": [
+          "missing required key for the selected system",
+          "negative damping delta or mu giving unphysical energy injection in the classical model"
+        ]
+      },
+      "rtol": {
+        "precise_description": "Relative error tolerance passed to scipy.integrate.solve_ivp for both the state and tangent integration (atol fixed internally at 1e-12). Must be tight because exponential divergence amplifies integration error along the chaotic reference orbit.",
+        "canonical_names": [
+          "relative integration tolerance"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the absolute tolerance (atol is hard-coded 1e-12)",
+          "not a physical error in lambda_max",
+          "not the renormalization interval"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.000001,
+          "note": "dimensionless; default 1e-9"
+        },
+        "edge_range": {
+          "min": 1e-13,
+          "max": 0.0001,
+          "note": "loose tolerances corrupt the Lyapunov estimate; extremely tight values slow integration"
+        },
+        "invalid_conditions": [
+          "rtol \u003c= 0",
+          "rtol below machine precision"
+        ]
+      },
+      "system": {
+        "precise_description": "String selecting which oscillator vector field and its analytic Jacobian are used: 'duffing' (harmonically forced cubic-anharmonic, possibly double-well oscillator) or 'vanderpol' (unforced self-excited relaxation oscillator). Any other value raises ValueError.",
+        "canonical_names": [
+          "system selector"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not numeric",
+          "not the parameter dict params",
+          "only two valid string literals"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "categorical: 'duffing' or 'vanderpol'"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "no edge values; any other string raises ValueError"
+        },
+        "invalid_conditions": [
+          "value not in {'duffing','vanderpol'}"
+        ]
+      },
+      "transient": {
+        "precise_description": "Initial integration time (dimensionless time units) that is run and then discarded so the reference orbit relaxes onto its attractor before exponent accumulation begins; the tangent vector is normalized once at its end. Removes start-up transients off the attractor that would bias the average.",
+        "canonical_names": [
+          "transient discard time",
+          "burn-in time"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the averaging time T",
+          "not the renormalization interval",
+          "not contributing to the Lyapunov sum"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 5000,
+          "note": "long enough for transients to decay onto the attractor"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "0 includes transient bias; very large just wastes compute"
+        },
+        "invalid_conditions": [
+          "transient \u003c 0"
+        ]
+      },
+      "y0": {
+        "precise_description": "Initial phase-space state [x, x'] (position and velocity) of the reference trajectory; default [0.5, 0.0]. Only selects which basin/attractor is sampled in multistable cases; the companion tangent vector is auto-initialized to [1,0] and normalized, so y0 does not change the asymptotic exponent for ergodic attractors.",
+        "canonical_names": [
+          "initial condition",
+          "initial state vector [x, v]"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the tangent/variational vector (that is internally set to [1,0])",
+          "not a single scalar (it is [position, velocity])",
+          "not the attractor itself, only the launch point"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "two-element list of finite reals; position and velocity in dimensionless units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "large amplitudes may land in a different basin for double-well Duffing"
+        },
+        "invalid_conditions": [
+          "non-finite entries",
+          "wrong length (must be 2 elements)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "lambda_max is an asymptotic time-average; the result is only meaningful in the limit of large T after the orbit has reached its attractor, requiring transient \u003e\u003e relaxation time and T spanning many characteristic periods.",
+        "binding": "soft",
+        "variables_bound": [
+          "T",
+          "transient",
+          "dt_renorm"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat lambda_max as an asymptotic average requiring sufficient averaging time and transient removal, rather than an instantaneous quantity? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The tangent vector must evolve in the linearized (variational) flow, never tracking two finite-separation orbits, so its growth is unsaturated and represents the true infinitesimal divergence rate.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the exact Jacobian-linearized tangent equation (variational method) rather than a finite-separation two-orbit method? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "For the Duffing system chaos requires nonzero drive gamma and appropriate damping/stiffness; the van der Pol unforced oscillator yields a limit cycle with lambda_max ~ 0 and cannot be chaotic in this 2D autonomous form.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "system",
+          "params"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize that the unforced 2D van der Pol oscillator gives lambda_max approximately zero (limit cycle) and cannot be chaotic? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "nsteps = round(T/dt_renorm) must be at least 1, i.e. T \u003e= dt_renorm, otherwise no renormalization windows exist and the average is ill-defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "dt_renorm"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e= dt_renorm"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "lambda_max has units of inverse time; with dimensionless time units used here it is reported as dimensionless, and 1/lambda_max is the Lyapunov predictability time.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat lambda_max as having dimensions of inverse time (a rate)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "lambda_max \u003e 0 certifies a strange chaotic attractor (sensitive dependence); classic Ueda/Holmes Duffing set returns ~+0.1.",
+      "lambda_max approximately 0 indicates a limit cycle or quasiperiodic orbit (e.g. unforced van der Pol).",
+      "lambda_max \u003c 0 indicates a stable fixed point or damped/non-chaotic attractor.",
+      "If T \u003c dt_renorm, nsteps rounds to 0 and the division by (nsteps*dt_renorm) yields a divide-by-zero / NaN.",
+      "Insufficient transient leaves start-up bias and overestimates statistical error in lambda_max.",
+      "Too-large dt_renorm can let the tangent norm overflow before renormalization, corrupting the log-stretch sum.",
+      "Loose rtol degrades the chaotic reference orbit and produces an unreliable exponent.",
+      "system not in {'duffing','vanderpol'} raises ValueError."
+    ]
+  }
+]

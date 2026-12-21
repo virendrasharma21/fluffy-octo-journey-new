@@ -1,0 +1,1148 @@
+[
+  {
+    "function_name": "lbo_debt_paydown_schedule",
+    "function_context": "Computes the period-by-period ending debt balance in a leveraged buyout by sequentially reducing the initial debt principal through mandatory amortization payments and excess cash flow sweeps, flooring the balance at zero.",
+    "params": {
+      "cash_sweep_amounts": {
+        "precise_description": "An array of excess cash flow sweep amounts applied to debt reduction in each period. Cash sweeps are typically contractual provisions requiring a percentage of excess free cash flow (after mandatory debt service, capex, and working capital) to be used for accelerated debt repayment, as specified in the LBO credit agreement.",
+        "canonical_names": [
+          "Cash Flow Sweep",
+          "Excess Cash Flow Sweep",
+          "Mandatory Prepayment from Excess Cash Flow"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "Not mandatory amortization (which is scheduled regardless of cash flow)",
+          "Not voluntary prepayments at the sponsor's discretion",
+          "Not interest expense",
+          "Not dividend recapitalization proceeds"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Each element is non-negative; represents additional principal paydown beyond scheduled amortization"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero cash sweep in all periods is valid if no sweep provision exists or insufficient excess cash flow"
+        },
+        "invalid_conditions": [
+          "Negative cash sweep amounts",
+          "Array length different from mandatory_amortization"
+        ]
+      },
+      "initial_debt": {
+        "precise_description": "The total outstanding debt principal at the close of the LBO transaction (time zero), before any amortization or cash sweeps have occurred. This is the aggregate face value of all debt tranches raised to finance the acquisition, as reflected in the LBO sources \u0026 uses statement.",
+        "canonical_names": [
+          "Initial Debt Balance",
+          "Closing Debt",
+          "Total Funded Debt at Close"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the enterprise value of the target",
+          "Not the equity contribution by the sponsor",
+          "Not the net debt (which subtracts cash)",
+          "Not the debt capacity or maximum allowable leverage"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative debt principal; typical LBO debt ranges from millions to tens of billions"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero initial debt would mean an all-equity deal, which is unusual for an LBO"
+        },
+        "invalid_conditions": [
+          "Negative initial debt"
+        ]
+      },
+      "mandatory_amortization": {
+        "precise_description": "An array of contractually required principal repayment amounts for each period of the LBO holding period. These are the scheduled amortization payments specified in the credit agreement (e.g., term loan amortization), distinct from voluntary prepayments or cash sweep payments.",
+        "canonical_names": [
+          "Scheduled Amortization",
+          "Mandatory Repayment",
+          "Required Principal Payment"
+        ],
+        "source_type": "contractual",
+        "economic_type": "array",
+        "is_not": [
+          "Not cash sweep amounts (which are discretionary/excess-cash-based)",
+          "Not interest payments",
+          "Not total debt service (which includes interest)",
+          "Not bullet/balloon repayment at maturity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Each element is non-negative; sum should not exceed initial_debt in a well-formed model"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero amortization in a period is valid for bullet structures"
+        },
+        "invalid_conditions": [
+          "Negative amortization amounts",
+          "Array length inconsistent with cash_sweep_amounts"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The debt balance is floored at zero: balance = max(balance - mandatory_amortization[t] - cash_sweep_amounts[t], 0). Once debt reaches zero, further amortization and sweeps have no effect.",
+        "binding": "hard",
+        "variables_bound": [
+          "initial_debt",
+          "mandatory_amortization",
+          "cash_sweep_amounts"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "mandatory_amortization and cash_sweep_amounts must have the same length, representing the same number of periods in the LBO holding horizon.",
+        "binding": "hard",
+        "variables_bound": [
+          "mandatory_amortization",
+          "cash_sweep_amounts"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In LBO modeling, debt paydown is computed sequentially period-by-period; the ending balance of one period becomes the beginning balance of the next. This function does not model multiple debt tranches with different seniority or amortization schedules separately.",
+        "binding": "soft",
+        "variables_bound": [
+          "initial_debt",
+          "mandatory_amortization",
+          "cash_sweep_amounts"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If initial_debt is 0, all output balances are 0 regardless of amortization or sweep inputs.",
+      "If mandatory_amortization and cash_sweep_amounts sum to more than the remaining balance in a period, the balance floors at 0 for that period and all subsequent periods.",
+      "If both arrays are all zeros, the debt balance remains at initial_debt for all periods.",
+      "If arrays have length 0, returns an empty array."
+    ]
+  },
+  {
+    "function_name": "lbo_equity_irr",
+    "function_context": "Computes the internal rate of return on the sponsor's equity investment in a leveraged buyout, defined as the discount rate that equates the initial equity outlay to the present value of interim cash distributions and the terminal equity value at exit.",
+    "params": {
+      "cash_to_equity": {
+        "precise_description": "An array of interim cash distributions received by the equity sponsor during the LBO holding period, one element per period. These may include dividend recapitalizations, management fee refunds, or other cash returns prior to exit. The last element does NOT include the exit equity value (which is added separately via exit_equity).",
+        "canonical_names": [
+          "Interim Equity Distributions",
+          "Dividend Recapitalization Proceeds",
+          "Periodic Cash to Equity"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "Not the exit equity value (which is a separate parameter)",
+          "Not debt service payments",
+          "Not EBITDA or free cash flow to the firm",
+          "Not distributions to LPs in a fund waterfall context"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Typically non-negative; zero in most periods for standard LBOs without dividend recaps"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "All zeros is common when no interim distributions occur"
+        },
+        "invalid_conditions": [
+          "Array must have at least one element to define the holding period"
+        ]
+      },
+      "equity_invested": {
+        "precise_description": "The total equity capital contributed by the financial sponsor at the close of the LBO transaction. This is a positive number representing the sponsor's check size, which equals total uses of funds minus total debt raised minus any existing target cash used. Per CFA curriculum, this is the initial cash outflow (CF0) in the IRR calculation.",
+        "canonical_names": [
+          "Sponsor Equity Contribution",
+          "Equity Check",
+          "Initial Equity Investment"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the enterprise value of the target",
+          "Not the total uses of funds (which includes debt)",
+          "Not the exit equity value",
+          "Not the total invested capital including debt"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Must be strictly positive; represents actual cash invested by the sponsor"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Very small equity relative to total deal size implies very high leverage"
+        },
+        "invalid_conditions": [
+          "Zero or negative equity_invested (division by zero in IRR, and economically meaningless)"
+        ]
+      },
+      "exit_equity": {
+        "precise_description": "The equity value realized at exit, typically computed as exit enterprise value minus net debt at exit. This terminal value is added to the last element of cash_to_equity to form the final cash flow in the IRR calculation. It represents the sponsor's proceeds from selling the company.",
+        "canonical_names": [
+          "Exit Equity Value",
+          "Terminal Equity Proceeds",
+          "Equity Value at Exit"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the exit enterprise value (which includes debt)",
+          "Not the initial equity invested",
+          "Not the MOIC (which is a ratio)",
+          "Not the equity IRR itself"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Non-negative; could be zero if the equity is wiped out"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Zero exit equity implies total loss of equity; very large values imply exceptional returns"
+        },
+        "invalid_conditions": [
+          "Negative exit equity is theoretically possible in limited recourse but typically invalid in LBO modeling where equity has limited liability"
+        ]
+      },
+      "periods": {
+        "precise_description": "The number of periods in the LBO holding horizon. Per the implementation, this parameter is not actually used in the computation—the number of periods is inferred from the length of cash_to_equity. It exists as an optional parameter (default None) for documentation or validation purposes.",
+        "canonical_names": [
+          "Holding Period",
+          "Investment Horizon",
+          "Number of Periods"
+        ],
+        "source_type": "temporal",
+        "economic_type": "count",
+        "is_not": [
+          "Not the compounding frequency",
+          "Not the exit year specifically",
+          "Not the fund life"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 30,
+          "note": "Typical LBO holding periods are 3-7 years"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 30,
+          "note": "Very short (1 year) or very long (10+ years) holding periods are unusual but valid"
+        },
+        "invalid_conditions": [
+          "Zero or negative periods",
+          "Mismatch with length of cash_to_equity if used for validation"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The IRR is computed as the rate r satisfying: -equity_invested + Σ(cash_to_equity[t]/(1+r)^(t+1)) + exit_equity/(1+r)^n = 0, where n = len(cash_to_equity). This uses discrete compounding per the CFA IRR definition (Σ CF_t/(1+IRR)^t = 0).",
+        "binding": "hard",
+        "variables_bound": [
+          "equity_invested",
+          "cash_to_equity",
+          "exit_equity"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The equity_invested is entered as a positive number but is negated internally to form the initial outflow (CF0 \u003c 0). The exit_equity is added to the last element of cash_to_equity to form the terminal inflow.",
+        "binding": "hard",
+        "variables_bound": [
+          "equity_invested",
+          "cash_to_equity",
+          "exit_equity"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "For a unique real IRR solution to exist, the cash flow stream should have exactly one sign change (initial outflow followed by net inflows). Multiple sign changes can produce multiple IRR solutions.",
+        "binding": "soft",
+        "variables_bound": [
+          "equity_invested",
+          "cash_to_equity",
+          "exit_equity"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If exit_equity equals equity_invested and all interim cash flows are zero, IRR is 0%.",
+      "If exit_equity is 0 and all interim cash flows are 0, IRR is -100% (total loss).",
+      "If the cash flow pattern has multiple sign changes, npf.irr may return NaN or an unexpected root.",
+      "Very large exit_equity relative to equity_invested with short holding period produces very high IRR."
+    ]
+  },
+  {
+    "function_name": "catch_up_distribution",
+    "function_context": "Computes the GP catch-up distribution amount in a private equity waterfall, which is the allocation to the GP after the LP preferred return has been fully paid, designed to bring the GP's cumulative share up to its target carried interest percentage of total profits.",
+    "params": {
+      "catch_up_rate": {
+        "precise_description": "The fraction of incremental profits allocated to the GP during the catch-up tranche of the waterfall. A catch_up_rate of 1.0 (100%) means all incremental profits above the preferred return go entirely to the GP until the GP reaches its target carry share. A rate of 0.50 means profits are split 50/50 during catch-up. This determines how quickly the GP 'catches up' to its target carried interest percentage.",
+        "canonical_names": [
+          "Catch-Up Allocation Rate",
+          "GP Catch-Up Split",
+          "Catch-Up Percentage"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "Not the carried interest percentage (which is the target share)",
+          "Not the preferred return rate",
+          "Not the residual profit split after catch-up is complete"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Typically 1.0 (100% catch-up) or 0.50-0.80; must be positive"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Values below 0.50 are uncommon; 1.0 is the standard full catch-up"
+        },
+        "invalid_conditions": [
+          "Zero catch_up_rate (division by zero)",
+          "Negative catch_up_rate"
+        ]
+      },
+      "gp_carry_pct": {
+        "precise_description": "The GP's carried interest percentage, representing the target share of total fund profits that the GP is entitled to receive. In the standard '2 and 20' model, this is 0.20 (20%). The catch-up mechanism is designed to bring the GP's cumulative distributions up to this percentage of total_profit.",
+        "canonical_names": [
+          "Carried Interest Rate",
+          "GP Carry Percentage",
+          "Performance Fee Rate",
+          "Promote"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "Not the management fee rate (typically 1.5-2%)",
+          "Not the preferred return rate (hurdle rate)",
+          "Not the catch-up rate",
+          "Not the LP's share of profits"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Typically 0.20 (20%); ranges from 0.10 to 0.30 in practice"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "0% carry means no GP profit participation; \u003e30% is rare but seen in top-tier funds"
+        },
+        "invalid_conditions": [
+          "Negative carry percentage",
+          "Carry percentage \u003e= 1.0 (GP cannot take more than 100% of profits)"
+        ]
+      },
+      "preferred_return_amount": {
+        "precise_description": "The cumulative preferred return amount that has already been distributed to the LPs in the first tier of the waterfall. This is the dollar amount of the preferred return (hurdle) that LPs receive before the GP participates in any profit sharing. It equals the LP's contributed capital times the preferred return rate compounded over the holding period.",
+        "canonical_names": [
+          "Preferred Return",
+          "LP Hurdle Amount",
+          "Cumulative Preferred Return"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the preferred return rate (which is a percentage, typically 8%)",
+          "Not the total LP distributions",
+          "Not the return of capital to LPs",
+          "Not the GP catch-up amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; represents the dollar hurdle already paid to LPs"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero preferred return amount implies no hurdle or hurdle not yet met"
+        },
+        "invalid_conditions": [
+          "Negative preferred_return_amount",
+          "preferred_return_amount exceeding total_profit (function returns 0 in this case)"
+        ]
+      },
+      "total_profit": {
+        "precise_description": "The total profit available for distribution in the waterfall, defined as total distributions minus total contributed capital. This is the aggregate gain on the fund that is subject to the waterfall allocation between LP preferred return, GP catch-up, and residual carried interest split.",
+        "canonical_names": [
+          "Total Distributable Profit",
+          "Total Fund Profit",
+          "Aggregate Gain"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the total distributions (which include return of capital)",
+          "Not the NAV of the fund",
+          "Not the preferred return amount alone",
+          "Not the GP's carried interest amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Must be non-negative for catch-up to apply; if negative, no profit to distribute"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero profit means no catch-up distribution"
+        },
+        "invalid_conditions": [
+          "Negative total_profit would imply losses, but the function handles this by returning 0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The catch-up amount is computed as min(target_gp_total / catch_up_rate, remaining_profit), where target_gp_total = total_profit * gp_carry_pct and remaining_profit = total_profit - preferred_return_amount. This formula assumes the GP has received zero distributions prior to the catch-up tranche.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_profit",
+          "preferred_return_amount",
+          "gp_carry_pct",
+          "catch_up_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In a standard PE waterfall, the catch-up tranche occurs after (1) return of capital and (2) preferred return to LPs, and before (3) the residual carried interest split. This function only computes the catch-up tranche amount.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_profit",
+          "preferred_return_amount",
+          "gp_carry_pct",
+          "catch_up_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This applies to a whole-fund (European-style) waterfall where catch-up is computed on aggregate fund profits. Deal-by-deal (American-style) waterfalls would apply this logic per investment.",
+        "binding": "soft",
+        "variables_bound": [
+          "total_profit",
+          "preferred_return_amount"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "If catch_up_rate \u003c 1.0, the total catch-up tranche amount (catch_up_needed = target_gp_total / catch_up_rate) exceeds the GP's target amount because the LP also receives a share during catch-up. The GP receives catch_up_rate * catch_up_needed = target_gp_total.",
+        "binding": "hard",
+        "variables_bound": [
+          "catch_up_rate",
+          "gp_carry_pct"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If total_profit \u003c= preferred_return_amount, returns 0 (no remaining profit for catch-up).",
+      "If remaining_profit is very small, the catch-up is capped at remaining_profit.",
+      "If catch_up_rate = 1.0, catch_up_needed = target_gp_total, which is the standard 100% catch-up.",
+      "If gp_carry_pct = 0, catch_up_needed = 0 and function returns 0."
+    ]
+  },
+  {
+    "function_name": "money_multiple_moic",
+    "function_context": "Computes the Money-on-Invested-Capital (MOIC) multiple, defined as the ratio of total value received (or expected) to total capital invested, serving as a fundamental return multiple in private equity and LBO performance measurement.",
+    "params": {
+      "invested_capital": {
+        "precise_description": "The total capital invested (paid-in capital) by the investor into the fund or deal. In a PE fund context, this is the total drawn-down capital (capital calls). In an LBO context, this is the sponsor's equity contribution. This is the denominator of the MOIC calculation.",
+        "canonical_names": [
+          "Paid-In Capital",
+          "Total Invested Capital",
+          "Capital Contributed",
+          "Equity Invested"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the committed capital (which may not be fully drawn)",
+          "Not the total uses of funds (which includes debt)",
+          "Not the total value (numerator)",
+          "Not the net asset value"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Must be strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Very small invested capital with large total value implies extreme multiples"
+        },
+        "invalid_conditions": [
+          "Zero invested_capital (division by zero)",
+          "Negative invested_capital"
+        ]
+      },
+      "total_value": {
+        "precise_description": "The total value received or expected by the investor, comprising all cumulative cash distributions from the investment plus any residual/unrealized value (NAV) of the remaining interest. In a realized investment, this equals total distributions; in an unrealized investment, it includes the current estimated fair value of the remaining position.",
+        "canonical_names": [
+          "Total Value to Paid-In (numerator)",
+          "Total Distributions plus Residual Value",
+          "Total Value"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the invested capital (denominator)",
+          "Not the profit (which is total_value minus invested_capital)",
+          "Not the IRR",
+          "Not the exit enterprise value (which includes debt claims)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Non-negative; zero implies total loss"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Values less than invested_capital imply a loss; values much greater imply exceptional returns"
+        },
+        "invalid_conditions": [
+          "Negative total_value is economically meaningless in standard PE context"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "MOIC = total_value / invested_capital. A MOIC of 1.0x means breakeven (return of capital only); \u003e1.0x indicates profit; \u003c1.0x indicates loss.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_value",
+          "invested_capital"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "MOIC is a time-agnostic metric—it does not account for the holding period or time value of money. A 2.0x MOIC over 3 years is very different from 2.0x over 10 years. It should be used alongside IRR for complete performance assessment.",
+        "binding": "soft",
+        "variables_bound": [
+          "total_value",
+          "invested_capital"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If total_value equals invested_capital, MOIC = 1.0x (breakeven).",
+      "If total_value is 0, MOIC = 0.0x (total loss).",
+      "If invested_capital approaches 0, MOIC approaches infinity.",
+      "MOIC does not distinguish between early and late cash flows—no time-weighting."
+    ]
+  },
+  {
+    "function_name": "cash_interest_coverage",
+    "function_context": "Computes the cash interest coverage ratio as (EBITDA minus capital expenditures) divided by cash interest expense, measuring the borrower's ability to service debt interest obligations from operating cash flow after maintenance or growth capital spending, commonly used in LBO credit analysis.",
+    "params": {
+      "capex": {
+        "precise_description": "Capital expenditures for the relevant period, representing cash spent on property, plant, equipment, and other long-lived assets. In credit analysis, this may be maintenance capex only or total capex depending on the covenant definition. Deducted from EBITDA to approximate cash flow available for debt service.",
+        "canonical_names": [
+          "Capital Expenditures",
+          "Capex",
+          "PP\u0026E Spending"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not depreciation (which is a non-cash charge)",
+          "Not working capital investment",
+          "Not debt repayment",
+          "Not acquisition spending (which is typically excluded)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Typically non-negative; represents cash outflow for capital investment"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero capex is possible for asset-light businesses; very high capex relative to EBITDA indicates capital intensity"
+        },
+        "invalid_conditions": [
+          "Negative capex is unusual but could represent proceeds from asset sales if netted"
+        ]
+      },
+      "cash_interest": {
+        "precise_description": "Total cash interest expense for the relevant period, representing the actual cash paid to service debt obligations. This excludes non-cash interest items such as PIK (payment-in-kind) interest, OID amortization, or deferred interest. It is the denominator of the coverage ratio and represents the fixed charge being tested.",
+        "canonical_names": [
+          "Cash Interest Expense",
+          "Cash Interest Paid",
+          "Debt Service Interest"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not total interest expense (which may include PIK and non-cash components)",
+          "Not total debt service (which includes principal repayment)",
+          "Not the interest rate (which is a percentage)",
+          "Not the coupon rate"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Must be strictly positive to avoid division by zero; represents actual cash interest paid"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Very small cash interest implies minimal debt or very low rates"
+        },
+        "invalid_conditions": [
+          "Zero cash_interest (division by zero)",
+          "Negative cash_interest"
+        ]
+      },
+      "ebitda": {
+        "precise_description": "Earnings Before Interest, Taxes, Depreciation, and Amortization for the relevant period. This is the primary measure of operating cash generation capacity used in leveraged finance credit analysis. It should be the cash EBITDA figure, potentially adjusted for non-recurring items per the credit agreement definition.",
+        "canonical_names": [
+          "EBITDA",
+          "Adjusted EBITDA",
+          "Operating Cash Flow Proxy"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not EBIT (which deducts D\u0026A)",
+          "Not net income",
+          "Not free cash flow (which deducts capex and interest)",
+          "Not revenue"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Can be negative for distressed companies; typically positive for LBO candidates"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Negative EBITDA implies the company cannot cover any fixed charges from operations"
+        },
+        "invalid_conditions": [
+          "None inherently, but negative EBITDA combined with positive capex yields negative numerator"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Cash Interest Coverage = (EBITDA - Capex) / Cash Interest. The numerator approximates unlevered free cash flow before taxes, and the ratio measures how many times the company can cover its cash interest obligations.",
+        "binding": "hard",
+        "variables_bound": [
+          "ebitda",
+          "capex",
+          "cash_interest"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In leveraged finance, a cash interest coverage ratio below 1.0x indicates the company cannot cover interest from operating cash flow after capex, signaling potential distress. Typical LBO credit agreements require minimum coverage ratios of 1.5x-2.5x.",
+        "binding": "soft",
+        "variables_bound": [
+          "ebitda",
+          "capex",
+          "cash_interest"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This metric is specific to credit analysis in leveraged finance. It differs from the standard interest coverage ratio (EBITDA/Interest) by deducting capex, providing a more conservative measure of debt service capacity.",
+        "binding": "soft",
+        "variables_bound": [
+          "ebitda",
+          "capex",
+          "cash_interest"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If EBITDA equals capex, the ratio is 0 (no cash available for interest).",
+      "If EBITDA \u003c capex, the ratio is negative, indicating the company must fund both capex shortfall and interest from external sources.",
+      "If cash_interest approaches 0, the ratio approaches positive or negative infinity.",
+      "Division by zero occurs if cash_interest is exactly 0."
+    ]
+  },
+  {
+    "function_name": "equity_contribution",
+    "function_context": "Computes the sponsor equity contribution required in an LBO or acquisition as the residual plug in the sources and uses framework: total uses of funds minus total debt financing minus any existing cash on the target's balance sheet available to fund the transaction.",
+    "params": {
+      "existing_cash": {
+        "precise_description": "Cash on the target company's balance sheet that is available to fund the transaction, reducing the amount of external financing (debt + equity) required. This is sometimes called 'balance sheet cash' or 'excess cash' and appears as a source of funds. Default is 0, meaning no target cash is used.",
+        "canonical_names": [
+          "Existing Cash",
+          "Balance Sheet Cash",
+          "Target Cash",
+          "Excess Cash"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the minimum cash required for operations (which is excluded)",
+          "Not the sponsor's equity contribution",
+          "Not cash generated during the holding period",
+          "Not the cash sweep amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; represents available cash on the target's balance sheet"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero is common when all target cash is deemed necessary for operations"
+        },
+        "invalid_conditions": [
+          "Negative existing_cash"
+        ]
+      },
+      "total_debt": {
+        "precise_description": "The total debt raised to finance the LBO transaction, including all tranches (senior secured term loans, revolving credit facility draws, second lien, mezzanine, high-yield bonds, etc.). This appears on the 'Sources' side of the Sources \u0026 Uses table and represents the aggregate borrowed capital.",
+        "canonical_names": [
+          "Total Debt Financing",
+          "Total Funded Debt",
+          "Debt Sources"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the existing target debt being refinanced (which is a use)",
+          "Not the equity contribution",
+          "Not the enterprise value",
+          "Not the initial_debt parameter in debt paydown (though they may be equal)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Non-negative; zero implies an all-equity transaction"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Very high debt relative to uses implies high leverage"
+        },
+        "invalid_conditions": [
+          "Negative total_debt",
+          "total_debt exceeding total_uses (would imply negative equity before cash)"
+        ]
+      },
+      "total_uses": {
+        "precise_description": "The total uses of funds in the LBO transaction, which typically includes the equity purchase price, transaction fees (advisory, financing, legal), any existing debt being refinanced, and other closing costs. This is the total amount of capital needed to complete the acquisition as shown on the 'Uses' side of the Sources \u0026 Uses table.",
+        "canonical_names": [
+          "Total Uses of Funds",
+          "Total Transaction Cost",
+          "Aggregate Uses"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the enterprise value alone (uses include fees and refinancing)",
+          "Not the equity purchase price alone",
+          "Not the total sources (which must equal total uses)",
+          "Not the debt amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Must be non-negative; represents total capital required"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "Very large transactions can exceed $50 billion"
+        },
+        "invalid_conditions": [
+          "Negative total_uses"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Sponsor Equity = Total Uses - Total Debt - Existing Cash. This is the fundamental Sources \u0026 Uses identity: Total Sources (Debt + Equity + Existing Cash) = Total Uses.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_uses",
+          "total_debt",
+          "existing_cash"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In LBO modeling, the equity contribution is the residual 'plug' that balances sources and uses. The result should be positive; a negative result would imply excess sources, which is economically inconsistent.",
+        "binding": "soft",
+        "variables_bound": [
+          "total_uses",
+          "total_debt",
+          "existing_cash"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "total_debt + existing_cash should not exceed total_uses for the equity contribution to be non-negative. If it does, the model inputs are inconsistent.",
+        "binding": "hard",
+        "variables_bound": [
+          "total_uses",
+          "total_debt",
+          "existing_cash"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If total_debt + existing_cash equals total_uses, equity contribution is 0 (no equity needed, which is unusual).",
+      "If existing_cash is 0, equity contribution equals total_uses minus total_debt.",
+      "If total_debt is 0, equity contribution equals total_uses minus existing_cash (all-equity deal).",
+      "Negative result indicates model inconsistency (sources exceed uses)."
+    ]
+  },
+  {
+    "function_name": "public_market_equivalent_pme",
+    "function_context": "Computes the Public Market Equivalent (PME) ratio by compounding each period's distributions and capital calls forward to the end of the measurement period using the public market index returns, then taking the ratio of the future value of distributions to the future value of capital calls, following the Kaplan-Schoar methodology without a terminal NAV adjustment.",
+    "params": {
+      "capital_calls": {
+        "precise_description": "An array of periodic capital calls (cash invested) into the private equity fund by investors, one element per period. Each element represents the total capital drawn down in that period. These are compounded forward using the public index returns to compute their future value, forming the denominator of the PME ratio.",
+        "canonical_names": [
+          "Capital Calls",
+          "Contributions",
+          "Drawdowns",
+          "Paid-In Capital by Period"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not distributions (which are cash returned)",
+          "Not committed capital (which is the total pledge)",
+          "Not the public index returns",
+          "Not the NAV"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Each element is non-negative; represents cash invested by LPs"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero capital calls in later periods is common as the fund moves past its investment period"
+        },
+        "invalid_conditions": [
+          "Negative capital calls",
+          "All zeros (division by zero in PME)",
+          "Array length inconsistent with distributions and public_index_returns"
+        ]
+      },
+      "distributions": {
+        "precise_description": "An array of periodic cash distributions (cash returned) from the private equity fund to investors, one element per period. Each element represents the total distributions in that period, including both return of capital and profit distributions. These are compounded forward using the public index returns to compute their future value at the end of the measurement period.",
+        "canonical_names": [
+          "Distributions",
+          "Cash Distributions",
+          "DPI Cash Flows"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not capital calls (which are cash invested into the fund)",
+          "Not net cash flows (which net distributions against calls)",
+          "Not the NAV of the fund",
+          "Not the public index returns"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Each element is non-negative; represents cash returned to investors"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero distributions in early periods is common as investments have not yet been realized"
+        },
+        "invalid_conditions": [
+          "Negative distributions",
+          "Array length inconsistent with capital_calls and public_index_returns"
+        ]
+      },
+      "public_index_returns": {
+        "precise_description": "An array of periodic returns of the public market benchmark index, corresponding to the same periods as the distributions and capital calls. Each element is the total return (price appreciation plus dividends) of the benchmark for that period, expressed as a decimal (e.g., 0.10 for 10%). Used to compound each cash flow forward to the terminal date, simulating what the cash flows would have earned if invested in the public market.",
+        "canonical_names": [
+          "Public Market Index Returns",
+          "Benchmark Returns",
+          "Public Index Periodic Returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the private fund's returns",
+          "Not the cumulative index level (these are periodic returns)",
+          "Not the risk-free rate",
+          "Not the PME ratio itself"
+        ],
+        "valid_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Periodic returns; -99% would be near-total market loss; large positive returns possible in strong markets"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Returns of -50% or +100% in a single period are extreme but historically observed"
+        },
+        "invalid_conditions": [
+          "Return of -1.0 or below (index value goes to zero or negative, making compounding undefined)",
+          "Array length inconsistent with distributions and capital_calls"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "PME = Σ[distributions[i] × Π(1 + public_index_returns[j]) for j=i+1..n-1] / Σ[capital_calls[i] × Π(1 + public_index_returns[j]) for j=i+1..n-1]. Each cash flow is compounded forward from its occurrence date to the terminal date using the public index.",
+        "binding": "hard",
+        "variables_bound": [
+          "distributions",
+          "capital_calls",
+          "public_index_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A PME \u003e 1.0 indicates the PE fund outperformed the public market benchmark; PME \u003c 1.0 indicates underperformance. This is the Kaplan-Schoar PME methodology without terminal NAV.",
+        "binding": "soft",
+        "variables_bound": [
+          "distributions",
+          "capital_calls",
+          "public_index_returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All three arrays (distributions, capital_calls, public_index_returns) must have the same length n, representing the same number of periods.",
+        "binding": "hard",
+        "variables_bound": [
+          "distributions",
+          "capital_calls",
+          "public_index_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Unlike the pme_kaplan_schoar function, this implementation does not include a terminal NAV. If the fund has unrealized investments, the PME will understate performance relative to the Kaplan-Schoar version that adds NAV to the numerator.",
+        "binding": "soft",
+        "variables_bound": [
+          "distributions",
+          "capital_calls"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all capital_calls are zero, division by zero occurs (fv_calls = 0).",
+      "If all distributions are zero, PME = 0 (total loss from distribution perspective).",
+      "If public_index_returns are all zero, the PME reduces to sum(distributions)/sum(capital_calls), equivalent to a simple DPI multiple.",
+      "The last period's cash flows have a compound factor of 1.0 (no forward compounding).",
+      "If public_index_returns contain -1.0, the compound factor becomes zero for all prior cash flows, collapsing the calculation."
+    ]
+  },
+  {
+    "function_name": "pme_kaplan_schoar",
+    "function_context": "Computes the Kaplan-Schoar Public Market Equivalent (PME) ratio, which adds the fund's final NAV to the future value of distributions (both indexed to the public benchmark) and divides by the future value of contributions indexed to the same benchmark, providing a comprehensive measure of PE fund performance relative to a public market alternative.",
+    "params": {
+      "contributions": {
+        "precise_description": "An array of periodic contribution (capital call) amounts into the private equity fund from investors, one element per period. Each contribution is compounded forward to the terminal date using the public index returns to compute its hypothetical public market future value, forming the denominator of the PME ratio.",
+        "canonical_names": [
+          "Contributions",
+          "Capital Calls",
+          "Paid-In Capital by Period",
+          "Drawdowns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not distributions (which are cash returned)",
+          "Not committed but uncalled capital",
+          "Not the total invested capital (which is the sum)",
+          "Not the NAV"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Each element non-negative; represents cash invested by LPs"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero contributions in later periods is common"
+        },
+        "invalid_conditions": [
+          "Negative contributions",
+          "All zeros (causes division by zero)",
+          "Array length inconsistent with distributions and index_returns"
+        ]
+      },
+      "distributions": {
+        "precise_description": "An array of periodic distribution amounts from the private equity fund to its investors, one element per period. Distributions include all cash returned to LPs (return of capital, realized gains, dividends). Each distribution is compounded forward to the terminal date using the public index returns to compute its hypothetical public market future value.",
+        "canonical_names": [
+          "Distributions",
+          "Cash Distributions to LPs",
+          "Fund Distributions"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not contributions/capital calls (which flow into the fund)",
+          "Not the NAV (which is the unrealized value)",
+          "Not net cash flows",
+          "Not the public index returns"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Each element non-negative; represents cash returned to investors"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero in early periods is typical"
+        },
+        "invalid_conditions": [
+          "Negative distributions",
+          "Array length inconsistent with contributions and index_returns"
+        ]
+      },
+      "index_returns": {
+        "precise_description": "An array of periodic total returns of the public market benchmark index, one element per period, corresponding to the same periods as distributions and contributions. Expressed as decimals (e.g., 0.10 for 10%). Used to compound each cash flow forward to the terminal date, simulating the alternative investment in the public market.",
+        "canonical_names": [
+          "Public Market Index Returns",
+          "Benchmark Periodic Returns",
+          "Public Index Returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the PE fund's returns",
+          "Not cumulative index levels",
+          "Not the risk-free rate",
+          "Not annualized returns (these are periodic)"
+        ],
+        "valid_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Periodic returns; extreme values possible in volatile markets"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Returns near -1.0 would collapse the compounding factor"
+        },
+        "invalid_conditions": [
+          "Return of exactly -1.0 or below (index goes to zero)",
+          "Array length inconsistent with distributions and contributions"
+        ]
+      },
+      "nav_final": {
+        "precise_description": "The final net asset value (NAV) of the fund at the end of the measurement period, representing the unrealized value of remaining investments. This is added to the future value of distributions in the numerator of the Kaplan-Schoar PME, distinguishing this from the simpler PME that only considers realized cash flows. Default is 0.0, appropriate for fully liquidated funds.",
+        "canonical_names": [
+          "Final NAV",
+          "Residual Value",
+          "Unrealized Value",
+          "Net Asset Value at End"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the initial NAV",
+          "Not the total distributions",
+          "Not the exit equity value in an LBO (though conceptually similar for a single deal)",
+          "Not the future value of distributions"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Non-negative; zero for fully liquidated funds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Large NAV relative to distributions indicates the fund is still early in its realization phase"
+        },
+        "invalid_conditions": [
+          "Negative NAV (would imply the fund owes more than its assets, which is unusual for limited liability structures)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "KS-PME = [Σ(distributions[t] × Π(1+index_returns[s]) for s=t+1..n-1) + nav_final] / [Σ(contributions[t] × Π(1+index_returns[s]) for s=t+1..n-1)]. The nav_final is NOT compounded forward (it is already at the terminal date).",
+        "binding": "hard",
+        "variables_bound": [
+          "distributions",
+          "contributions",
+          "index_returns",
+          "nav_final"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Kaplan-Schoar PME was introduced by Kaplan and Schoar (2005) as a method to benchmark PE fund performance against public markets. A KS-PME \u003e 1.0 indicates the PE fund outperformed the public benchmark on a money-weighted basis.",
+        "binding": "soft",
+        "variables_bound": [
+          "distributions",
+          "contributions",
+          "index_returns",
+          "nav_final"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "distributions, contributions, and index_returns must all have the same length n. The nav_final is a scalar representing the value at time n.",
+        "binding": "hard",
+        "variables_bound": [
+          "distributions",
+          "contributions",
+          "index_returns",
+          "nav_final"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The KS-PME assumes that the public market index is an appropriate benchmark for the PE fund's risk profile. It does not adjust for differences in leverage, illiquidity, or systematic risk between PE and public markets.",
+        "binding": "soft",
+        "variables_bound": [
+          "index_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all contributions are zero, fv_cont = 0 and the function returns np.nan.",
+      "If nav_final is 0 and all distributions are 0, PME = 0 (total loss).",
+      "If index_returns are all zero, PME = (sum(distributions) + nav_final) / sum(contributions), equivalent to TVPI.",
+      "The last period's cash flows have a compound factor of 1.0 (no forward compounding beyond the terminal date).",
+      "If nav_final is large relative to compounded distributions, the PME is dominated by the unrealized value estimate, making it sensitive to NAV reporting accuracy."
+    ]
+  }
+]

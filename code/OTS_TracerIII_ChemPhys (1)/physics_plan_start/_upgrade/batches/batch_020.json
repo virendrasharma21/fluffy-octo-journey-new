@@ -1,0 +1,114 @@
+{
+ "batch_id": 20,
+ "domain": "Fluid Dynamics",
+ "functions": [
+  {
+   "name": "radiation_view_factor_parallel_plates",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns the closed-form coaxial-disk view factor. A radiation view factor is fundamentally a DOUBLE surface integral F12 = (1/A1) integral_{A1} integral_{A2} cos(theta1)cos(theta2)/(pi r^2) dA2 dA1; the honest computation performs that integral (the closed form is the cross-check for the disk geometry).",
+   "proposed_math": "F_12 = (1/A1) integral_{A1} integral_{A2} (cos theta1 cos theta2)/(pi s^2) dA2 dA1, s = |r2-r1|. Closed form (equal coaxial disks): F = 0.5(S - sqrt(S^2-4)), S = 1+(1+R2^2)/R1^2.",
+   "proposed_signature": "def radiation_view_factor_parallel_plates(r, L): # numerically integrate the double-area Nusselt integral; closed form as check",
+   "computation_strategy": "scipy.integrate over the two disk surfaces (e.g. dblquad in radial coords with the cos-cos/(pi s^2) kernel, exploiting axisymmetry to reduce to a 2-3D quadrature); return F12. Cross-check the analytic 0.5(S-sqrt(S^2-4)).",
+   "proposed_check": "r=L -> 0.382 (analytic). L->0 -> F12->1; L>>r -> F12->0 (~7.5e-9 at r=1,L=1e4). Numeric integral matches closed form to ~1e-4.",
+   "old_source": "def radiation_view_factor_parallel_plates(r, L):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Radiative Heat Transfer', 'View Factors']\n    function: \"View factor between two coaxial parallel disks of equal radius r separated by L: F_12 = 0.5*(S - sqrt(S^2 - 4)), with S = 1 + (1 + R2^2)/R1^2 and R1 = R2 = r/L\"\n    y_as_x: []\n    :param r: \"Radius of each coaxial disk in m\"\n    :param L: \"Axial separation between the disks in m\"\n    :return: \"View factor F_12 from disk 1 to disk 2 (dimensionless, 0..1)\"\n    '''\n    R1 = r / L\n    R2 = r / L\n    S = 1.0 + (1.0 + R2**2) / R1**2\n    return 0.5 * (S - np.sqrt(S**2 - 4.0))"
+  },
+  {
+   "name": "ekman_spiral_velocity",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "The Ekman spiral is the analytic solution of the boundary-layer ODE system A_z u'' = -f(v - v_g), A_z v'' = f(u - u_g) (Coriolis vs vertical eddy viscosity). The function returns the textbook closed-form exp(-z/delta) cos/sin profile, performing none of the integration that defines the velocity field and assuming constant eddy viscosity. A general oracle should integrate the coupled ODEs (allowing depth-dependent A_z, where no elementary solution exists).",
+   "proposed_math": "Momentum balance: d/dz(A_z du/dz) + f (v - v_g) = 0; d/dz(A_z dv/dz) - f (u - u_g) = 0, with BCs u=v=0 at z=0 (no-slip bottom) or stress BC at z=0 (surface Ekman) and (u,v)->(u_g,v_g) as z->inf. Constant-A_z closed form (check): w = u+iv-(u_g+iv_g) ~ exp(-(1+i)z/delta), delta = sqrt(2 A_z/f).",
+   "proposed_signature": "def ekman_spiral_velocity(z_eval, f_coriolis, Az_func, U_geostrophic, z_max): where Az_func is a callable A_z(z) (m^2/s), f_coriolis in s^-1, U_geostrophic the geostrophic speed, z_max the integration top; returns (u, v) at z_eval in m/s.",
+   "computation_strategy": "Write the 4th-order system as 4 first-order ODEs (u, u', v, v'); use scipy.integrate.solve_bvp over [0, z_max] with BCs u(0)=v(0)=0 and u(z_max)=U_g, v(z_max)=0; evaluate the solution at z_eval. For constant A_z this reproduces the spiral; for A_z(z) varying with depth it gives the non-elementary profile.",
+   "proposed_check": "Constant A_z=0.05 m^2/s, f=1e-4 s^-1 (delta = sqrt(2*0.05/1e-4)=31.6 m), U_g=10 m/s, z=delta: closed form gives u=U_g(1-e^{-1}cos1)=10*(1-0.3679*0.5403)=8.01 m/s and v=U_g e^{-1} sin1=10*0.3679*0.8415=3.10 m/s; verify solve_bvp matches these to <1%.",
+   "old_source": "def ekman_spiral_velocity(U_geostrophic, z, delta_E):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Geophysical Flows', 'Ekman Layer']\n    function: \"Ekman spiral: u = U_g*(1-exp(-z/delta)*cos(z/delta)); v = U_g*exp(-z/delta)*sin(z/delta)\"\n    y_as_x: ['ekman_layer_thickness']\n    :param U_geostrophic: \"Geostrophic wind speed in m/s\"\n    :param z: \"Height above surface in metres\"\n    :param delta_E: \"Ekman layer thickness in metres\"\n    :return: \"Tuple (u, v) velocity components in m/s\"\n    '''\n    u = U_geostrophic * (1 - np.exp(-z/delta_E) * np.cos(z/delta_E))\n    v = U_geostrophic * np.exp(-z/delta_E) * np.sin(z/delta_E)\n    return u, v"
+  },
+  {
+   "name": "blasius_theorem_force",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Blasius's theorem is a contour integral F_x - i F_y = (i rho/2) \\oint (dW/dz)^2 dz of the squared complex velocity around the body. The function returns the pre-evaluated residue answer rho*U*Gamma and never performs the contour integral or extracts a residue, hiding exactly the complex-analysis computation that defines the theorem.",
+   "proposed_math": "F_x - i F_y = (i rho/2) \\oint_C (dW/dz)^2 dz where W(z) is the complex potential. For a cylinder + circulation, W = U_inf (z + a^2/z) + (i Gamma/2 pi) ln z, dW/dz = U_inf(1 - a^2/z^2) + i Gamma/(2 pi z); the integral = 2 pi i * (residue) yields F_y = -rho U_inf Gamma, F_x = 0.",
+   "proposed_signature": "def blasius_theorem_force(dWdz_func, contour_radius, rho, n_points=2000): where dWdz_func is a callable dW/dz(z) of complex z, contour_radius the radius of a circular contour enclosing the body; returns (F_x, F_y) per unit span in N/m.",
+   "computation_strategy": "Discretize a closed circular contour z = R e^{i phi}, phi in [0,2pi], dz = i R e^{i phi} dphi; numerically evaluate the complex contour integral I = sum (dWdz(z))^2 dz via numpy trapezoid on the complex integrand; set F_x - i F_y = (i rho/2) I and split real/imag. Cross-check against numerical residue (cmath) at z=0.",
+   "proposed_check": "U_inf=10, a=1, Gamma=-5, rho=1.225, R=2: contour integral gives F_y = -rho U_inf Gamma = 61.25 N/m and F_x ~ 0 (to <1e-6); matches the closed-form Kutta-Joukowski used as cross-validation.",
+   "old_source": "def blasius_theorem_force(rho, Gamma_circ, U_inf):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Potential Flow']\n    function: \"Blasius theorem: F_x - i*F_y = (i*rho/2)*oint (dW/dz)^2 dz. For cylinder+circulation: F_y = -rho*U*Gamma.\"\n    y_as_x: ['kutta_joukowski_lift']\n    :param rho: \"Fluid density\"\n    :param Gamma_circ: \"Circulation\"\n    :param U_inf: \"Freestream velocity\"\n    :return: \"Lift per span (= rho*U*Gamma)\"\n    '''\n    return rho * U_inf * Gamma_circ"
+  },
+  {
+   "name": "potential_flow_cylinder_drag",
+   "severity": 3,
+   "classification": "GENERALIZE",
+   "calculus_kind": "integral",
+   "problem": "Returns the hardcoded literal 0.0 (d'Alembert's paradox) with no inputs. This deletes the physics: drag is fundamentally the surface integral of pressure (from Bernoulli applied to the potential-flow velocity field). The zero should be a DERIVED result of integrating p n_x around the body, not a returned constant. As written it computes nothing and cannot be specialized to non-zero-drag geometries or to lift.",
+   "proposed_math": "F = -\\oint_S p n dS, with p(theta) = p_inf + (1/2) rho (U_inf^2 - |u_surface|^2) (Bernoulli). For a cylinder of radius a, u_theta = -2 U_inf sin(theta) (+ circulation Gamma/(2 pi a)); drag F_x = -\\int_0^{2pi} p(theta) cos(theta) a dtheta = 0; lift F_y = -rho U_inf Gamma (Kutta-Joukowski).",
+   "proposed_signature": "def potential_flow_cylinder_drag(U_inf, a_radius, rho, Gamma=0.0): returns (F_drag, F_lift) per unit span in N/m by integrating surface pressure.",
+   "computation_strategy": "Parametrize the cylinder surface by theta in [0,2pi]; compute u_theta(theta) = -2 U_inf sin(theta) + Gamma/(2 pi a); form p(theta) via Bernoulli; integrate F_x = -scipy.integrate.quad(p*cos(theta)*a, 0, 2pi) and F_y = -quad(p*sin(theta)*a, 0, 2pi).",
+   "proposed_check": "U_inf=10, a=1, rho=1.225, Gamma=0: F_drag = 0 to ~1e-12 (d'Alembert recovered as a derived check). With Gamma=-5: F_lift = -rho U_inf Gamma = -1.225*10*(-5) = +61.25 N/m, matching Kutta-Joukowski; F_drag still 0.",
+   "old_source": "def potential_flow_cylinder_drag():\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Potential Flow']\n    function: \"d'Alembert paradox: drag = 0 for potential flow around a body (no viscosity)\"\n    y_as_x: []\n    :return: \"Zero drag in potential flow\"\n    '''\n    return 0.0"
+  },
+  {
+   "name": "wave_group_velocity_general",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Group velocity is the derivative c_g = d omega/dk of the dispersion relation. The function takes the derivative d_omega_dk as its only input and returns it unchanged -- an identity function that performs none of the differentiation it claims. The honest computation differentiates omega(k) (e.g. the deep/finite-depth gravity-capillary relation) at a given k.",
+   "proposed_math": "c_g = d omega/dk. For surface gravity-capillary waves omega(k) = sqrt((g k + (sigma/rho) k^3) tanh(k h)); c_g = d/dk of that expression (no clean elementary form for finite h), which the function must evaluate at the requested k.",
+   "proposed_signature": "def wave_group_velocity_general(omega_func, k0, dk=None): where omega_func is a callable omega(k), k0 the wavenumber at which to evaluate; returns c_g = d omega/dk at k0 in m/s.",
+   "computation_strategy": "Differentiate omega_func at k0: either sympy.diff of a symbolic dispersion relation then lambdify/evalf, or numeric central difference / numpy.gradient / scipy.misc.derivative at k0. Return the slope.",
+   "proposed_check": "Deep-water gravity waves omega = sqrt(g k): c_g = (1/2) sqrt(g/k) = (1/2) c_phase. With g=9.81, k=0.1: c_phase = sqrt(9.81/0.1)=9.90 m/s, c_g = 4.95 m/s; verify the numeric derivative returns 4.95 m/s (half the phase speed) as the closed-form cross-check.",
+   "old_source": "def wave_group_velocity_general(d_omega_dk):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Surface Waves']\n    function: \"Group velocity: c_g = d_omega/dk\"\n    y_as_x: ['gravity_wave_group_velocity_deep']\n    :param d_omega_dk: \"Derivative of dispersion relation\"\n    :return: \"Group velocity in m/s\"\n    '''\n    return d_omega_dk"
+  },
+  {
+   "name": "biot_savart_vortex_filament",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns the magnitude of a single differential element Gamma*dl/(4 pi r^2). The induced velocity is the line integral of the Biot-Savart kernel along the whole filament; evaluating one element ignores the defining integral.",
+   "proposed_math": "v(x) = (Gamma/(4 pi)) \\int_filament (dl' x (x - x')) / |x - x'|^3. For a finite straight segment: v = (Gamma/(4 pi h))(cos theta_1 - cos theta_2); for a circular ring on axis: v_z = Gamma R^2/(2 (R^2+z^2)^{3/2}).",
+   "proposed_signature": "def biot_savart_induced_velocity(filament_points, Gamma_circ, x_eval):  # filament_points: Nx3 array of the vortex line; returns 3-vector v at x_eval",
+   "computation_strategy": "Discretize the filament into segments; sum/integrate (numpy.trapz or segment formula) the cross product dl x r / |r|^3 with numpy.cross; multiply by Gamma/(4 pi). Cross-check straight-segment and ring closed forms.",
+   "proposed_check": "Infinite straight line at distance h: v = Gamma/(2 pi h) (recover 2D vortex). Circular ring radius R on its axis at center: v_z = Gamma/(2R). With Gamma=1, R=1 -> 0.5.",
+   "old_source": "def biot_savart_vortex_filament(Gamma_circ, dl, r_vec, r_mag):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Vortex Dynamics']\n    function: \"Biot-Savart (vortex): dv = (Gamma/(4*pi))*(dl x r)/|r|^3\"\n    y_as_x: []\n    :param Gamma_circ: \"Circulation in m^2/s\"\n    :param dl: \"Filament element length in metres\"\n    :param r_vec: \"Distance vector magnitude (simplified)\"\n    :param r_mag: \"Distance magnitude in metres\"\n    :return: \"Induced velocity magnitude in m/s\"\n    '''\n    return Gamma_circ * dl / (4 * np.pi * r_mag**2)"
+  },
+  {
+   "name": "kelvin_circulation_theorem",
+   "severity": 3,
+   "classification": "GENERALIZE",
+   "calculus_kind": "derivative",
+   "problem": "Returns the trivial constant 0.0 (like ricci_scalar_schwarzschild()). The vanishing of DGamma/Dt should be a DERIVED result from computing the material derivative of the circulation integral Gamma=oint v.dl around a material loop for an inviscid barotropic flow, not a hard-coded literal.",
+   "proposed_math": "DGamma/Dt = D/Dt oint_C(t) v . dl = oint (Dv/Dt) . dl + oint v . d(Dl/Dt) = oint (-grad p/rho - grad Phi).dl + oint v.dv = 0 for barotropic, conservative-force, inviscid flow (the line integral of a gradient around a closed loop vanishes).",
+   "proposed_signature": "def kelvin_circulation_rate(velocity_field, accel_field, loop_points):  # computes DGamma/Dt by line-integrating the acceleration around a closed material loop",
+   "computation_strategy": "Parametrize the closed loop; numerically line-integrate (numpy.trapz over the loop) the material acceleration Dv/Dt . dl using numpy.cross/dot; for a barotropic conservative field the integrand is a gradient and the closed-loop integral -> 0.",
+   "proposed_check": "Conservative + barotropic test field (e.g. accel = -grad of a scalar): closed-loop integral -> 0 to numerical tolerance. Add a non-conservative (viscous/baroclinic) term -> nonzero DGamma/Dt, demonstrating the theorem's hypotheses.",
+   "old_source": "def kelvin_circulation_theorem():\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Vortex Dynamics']\n    function: \"Kelvin: DGamma/Dt = 0 for inviscid barotropic fluid with conservative body forces\"\n    y_as_x: []\n    :return: \"Statement: circulation is conserved\"\n    '''\n    return 0.0"
+  },
+  {
+   "name": "fluid_circulation_definition",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Computes a dot-product sum of pre-sampled v·dl arrays rather than performing the closed line integral of a velocity FIELD around a curve. It dodges the integral by accepting both the velocity samples and the path elements as inputs.",
+   "proposed_math": "Gamma = oint_C v·dl = integral_0^{2pi} v(r(t))·r'(t) dt; by Stokes also = integral_S (nabla x v)·n dA.",
+   "proposed_signature": "def fluid_circulation(v: callable, curve: callable, t_range: tuple[float,float]) -> float  # v(x,y)->vec, curve(t)->(x,y)",
+   "computation_strategy": "scipy.integrate.quad of v(curve(t))·curve'(t) over the parameter interval (curve' via sympy.diff or finite difference); cross-check against Stokes (vorticity flux).",
+   "proposed_check": "Point vortex v_theta=Gamma0/(2 pi r) around a circle radius R -> circulation = Gamma0 (independent of R); irrotational flow around a non-enclosing loop -> 0.",
+   "old_source": "def fluid_circulation_definition(v_array, dl_array):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Fundamentals']\n    function: \"Circulation: Gamma = oint v·dl\"\n    y_as_x: ['kutta_joukowski_lift', 'kelvin_circulation_theorem']\n    :param v_array: \"Velocity component along path\"\n    :param dl_array: \"Path length elements\"\n    :return: \"Circulation in m^2/s\"\n    '''\n    return np.sum(v_array * dl_array)"
+  },
+  {
+   "name": "fluid_mass_conservation_incompressible",
+   "severity": 2,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Sums supplied gradient components du/dx+dv/dy+dw/dz. The incompressibility constraint is the DIVERGENCE of the velocity field; the general check must compute div from a supplied vector field rather than take its partials as inputs.",
+   "proposed_math": "div v = partial u/partial x + partial v/partial y + partial w/partial z = 0 (incompressible).",
+   "proposed_signature": "def fluid_divergence(u: callable, v: callable, w: callable, point: tuple[float,float,float]) -> float",
+   "computation_strategy": "sympy.diff of each component wrt its coordinate then evalf at the point (or numpy.gradient); return the sum.",
+   "proposed_check": "u=x, v=-y, w=0 -> div=0 (incompressible); u=x, v=y, w=z -> div=3 (compressible source).",
+   "old_source": "def fluid_mass_conservation_incompressible(du_dx, dv_dy, dw_dz=0):\n    '''\n    domain: ['Fluid Dynamics']\n    subdomain: ['Fundamentals']\n    function: \"Continuity (incompressible): div(v) = du/dx+dv/dy+dw/dz = 0\"\n    y_as_x: ['navier_stokes_pressure_gradient']\n    :param du_dx: \"Velocity gradient in s^-1\"\n    :param dv_dy: \"Velocity gradient in s^-1\"\n    :param dw_dz: \"Velocity gradient in s^-1\"\n    :return: \"Divergence (should be 0)\"\n    '''\n    return du_dx + dv_dy + dw_dz"
+  }
+ ]
+}

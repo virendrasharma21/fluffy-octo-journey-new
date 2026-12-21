@@ -1,0 +1,995 @@
+[
+  {
+    "function_name": "rossby_number",
+    "function_context": "Computes the dimensionless Rossby number Ro = U/(f*L), the ratio of inertial/advective acceleration to Coriolis acceleration in a rotating fluid.",
+    "params": {
+      "L": {
+        "precise_description": "Characteristic horizontal length scale of the motion in metres (eddy diameter, cyclone radius, current width). Sits in the denominator so larger structures yield smaller Ro and feel rotation more strongly. This is a horizontal extent, not a vertical depth or the deformation radius.",
+        "canonical_names": [
+          "length scale L",
+          "horizontal length scale"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the deformation radius L_d = (gH)^1/2/f",
+          "not a vertical depth scale H",
+          "not the Ekman layer thickness",
+          "not the wavelength of a Rossby wave"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "metres; from small lab/submesoscale to planetary scales"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000000,
+          "note": "millimetre lab cells up to global circumference scales"
+        },
+        "invalid_conditions": [
+          "L \u003c= 0",
+          "non-finite L"
+        ]
+      },
+      "U": {
+        "precise_description": "Characteristic horizontal velocity scale of the flow in m/s, setting the numerator and the inertial/advective acceleration scale U^2/L. Larger U raises Ro toward the inertia-dominated regime. This is a flow speed magnitude, not the system rotation rate or a phase speed.",
+        "canonical_names": [
+          "velocity scale U",
+          "characteristic flow speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the wave phase speed c = L_d*f",
+          "not the planetary rotation surface speed Omega*R",
+          "not the friction/shear velocity",
+          "not the group velocity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "m/s; geophysical flow speeds from near-still to strong jets"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "extreme jets/lab speeds"
+        },
+        "invalid_conditions": [
+          "U \u003c 0 (use a positive speed magnitude)",
+          "non-finite U"
+        ]
+      },
+      "f_coriolis": {
+        "precise_description": "Coriolis parameter f = 2*Omega*sin(phi) in s^-1 (given as Hz), the local-vertical projection of planetary rotation. Sets the background Coriolis acceleration scale f*U; larger |f| lowers Ro, and f-\u003e0 near the equator makes Ro diverge. Only its magnitude affects the returned value; sign would distinguish hemisphere.",
+        "canonical_names": [
+          "Coriolis parameter f",
+          "f = 2*Omega*sin(phi)"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the full angular speed Omega (this is 2*Omega*sin(phi))",
+          "not the inertial frequency magnitude per cycle (this is in rad/s)",
+          "not the Brunt-Vaisala frequency N",
+          "not the beta parameter df/dy"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.00015,
+          "note": "s^-1; Earth midlatitude values ~1e-4, smaller near equator"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "near-equatorial tiny f up to fast-spinning bodies"
+        },
+        "invalid_conditions": [
+          "f_coriolis = 0 (division by zero, Ro diverges at the equator)",
+          "non-finite f"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Ro \u003c\u003c 1 selects the rotation-dominated geostrophic/quasi-geostrophic regime; Ro \u003e\u003e 1 means rotation is negligible.",
+        "binding": "soft",
+        "variables_bound": [
+          "U",
+          "L",
+          "f_coriolis"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer correctly interpret Ro magnitude as a regime selector (small=geostrophic, large=inertia-dominated)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Coriolis parameter must be nonzero; the formula breaks down at the equator where f-\u003e0.",
+        "binding": "hard",
+        "variables_bound": [
+          "f_coriolis"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_coriolis != 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "f_coriolis -\u003e 0 (equator): Ro -\u003e infinity, rotation negligible",
+      "U -\u003e 0: Ro -\u003e 0, perfectly balanced/quiescent",
+      "L -\u003e infinity: Ro -\u003e 0 (planetary scales strongly rotational)",
+      "L -\u003e 0: Ro -\u003e infinity (small scales rotation-independent)"
+    ]
+  },
+  {
+    "function_name": "geostrophic_velocity",
+    "function_context": "Computes the along-stream geostrophic velocity v_g = -(1/(rho*f))*dP/dx by numerically differentiating a supplied pressure field P(x) at point x.",
+    "params": {
+      "P_func": {
+        "precise_description": "Callable P(x) returning the cross-stream pressure field in Pa as a function of horizontal coordinate x in metres. Its spatial slope dP/dx is the pressure-gradient force per unit volume driving the balance; differentiated internally via adaptive finite differencing. This is a scalar pressure field, not a pressure gradient already evaluated.",
+        "canonical_names": [
+          "pressure field P(x)",
+          "isobaric profile"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not a pre-computed pressure gradient dP/dx",
+          "not sea-surface height eta",
+          "not geopotential height",
+          "not a density field"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 150000,
+          "note": "Pa; typical atmospheric/oceanic pressures (oceanic pressures much higher with depth)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "deep-ocean hydrostatic pressures"
+        },
+        "invalid_conditions": [
+          "P_func not callable",
+          "P_func returns non-finite or complex values"
+        ]
+      },
+      "f_coriolis": {
+        "precise_description": "Coriolis parameter f = 2*Omega*sin(phi) in s^-1 (given as Hz), in the denominator so weaker rotation gives larger geostrophic speed. Positive in the Northern Hemisphere, negative in the Southern, zero at the equator where the balance degenerates.",
+        "canonical_names": [
+          "Coriolis parameter f",
+          "f = 2*Omega*sin(phi)"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not Omega (full rotation rate)",
+          "not the inertial period",
+          "not the relative vorticity zeta",
+          "not the Brunt-Vaisala frequency"
+        ],
+        "valid_range": {
+          "min": -0.00015,
+          "max": 0.00015,
+          "note": "s^-1; signed Earth values, negative in Southern Hemisphere"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.01,
+          "note": "fast-rotating bodies"
+        },
+        "invalid_conditions": [
+          "f_coriolis = 0 (division by zero at equator)",
+          "non-finite f"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial step in metres for the adaptive error-controlled numerical derivative (default 1e-3), seeding scipy.differentiate.derivative. Purely numerical; should be small relative to the scale over which dP/dx varies but large enough to avoid round-off, and does not affect the exact result for constant-slope fields.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale of the flow",
+          "not the gap thickness",
+          "not the evaluation point x",
+          "not the deformation radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "metres; numerical step, default 1e-3"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 100,
+          "note": "extreme step sizes risking round-off or truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "non-finite h"
+        ]
+      },
+      "rho": {
+        "precise_description": "Fluid density in kg/m^3 (~1.2 for air, ~1025 for seawater), in the denominator so denser fluid gives smaller velocity for the same pressure gradient. Converts pressure-gradient force per unit volume into acceleration; assumed locally constant (Boussinesq-like) in this single-level form.",
+        "canonical_names": [
+          "fluid density rho",
+          "mass density"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not a density anomaly delta-rho",
+          "not number density",
+          "not a reference density used only in buoyancy",
+          "not specific volume 1/rho"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 1100,
+          "note": "kg/m^3; air to seawater"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 2000,
+          "note": "thin atmospheres to brines"
+        },
+        "invalid_conditions": [
+          "rho \u003c= 0 (unphysical, division by zero)",
+          "non-finite rho"
+        ]
+      },
+      "x": {
+        "precise_description": "Evaluation point in metres along the cross-stream (pressure-gradient) direction at which the geostrophic velocity is computed. The returned velocity is the along-stream component perpendicular to this gradient direction at this location.",
+        "canonical_names": [
+          "cross-stream coordinate x",
+          "evaluation position"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the along-stream coordinate y",
+          "not the vertical coordinate z",
+          "not the step size h",
+          "not a length scale L"
+        ],
+        "valid_range": {
+          "min": -10000000,
+          "max": 10000000,
+          "note": "metres; any point in the field domain"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "planetary-scale coordinates"
+        },
+        "invalid_conditions": [
+          "x outside the domain where P_func is defined",
+          "non-finite x"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid only in the small-Rossby-number geostrophic regime Ro = U/(fL) \u003c\u003c 1, away from the equator; breaks down for strong curvature or friction.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_coriolis"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume small Rossby number / geostrophic balance (frictionless, inertia-free, away from equator)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Coriolis parameter must be nonzero (balance degenerates at the equator).",
+        "binding": "hard",
+        "variables_bound": [
+          "f_coriolis"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_coriolis != 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Density must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "f_coriolis -\u003e 0: v_g diverges (equatorial degeneracy)",
+      "uniform pressure (dP/dx=0): v_g = 0",
+      "rho -\u003e 0: v_g diverges",
+      "linear pressure field: closed form recovered exactly regardless of h"
+    ]
+  },
+  {
+    "function_name": "thermal_wind_equation",
+    "function_context": "Computes the vertical shear of the zonal geostrophic wind du_g/dz = -(g/(f*T))*dT/dy by numerically differentiating a supplied meridional temperature field T(y).",
+    "params": {
+      "T_func": {
+        "precise_description": "Callable T(y) returning absolute temperature in kelvin as a function of meridional (poleward) coordinate y in metres. Its local slope dT/dy is the horizontal temperature gradient driving the shear; differentiated adaptively internally. This is a spatial temperature field, not a pre-computed gradient.",
+        "canonical_names": [
+          "temperature field T(y)",
+          "meridional temperature profile"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not a pre-computed temperature gradient dT/dy",
+          "not the reference T_mean",
+          "not potential temperature theta unless specified",
+          "not a density field"
+        ],
+        "valid_range": {
+          "min": 180,
+          "max": 330,
+          "note": "K; terrestrial atmospheric/oceanic temperatures"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "extreme planetary atmospheres"
+        },
+        "invalid_conditions": [
+          "T_func returns \u003c= 0 K (unphysical absolute temperature)",
+          "T_func not callable",
+          "non-finite returns"
+        ]
+      },
+      "T_mean": {
+        "precise_description": "Mean reference absolute temperature in kelvin appearing as 1/T in the prefactor via the ideal-gas/Boussinesq approximation. Should be a representative layer temperature near the evaluation level and must be strictly positive.",
+        "canonical_names": [
+          "reference temperature T_mean",
+          "mean layer temperature"
+        ],
+        "source_type": "derived",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the local value T_func(y)",
+          "not the temperature gradient",
+          "not a potential temperature",
+          "not a Celsius value"
+        ],
+        "valid_range": {
+          "min": 180,
+          "max": 330,
+          "note": "K; representative atmospheric layer temperatures"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "extreme atmospheres"
+        },
+        "invalid_conditions": [
+          "T_mean \u003c= 0 (division by zero / negative absolute temperature)",
+          "non-finite T_mean"
+        ]
+      },
+      "f_coriolis": {
+        "precise_description": "Coriolis parameter f = 2*Omega*sin(phi) in s^-1 (given as Hz), the planetary rotation projected onto the local vertical. Positive in the Northern Hemisphere, negative in the Southern, vanishing at the equator. Larger |f| reduces the shear for a given temperature gradient.",
+        "canonical_names": [
+          "Coriolis parameter f",
+          "f = 2*Omega*sin(phi)"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not Omega (full rotation rate)",
+          "not the Brunt-Vaisala frequency N",
+          "not the inertial frequency in rad/s",
+          "not the beta parameter"
+        ],
+        "valid_range": {
+          "min": -0.00015,
+          "max": 0.00015,
+          "note": "s^-1; signed Earth values"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.01,
+          "note": "fast-rotating planets"
+        },
+        "invalid_conditions": [
+          "f_coriolis = 0 (relation degenerates at equator)",
+          "non-finite f"
+        ]
+      },
+      "g_accel": {
+        "precise_description": "Gravitational acceleration g in m/s^2 (about 9.81 on Earth) entering through hydrostatic balance dp/dz = -rho*g. Converts the horizontal temperature gradient into vertical wind shear and scales the result linearly.",
+        "canonical_names": [
+          "gravitational acceleration g",
+          "gravity"
+        ],
+        "source_type": "measured",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the gravitational constant G",
+          "not the geopotential",
+          "not the reduced gravity g'",
+          "not a buoyancy frequency"
+        ],
+        "valid_range": {
+          "min": 9.7,
+          "max": 9.83,
+          "note": "m/s^2; Earth surface range"
+        },
+        "edge_range": {
+          "min": 1.6,
+          "max": 30,
+          "note": "Moon to Jupiter-class bodies"
+        },
+        "invalid_conditions": [
+          "g_accel \u003c 0",
+          "non-finite g"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial step size in metres (default 1e-3) seeding the adaptive scipy.differentiate.derivative for dT/dy. Purely numerical; refined automatically with a fixed-step fallback, insensitive except as a starting scale.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a physical length scale",
+          "not the evaluation point y",
+          "not the gap thickness",
+          "not the deformation radius"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1,
+          "note": "metres; numerical step, default 1e-3"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 100,
+          "note": "extreme steps risking error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "non-finite h"
+        ]
+      },
+      "y": {
+        "precise_description": "Evaluation point y in metres (meridional position, increasing poleward) where the temperature derivative dT/dy and hence the local vertical shear du_g/dz are computed.",
+        "canonical_names": [
+          "meridional coordinate y",
+          "poleward position"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the cross-stream x",
+          "not the vertical z",
+          "not the step size h",
+          "not a latitude in degrees"
+        ],
+        "valid_range": {
+          "min": -10000000,
+          "max": 10000000,
+          "note": "metres; within the field domain"
+        },
+        "edge_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "planetary-scale coordinates"
+        },
+        "invalid_conditions": [
+          "y outside domain of T_func",
+          "non-finite y"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Exact only in the combined geostrophic + hydrostatic, low-Rossby-number, stratified rotating limit, away from the equator.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_coriolis"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume quasi-geostrophic + hydrostatic balance (small Rossby number, away from equator)? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Coriolis parameter must be nonzero.",
+        "binding": "hard",
+        "variables_bound": [
+          "f_coriolis"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_coriolis != 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Reference temperature must be strictly positive (kelvin).",
+        "binding": "hard",
+        "variables_bound": [
+          "T_mean"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T_mean \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "f_coriolis -\u003e 0: shear diverges (equatorial degeneracy)",
+      "T_mean -\u003e 0: shear diverges",
+      "uniform temperature (dT/dy=0): zero shear",
+      "linear T(y): closed form du_g/dz = -(g/(f*T))*B recovered exactly"
+    ]
+  },
+  {
+    "function_name": "drag_sphere_stokes",
+    "function_context": "Computes the steady Stokes (creeping-flow) viscous drag force F = 6*pi*mu*R*v on a rigid no-slip sphere moving through an unbounded Newtonian fluid at low Reynolds number.",
+    "params": {
+      "R": {
+        "precise_description": "Radius of the sphere in metres, entering the drag linearly (not as cross-sectional area pi*R^2, distinguishing the viscous Stokes regime from inertial drag). Must be positive and large compared to the molecular mean free path (Kn \u003c\u003c 1) for the continuum no-slip assumption.",
+        "canonical_names": [
+          "sphere radius R",
+          "particle radius a"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the diameter 2R used in the Reynolds number",
+          "not the hydrodynamic radius from diffusion (though numerically equal here)",
+          "not a cross-sectional area",
+          "not a mean free path"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "metres; nanoparticles to millimetre beads in Stokes regime"
+        },
+        "edge_range": {
+          "min": 1e-10,
+          "max": 1,
+          "note": "atomic-scale to large spheres (validity limited by Re)"
+        },
+        "invalid_conditions": [
+          "R \u003c= 0",
+          "R comparable to or below mean free path (continuum fails, needs slip correction)",
+          "non-finite R"
+        ]
+      },
+      "mu_visc": {
+        "precise_description": "Dynamic (shear) viscosity mu of the surrounding Newtonian fluid in Pa*s (= kg/(m*s)), the proportionality between viscous stress and strain rate. Drag is linear in mu; exact only while inertia is negligible (Re \u003c\u003c 1).",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu = mu/rho",
+          "not the bulk/second viscosity",
+          "not a relaxation time",
+          "not the fluid density"
+        ],
+        "valid_range": {
+          "min": 0.00001,
+          "max": 10,
+          "note": "Pa*s; gases (~1.8e-5) to viscous oils/glycerol"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "rarefied gases to extremely viscous melts"
+        },
+        "invalid_conditions": [
+          "mu_visc \u003c= 0",
+          "non-finite mu"
+        ]
+      },
+      "v": {
+        "precise_description": "Speed of the sphere relative to the undisturbed far-field fluid in m/s. Drag is directly proportional to v (linear Stokes drag) and acts opposite to this relative velocity; must be small enough that Re = rho*v*(2R)/mu \u003c\u003c 1.",
+        "canonical_names": [
+          "relative velocity v",
+          "settling/translation speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the terminal velocity (that is solved by balancing this drag)",
+          "not the local fluid velocity field",
+          "not a strain rate",
+          "not the speed of sound"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "m/s; slow creeping-flow speeds"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "higher speeds where Re grows and formula loses validity"
+        },
+        "invalid_conditions": [
+          "v \u003c 0 (use a magnitude; drag opposes motion)",
+          "Re = rho*v*2R/mu not \u003c\u003c 1 (formula invalid)",
+          "non-finite v"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid only at low Reynolds number Re = rho*v*(2R)/mu \u003c\u003c 1 (creeping/Stokes flow, inertia negligible).",
+        "binding": "soft",
+        "variables_bound": [
+          "R",
+          "mu_visc",
+          "v"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the low-Reynolds-number creeping (Stokes) regime, Re \u003c\u003c 1? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Rigid no-slip sphere in an unbounded quiescent continuum (Kn \u003c\u003c 1); fluid spheres/bubbles follow Hadamard-Rybczynski instead, and slip correction applies for large Kn.",
+        "binding": "soft",
+        "variables_bound": [
+          "R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a rigid no-slip sphere in an unbounded continuum fluid (no wall, slip, or interior-flow corrections)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All parameters strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "R",
+          "mu_visc",
+          "v"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "R \u003e 0 and mu_visc \u003e 0 and v \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "v -\u003e 0: F -\u003e 0 (no motion, no drag)",
+      "R -\u003e 0: F -\u003e 0 (point particle, but continuum fails)",
+      "mu -\u003e 0: F -\u003e 0 (inviscid limit, formula invalid)",
+      "large v or R: Re grows, true drag exceeds Stokes prediction (Oseen/inertial corrections needed)"
+    ]
+  },
+  {
+    "function_name": "hele_shaw_flow",
+    "function_context": "Computes the gap-averaged Hele-Shaw velocity v_bar = -h_gap^2/(12*mu)*dp/dx by numerically differentiating a supplied pressure field P(x) at position x.",
+    "params": {
+      "P_func": {
+        "precise_description": "Callable P(x) returning in-plane pressure in Pa as a function of position x in metres. Its local slope dp/dx (computed by adaptive finite differencing) is the sole flow-driving forcing; uniform pressure gives zero velocity. This is a scalar pressure field, not a pre-computed gradient.",
+        "canonical_names": [
+          "pressure field P(x)",
+          "in-plane pressure"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not a pre-computed pressure gradient dp/dx",
+          "not a velocity potential",
+          "not a Darcy hydraulic head",
+          "not the gap thickness"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Pa; microfluidic driving pressures"
+        },
+        "edge_range": {
+          "min": -100000000,
+          "max": 100000000,
+          "note": "signed gauge pressures, high-pressure injection"
+        },
+        "invalid_conditions": [
+          "P_func not callable",
+          "non-finite returns"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step in metres (default 1e-4) handed to scipy.differentiate.derivative for the adaptive estimate of dp/dx. Affects only numerical accuracy, not physics; exact for a linear pressure field.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the gap thickness h_gap",
+          "not the evaluation point x",
+          "not a physical length scale",
+          "not the plate spacing"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "metres; numerical step, default 1e-4"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "extreme steps risking round-off/truncation"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "non-finite h"
+        ]
+      },
+      "h_gap": {
+        "precise_description": "Plate separation (gap thickness) b in metres, the small Hele-Shaw cell dimension. Enters quadratically (h_gap^2) so velocity scales as gap squared; must be much smaller than the in-plane length scale for the thin-gap/lubrication approximation. Sets effective permeability K = h_gap^2/12.",
+        "canonical_names": [
+          "gap thickness b",
+          "plate separation h_gap"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the numerical step h",
+          "not the in-plane length scale L",
+          "not a channel width",
+          "not the evaluation point x"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "metres; typical Hele-Shaw/microfluidic gaps"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.1,
+          "note": "nanogap films to wide cells (validity limited by thin-gap assumption)"
+        },
+        "invalid_conditions": [
+          "h_gap \u003c= 0",
+          "h_gap comparable to in-plane length scale (thin-gap assumption fails)",
+          "non-finite h_gap"
+        ]
+      },
+      "mu_visc": {
+        "precise_description": "Dynamic (shear) viscosity mu of the Newtonian fluid in Pa*s, in the denominator so velocity is inversely proportional to viscosity. Combined with the gap sets the mobility b^2/(12*mu).",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu",
+          "not the bulk viscosity",
+          "not the fluid density",
+          "not a permeability"
+        ],
+        "valid_range": {
+          "min": 0.00001,
+          "max": 10,
+          "note": "Pa*s; gases to viscous liquids"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "rarefied gases to polymer melts"
+        },
+        "invalid_conditions": [
+          "mu_visc \u003c= 0",
+          "non-finite mu"
+        ]
+      },
+      "x": {
+        "precise_description": "Evaluation position along the flow direction in metres at which the pressure gradient and hence the local gap-averaged velocity are computed; cast to float before differentiation.",
+        "canonical_names": [
+          "streamwise coordinate x",
+          "evaluation position"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the cross-gap coordinate z",
+          "not the step size h",
+          "not the gap thickness",
+          "not a width coordinate"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "metres; within the cell domain where P_func is defined"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 100,
+          "note": "extended domains"
+        },
+        "invalid_conditions": [
+          "x outside domain of P_func",
+          "non-finite x"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid in the creeping/lubrication thin-gap regime: gap \u003c\u003c in-plane scale and reduced Reynolds number Re*(b/L)^2 \u003c\u003c 1, inertia negligible.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_gap",
+          "mu_visc"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the thin-gap creeping (lubrication/Stokes) regime with negligible inertia? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "No-slip at both plates and uniform constant gap thickness assumed.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_gap"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume no-slip plates and a uniform gap (parabolic cross-gap Poiseuille profile)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Gap thickness and viscosity strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "h_gap",
+          "mu_visc"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h_gap \u003e 0 and mu_visc \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "uniform pressure (dp/dx=0): v_bar = 0",
+      "mu -\u003e 0: v_bar diverges (inviscid, formula invalid)",
+      "h_gap -\u003e 0: v_bar -\u003e 0 (quadratic in gap)",
+      "linear pressure field: closed form recovered exactly regardless of h"
+    ]
+  },
+  {
+    "function_name": "hele_shaw",
+    "function_context": "Computes the gap-averaged Hele-Shaw velocity v = -h^2*(dp/dx)/(12*mu) directly from a scalar gap, pre-computed pressure gradient, and viscosity (no internal differentiation).",
+    "params": {
+      "dp_hs": {
+        "precise_description": "Pressure gradient dp/dx along the flow direction in Pa/m, the driving force per unit volume. A negative gradient (pressure decreasing in +x) yields positive velocity; the minus sign in the formula makes v point opposite to the gradient. This is a pre-computed scalar gradient, not a pressure field.",
+        "canonical_names": [
+          "pressure gradient dp/dx",
+          "driving pressure gradient"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a pressure value P in Pa",
+          "not a callable pressure field",
+          "not a force",
+          "not a velocity"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Pa/m; signed driving gradients"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "extreme high-pressure injection gradients"
+        },
+        "invalid_conditions": [
+          "non-finite dp_hs"
+        ]
+      },
+      "h_hs": {
+        "precise_description": "Gap thickness h between the two parallel plates (cell aperture) in metres, the small dimension that must be much less than the lateral plate extent for the Hele-Shaw/lubrication approximation. Enters quadratically (h^2), so velocity is highly sensitive to gap; sets effective permeability k = h^2/12. Must be positive.",
+        "canonical_names": [
+          "gap thickness h",
+          "plate aperture b"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the in-plane length scale L",
+          "not a channel width",
+          "not a numerical step",
+          "not the evaluation coordinate"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 0.01,
+          "note": "metres; typical Hele-Shaw/microfluidic gaps"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 0.1,
+          "note": "nanogap to wide cells (thin-gap validity limited)"
+        },
+        "invalid_conditions": [
+          "h_hs \u003c= 0",
+          "h_hs comparable to lateral extent (thin-gap assumption fails)",
+          "non-finite h_hs"
+        ]
+      },
+      "mu_hs": {
+        "precise_description": "Dynamic (shear) viscosity mu of the Newtonian fluid in Pa*s, internal resistance to shear, in the denominator so velocity is inversely proportional to viscosity. Assumed constant (isothermal, Newtonian, single-phase); non-Newtonian fluids require generalizing the 1/12 shape factor.",
+        "canonical_names": [
+          "dynamic viscosity mu",
+          "shear viscosity"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the kinematic viscosity nu = mu/rho",
+          "not the bulk viscosity",
+          "not the fluid density",
+          "not a permeability"
+        ],
+        "valid_range": {
+          "min": 0.00001,
+          "max": 10,
+          "note": "Pa*s; gases to viscous liquids"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "rarefied gases to polymer melts"
+        },
+        "invalid_conditions": [
+          "mu_hs \u003c= 0",
+          "non-finite mu"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid in the creeping thin-gap lubrication regime: gap \u003c\u003c lateral extent and gap-Reynolds number Re = rho*v*h/mu \u003c\u003c 1, inertia negligible.",
+        "binding": "soft",
+        "variables_bound": [
+          "h_hs",
+          "mu_hs"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the thin-gap creeping (Stokes/lubrication) regime with negligible inertia? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "No-slip at both plates with parabolic plane-Poiseuille cross-gap profile; incompressible Newtonian single-phase fluid.",
+        "binding": "soft",
+        "variables_bound": [
+          "mu_hs"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a no-slip incompressible Newtonian fluid with parabolic cross-gap profile? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Gap thickness and viscosity strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "h_hs",
+          "mu_hs"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h_hs \u003e 0 and mu_hs \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "dp_hs = 0: v = 0 (no driving gradient)",
+      "mu_hs -\u003e 0: v diverges (inviscid, formula invalid)",
+      "h_hs -\u003e 0: v -\u003e 0 (quadratic in gap)",
+      "sign of dp_hs sets flow direction (v opposite to gradient)"
+    ]
+  }
+]

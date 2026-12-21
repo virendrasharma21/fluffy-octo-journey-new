@@ -1,0 +1,937 @@
+[
+  {
+    "function_name": "hubbard_model_spectrum",
+    "function_context": "Computes the exact many-body energy spectrum (ground energy, lowest gap, eigenvalue list, and Fock-basis dimension) of the 1D single-band fermionic Hubbard model via exact diagonalization in a fixed-(n_up,n_down) Fock block.",
+    "params": {
+      "U": {
+        "precise_description": "On-site Hubbard Coulomb repulsion energy added to the diagonal for each doubly-occupied site (U times the number of sites holding both an up and down electron). Sets the correlation/interaction scale; the control parameter is the dimensionless ratio U/t. Same energy unit as t, mu, and the returned eigenvalues.",
+        "canonical_names": [
+          "Hubbard U",
+          "on-site interaction U"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the bandwidth W=4t (W is the kinetic scale, U is the interaction scale)",
+          "not the chemical potential mu (mu shifts all states; U penalizes double occupancy only)",
+          "not the superexchange J (J=4t^2/U is a derived strong-coupling scale)",
+          "not a per-particle energy (it is per doubly-occupied site)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "joules in code units; U\u003e=0 for the standard repulsive Hubbard model"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 10000,
+          "note": "U\u003c0 is the attractive Hubbard model (valid but different physics)"
+        },
+        "invalid_conditions": [
+          "non-finite U (NaN/inf) makes the Hamiltonian ill-defined"
+        ]
+      },
+      "k_lowest": {
+        "precise_description": "Optional integer requesting only the k algebraically-lowest eigenvalues via sparse Lanczos/Arnoldi (scipy eigsh); None requests the complete dense spectrum. Pure computational control, dimensionless. Must satisfy 1 \u003c= k_lowest \u003c dimension-1 to trigger the sparse path.",
+        "canonical_names": [
+          "number of lowest eigenvalues k"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an energy or a quantum number",
+          "not the Hilbert dimension",
+          "not the number of sites or particles"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 18,
+          "note": "integer; must be \u003c dimension-1 for the sparse solver"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1,
+          "note": "k=1 returns only the ground energy; gap reported as 0.0"
+        },
+        "invalid_conditions": [
+          "k_lowest \u003c= 0",
+          "k_lowest \u003e= dimension",
+          "non-integer value"
+        ]
+      },
+      "mu": {
+        "precise_description": "Chemical potential subtracting mu*(n_up+n_down) from every diagonal entry in the fixed-N sector; a rigid energy offset that does not change eigenvectors or gaps within one sector. Half-filling particle-hole symmetry corresponds to mu=U/2. Same energy unit as t and U.",
+        "canonical_names": [
+          "chemical potential mu"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not a voltage or electric potential (it is an energy per particle)",
+          "not the Fermi energy of the band",
+          "not the Hubbard U",
+          "does not affect gaps within a fixed-N block"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "joules in code units; any real value valid as a rigid shift"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "large |mu| simply shifts all reported energies"
+        },
+        "invalid_conditions": [
+          "non-finite mu"
+        ]
+      },
+      "n_down": {
+        "precise_description": "Number of spin-down electrons, a conserved quantum number selecting the S_z sector together with n_up. Integer in [0, n_sites]. The down-spin Fock subspace has dimension C(n_sites, n_down).",
+        "canonical_names": [
+          "N_down",
+          "number of down electrons"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a spin density or magnetization",
+          "not the total particle number (that is n_up+n_down)",
+          "not a filling fraction"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 18,
+          "note": "integer 0 \u003c= n_down \u003c= n_sites"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "n_down=0 is a fully spin-polarized (no down electrons) sector"
+        },
+        "invalid_conditions": [
+          "n_down \u003c 0",
+          "n_down \u003e n_sites",
+          "non-integer"
+        ]
+      },
+      "n_sites": {
+        "precise_description": "Number of lattice sites L in the 1D chain. Fixes the single-particle orbital count and the combinatorial Fock dimension C(n_sites,n_up)*C(n_sites,n_down). Dimensionless integer; ED is practical only for small L (typically \u003c=16-20).",
+        "canonical_names": [
+          "lattice size L",
+          "number of sites N_sites"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the particle number",
+          "not the Hilbert dimension",
+          "not a length in meters (it is a site count)"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 18,
+          "note": "integer; lower bound 2 for a meaningful bond/dimer"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 20,
+          "note": "n_sites=1 has no hopping; \u003e18 is memory-limited"
+        },
+        "invalid_conditions": [
+          "n_sites \u003c 1",
+          "non-integer",
+          "n_sites \u003c n_up or n_sites \u003c n_down"
+        ]
+      },
+      "n_up": {
+        "precise_description": "Number of spin-up electrons, a conserved quantum number that together with n_down fixes the total particle number N and total z-spin S_z=(n_up-n_down)/2, restricting H to one symmetry block. Integer in [0, n_sites].",
+        "canonical_names": [
+          "N_up",
+          "number of up electrons"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a magnetization density",
+          "not the total particle number",
+          "not a spin quantum number S_z directly (S_z=(n_up-n_down)/2)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 18,
+          "note": "integer 0 \u003c= n_up \u003c= n_sites"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "n_up=0 is the no-up-electron sector"
+        },
+        "invalid_conditions": [
+          "n_up \u003c 0",
+          "n_up \u003e n_sites",
+          "non-integer"
+        ]
+      },
+      "periodic": {
+        "precise_description": "Boolean boundary-condition flag: True closes the chain into a ring (extra bond from site n_sites-1 back to 0, applied only when n_sites\u003e2), False gives an open chain with free ends. Dimensionless.",
+        "canonical_names": [
+          "periodic boundary condition flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical period or frequency",
+          "not a momentum",
+          "not a coupling"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "True ignored for n_sites\u003c=2 to avoid doubling the dimer bond"
+        },
+        "invalid_conditions": [
+          "non-boolean value"
+        ]
+      },
+      "t": {
+        "precise_description": "Nearest-neighbour hopping (transfer) amplitude entering each off-diagonal hop term as -t times the Jordan-Wigner fermion sign. Sets the kinetic scale and bare bandwidth W=4t in 1D. Conventionally positive; same energy unit as U and mu.",
+        "canonical_names": [
+          "hopping amplitude t",
+          "transfer integral t"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not time (it is an energy hopping amplitude)",
+          "not the temperature",
+          "not the bandwidth W=4t itself",
+          "not the Hubbard U"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "joules in code units; conventionally t\u003e0"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "negative t is a gauge transform on bipartite chains"
+        },
+        "invalid_conditions": [
+          "non-finite t"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Total particle number N=n_up+n_down and total S_z=(n_up-n_down)/2 are conserved; H is block-diagonal in this sector and the spectrum is for one block only.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_up",
+          "n_down",
+          "n_sites"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the spectrum as belonging to a single fixed (N, S_z) sector rather than the full grand-canonical spectrum? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Particle counts cannot exceed available orbitals: n_up \u003c= n_sites and n_down \u003c= n_sites.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_up",
+          "n_down",
+          "n_sites"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "n_up \u003c= n_sites and n_down \u003c= n_sites and n_up \u003e= 0 and n_down \u003e= 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Exact diagonalization is memory/CPU bounded; the combinatorial Fock dimension restricts practical use to roughly n_sites\u003c=16-20.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_sites",
+          "n_up",
+          "n_down"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect that ED is limited to small clusters (~\u003c=20 sites) due to exponential basis growth? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Strong-coupling limit U\u003e\u003et maps onto the Heisenberg model with J=4t^2/U; weak-coupling U\u003c\u003ct recovers the tight-binding band.",
+        "binding": "soft",
+        "variables_bound": [
+          "U",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer correctly identify the U/t ratio as the control parameter governing the band-to-Mott crossover? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Sparse solver path requires 1 \u003c= k_lowest \u003c dimension-1, where dimension = C(n_sites,n_up)*C(n_sites,n_down).",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "k_lowest",
+          "n_sites",
+          "n_up",
+          "n_down"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "If k_lowest was given, did the answer keep it strictly less than the Hilbert dimension minus one? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dimension=1 (e.g. n_up=n_down=0 or fully filled): single eigenvalue, gap returned as 0.0",
+      "U=0: non-interacting tight-binding band, eigenvalues are sums of single-particle band energies",
+      "U-\u003einfinity at half filling: ground state collapses toward the Heisenberg singlet with E-\u003e-4t^2/U",
+      "t=0: no hopping, eigenvalues are purely diagonal U*double-occupancy minus mu*N",
+      "k_lowest \u003e= dimension-1: falls back to dense diagonalization of the full matrix",
+      "n_sites\u003c=2 with periodic=True: wrap bond suppressed to avoid double-counting the dimer bond"
+    ]
+  },
+  {
+    "function_name": "heisenberg_chain_spectrum",
+    "function_context": "Computes the exact many-body energy spectrum (ground energy, lowest gap, eigenvalue list, dimension 2^N) of the 1D spin-1/2 Heisenberg model via exact diagonalization in the full S^z product basis.",
+    "params": {
+      "J": {
+        "precise_description": "Nearest-neighbour Heisenberg exchange coupling entering each diagonal Ising bond as +/- J/4 and each off-diagonal XY spin-flip as J/2. Sets the overall energy scale; J\u003e0 antiferromagnetic (singlet ground state), J\u003c0 ferromagnetic (polarized ground state). Same energy unit as the returned eigenvalues.",
+        "canonical_names": [
+          "exchange coupling J",
+          "Heisenberg superexchange J"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the Hubbard U (J=4t^2/U is the derived strong-coupling map)",
+          "not the hopping t",
+          "not the total angular momentum quantum number",
+          "not a magnetic field"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "joules in code units; J\u003e0 AFM, J\u003c0 FM"
+        },
+        "edge_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "very large |J| simply rescales the spectrum linearly"
+        },
+        "invalid_conditions": [
+          "non-finite J"
+        ]
+      },
+      "k_lowest": {
+        "precise_description": "Optional integer requesting only the k algebraically-lowest eigenvalues via sparse Lanczos/Arnoldi; None returns the complete 2^N dense spectrum. Pure computational control, dimensionless. Should satisfy k_lowest \u003c 2^N - 1 for the sparse path.",
+        "canonical_names": [
+          "number of lowest eigenvalues k"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an energy",
+          "not the Hilbert dimension 2^N",
+          "not the number of spins"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100,
+          "note": "integer; must be \u003c 2^n_spins - 1 for the sparse solver"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1,
+          "note": "k=1 returns only the ground energy; gap reported as 0.0"
+        },
+        "invalid_conditions": [
+          "k_lowest \u003c= 0",
+          "k_lowest \u003e= 2^n_spins",
+          "non-integer"
+        ]
+      },
+      "n_spins": {
+        "precise_description": "Number of spin-1/2 lattice sites N along the chain. The many-body Hilbert space has dimension 2^N (returned as 'dimension'); dense ED is practical to about N\u003c=14. Dimensionless integer \u003e= 2.",
+        "canonical_names": [
+          "chain length N",
+          "number of spins N"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Hilbert dimension 2^N",
+          "not a spin quantum number",
+          "not a length in meters"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 16,
+          "note": "integer \u003e= 2; dense practical to ~14"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 20,
+          "note": "N\u003e14 only feasible via sparse Lanczos with small k"
+        },
+        "invalid_conditions": [
+          "n_spins \u003c 2",
+          "non-integer"
+        ]
+      },
+      "periodic": {
+        "precise_description": "Boolean boundary-condition flag: True closes the chain into a ring (extra wrap bond from site n_spins-1 to 0, added only when n_spins\u003e2) restoring translation symmetry; False gives open ends. Dimensionless.",
+        "canonical_names": [
+          "periodic boundary condition flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical period or frequency",
+          "not a lattice momentum value",
+          "not a coupling"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "wrap bond suppressed for n_spins\u003c=2 to avoid double-counting"
+        },
+        "invalid_conditions": [
+          "non-boolean value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "Total S^z is conserved (the XY flips preserve magnetization), and for J\u003e0 the ground state lies in the S_tot=0 (singlet) sector by the Marshall-Lieb-Mattis theorem on bipartite chains.",
+        "binding": "hard",
+        "variables_bound": [
+          "J",
+          "n_spins"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect total-S^z conservation and the singlet (S_tot=0) ground state for the AFM case? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Spins are exactly spin-1/2 (S^2=3/4 per site); the basis is 2^N and ED cost grows exponentially, limiting dense diagonalization to N~14.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_spins"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the model as a spin-1/2 chain with 2^N states rather than a higher-spin or classical model? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The AFM Heisenberg chain is gapless (Luttinger liquid, central charge c=1); finite-size gap closes as ~1/N toward the thermodynamic limit E_0/N -\u003e -J(ln2 - 1/4).",
+        "binding": "soft",
+        "variables_bound": [
+          "J",
+          "n_spins"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize the gap as a finite-size quantity closing as ~1/N for the gapless AFM chain? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Sparse path requires k_lowest \u003c 2^n_spins - 1.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "k_lowest",
+          "n_spins"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "k_lowest is None or k_lowest \u003c (1 \u003c\u003c n_spins) - 1"
+      }
+    ],
+    "edge_case_behavior": [
+      "n_spins=2: elementary dimer with eigenvalues {-3J/4 singlet, +J/4 triplet (x3)}",
+      "J=0: all eigenvalues zero, degenerate; gap=0",
+      "k_lowest=1: only ground energy returned, gap=0.0",
+      "J\u003c0 (FM): ground state fully polarized, maximal total spin",
+      "large n_spins: dense path memory-prohibitive; must use sparse with small k_lowest",
+      "periodic=True with n_spins\u003c=2: wrap bond omitted"
+    ]
+  },
+  {
+    "function_name": "bootstrap_error_estimate",
+    "function_context": "Computes the nonparametric Efron bootstrap standard error of an arbitrary scalar statistic by resampling the data with replacement n_bootstrap times and returning the standard deviation of the replicate statistics.",
+    "params": {
+      "data": {
+        "precise_description": "One-dimensional array of measured/sampled observations defining the empirical distribution F-hat. Its length n is held fixed (each resample has size n drawn with replacement) and its physical units are inherited by the output. Assumed i.i.d.",
+        "canonical_names": [
+          "sample data",
+          "observations"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not a probability distribution object (it is raw samples)",
+          "not weights or frequencies",
+          "not the resamples themselves",
+          "not pre-aggregated summary statistics"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 1000000000,
+          "note": "array length n\u003e=2 for a meaningful spread; values arbitrary real"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1,
+          "note": "n=1 gives degenerate resamples (all identical), zero error"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "contains NaN/inf that the statistic cannot handle"
+        ]
+      },
+      "n_bootstrap": {
+        "precise_description": "Number B of independent bootstrap resamples (Monte-Carlo replications) used to build the replicate distribution. Dimensionless positive integer (default 1000). Monte-Carlo error on the returned standard error scales like 1/sqrt(B).",
+        "canonical_names": [
+          "number of bootstrap resamples B"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the sample size n (that is len(data))",
+          "not a physical count of events",
+          "not the number of confidence-interval percentiles"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 1000000,
+          "note": "integer; typically 1000-10000 for standard errors"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100,
+          "note": "very small B gives a noisy, unreliable estimate"
+        },
+        "invalid_conditions": [
+          "n_bootstrap \u003c= 0",
+          "non-integer"
+        ]
+      },
+      "statistic_func": {
+        "precise_description": "Callable mapping a 1D array to a scalar, defining which statistic's standard error is quantified (default np.mean). Its physical units determine the units of the returned error; its smoothness governs convergence.",
+        "canonical_names": [
+          "estimator theta-hat",
+          "statistic function"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the resulting standard error",
+          "not the data array",
+          "not a probability density",
+          "not a fixed numeric value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "a callable, not numeric; must accept a 1D array and return a scalar"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "non-smooth statistics (median, extremes) converge slowly"
+        },
+        "invalid_conditions": [
+          "not callable",
+          "returns non-scalar or fails on resampled arrays"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Observations are assumed independent and identically distributed; serially/spatially correlated data require a block or moving-block bootstrap instead.",
+        "binding": "soft",
+        "variables_bound": [
+          "data"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the data are i.i.d. (no use on autocorrelated data without blocking)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The bootstrap is first-order consistent for smooth statistics; non-smooth functionals (extreme order statistics) converge slowly and unreliably.",
+        "binding": "soft",
+        "variables_bound": [
+          "statistic_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict to smooth statistics for which the bootstrap is consistent? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Monte-Carlo sampling noise on the estimate decreases as 1/sqrt(n_bootstrap) and bias decreases with larger sample size n.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_bootstrap",
+          "data"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer acknowledge 1/sqrt(B) Monte-Carlo convergence of the bootstrap error? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "n=1 data point: all resamples identical, returned error is 0",
+      "constant data: zero spread, error 0",
+      "B=1: standard deviation of a single value is 0 (np.std with one element)",
+      "non-smooth statistic (median) on small n: discrete, granular error distribution",
+      "very large B: error converges to the true plug-in standard error at 1/sqrt(B)"
+    ]
+  },
+  {
+    "function_name": "jackknife_error_estimate",
+    "function_context": "Computes the delete-one jackknife standard error of an arbitrary scalar statistic using the (N-1)/N variance inflation factor over the N leave-one-out replicates.",
+    "params": {
+      "data": {
+        "precise_description": "One-dimensional array of N measurement samples (e.g. per-configuration Monte-Carlo observables) assumed i.i.d. or pre-blocked so residual autocorrelation is negligible. Physical units arbitrary and inherited by the output; N=len(data) must be \u003e=2.",
+        "canonical_names": [
+          "sample data",
+          "observations"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not weights or frequencies",
+          "not the jackknife replicates",
+          "not a covariance matrix",
+          "not pre-computed summary statistics"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 1000000000,
+          "note": "array length N\u003e=2 for a finite estimate"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 2,
+          "note": "N=2 gives a minimal two-replicate estimate"
+        },
+        "invalid_conditions": [
+          "N\u003c2 (no finite variance)",
+          "empty array",
+          "values the statistic cannot process"
+        ]
+      },
+      "statistic_func": {
+        "precise_description": "Callable mapping a 1D subsample to the scalar statistic theta whose error is sought (default np.mean). Evaluated N times, once on each full-array-minus-one-element subsample; must accept a 1D array and return a scalar. Must be smooth for reliable jackknife errors.",
+        "canonical_names": [
+          "estimator theta",
+          "statistic function"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the returned error",
+          "not the data array",
+          "not a numeric value",
+          "not the bias estimate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "a callable, not numeric"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "non-smooth statistics (median) violate jackknife assumptions"
+        },
+        "invalid_conditions": [
+          "not callable",
+          "non-smooth functional like the median (unreliable)",
+          "returns non-scalar"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Data assumed independent (or block-decorrelated); the (N-1)/N variance inflation factor presupposes independence.",
+        "binding": "soft",
+        "variables_bound": [
+          "data"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume i.i.d. or pre-blocked data so the (N-1)/N factor is valid? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The jackknife requires a smooth statistic; it can fail for non-smooth functionals such as the median.",
+        "binding": "soft",
+        "variables_bound": [
+          "statistic_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer restrict to smooth statistics for which the jackknife is valid? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Requires N=len(data) \u003e= 2 for a finite, well-defined error estimate.",
+        "binding": "hard",
+        "variables_bound": [
+          "data"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(data) \u003e= 2"
+      }
+    ],
+    "edge_case_behavior": [
+      "N=1: division and deletion ill-defined, no finite estimate",
+      "constant data: all replicates equal, error 0",
+      "statistic_func=np.mean: reduces exactly to s/sqrt(N) with Bessel-corrected s",
+      "non-smooth statistic (median): replicates take only a few discrete values, unreliable error",
+      "large N: jackknife approaches the delta-method/Fisher-information error"
+    ]
+  },
+  {
+    "function_name": "wolff_cluster_bond_probability",
+    "function_context": "Computes the Wolff single-cluster bond-addition (spin-freeze) probability p_add = 1 - exp(-2*J/(k_B*T)) for adding an aligned neighbouring spin to a growing ferromagnetic Ising cluster.",
+    "params": {
+      "J": {
+        "precise_description": "Nearest-neighbour ferromagnetic exchange coupling in joules (J\u003e0, energy -J per satisfied bond). Enters only via 2J/(k_B*T)=2*beta*J, the aligned-vs-anti-aligned bond energy gap divided by thermal energy. Larger J at fixed T pushes p_add toward 1.",
+        "canonical_names": [
+          "exchange coupling J",
+          "Ising coupling J"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the total Hamiltonian energy",
+          "not a temperature in energy units",
+          "not the Metropolis energy difference Delta E",
+          "not the Heisenberg superexchange of a spin-1/2 chain"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-18,
+          "note": "joules; J\u003e0 ferromagnetic so p_add stays in [0,1]"
+        },
+        "edge_range": {
+          "min": 1e-25,
+          "max": 1e-18,
+          "note": "atomic/meV-scale couplings; near 0 gives p_add-\u003e0"
+        },
+        "invalid_conditions": [
+          "J\u003c0 makes the exponent positive and p_add\u003e1 (out of range for this ferromagnetic form)",
+          "non-finite J"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute temperature in kelvin (T\u003e0) setting the thermal energy scale k_B*T against which 2J is compared. Enters only via beta=1/(k_B*T): T-\u003einfinity gives p_add-\u003e0, T-\u003e0 gives p_add-\u003e1. Sweeping through T_c is where cluster size diverges.",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature T"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the critical temperature T_c specifically",
+          "not an inverse temperature beta",
+          "not an energy",
+          "not a kinetic temperature of particles"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "kelvin; strictly T\u003e0"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "near-zero T gives p_add-\u003e1; very high T gives p_add-\u003e0"
+        },
+        "invalid_conditions": [
+          "T\u003c=0 (division by zero / negative absolute temperature)",
+          "non-finite T"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Formula is intended for the ferromagnetic Ising model (J\u003e0); only ALIGNED neighbours are candidate bonds, anti-aligned neighbours are never added.",
+        "binding": "hard",
+        "variables_bound": [
+          "J"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer apply the probability only to aligned ferromagnetic bonds (J\u003e0)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Absolute temperature must be strictly positive to avoid division by zero and keep p_add in [0,1].",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The returned value is a probability in [0,1], which requires J\u003e=0 so that 2J/(k_B*T) \u003e= 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "J",
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "J \u003e= 0 and T \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Designed to defeat critical slowing-down near T_c where the Fortuin-Kasteleyn cluster spans the lattice and the dynamic exponent z is driven near zero.",
+        "binding": "soft",
+        "variables_bound": [
+          "J",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize this as a cluster-algorithm bond probability for critical-slowing-down mitigation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T-\u003einfinity: p_add-\u003e0, clusters are single spins (high-temperature disorder)",
+      "T-\u003e0: p_add-\u003e1, the whole aligned domain forms one cluster",
+      "J=0: p_add=0 regardless of T",
+      "T-\u003e0+: numerical exp underflow yields p_add=1 cleanly",
+      "J\u003c0: p_add exceeds 1 (unphysical for this ferromagnetic form)"
+    ]
+  },
+  {
+    "function_name": "swendsen_wang_cluster",
+    "function_context": "Computes the Swendsen-Wang multi-cluster bond-activation (freeze) probability p = 1 - exp(-2*J/(k_B*T)) for activating an aligned nearest-neighbour Ising bond during a whole-lattice Fortuin-Kasteleyn cluster decomposition.",
+    "params": {
+      "J": {
+        "precise_description": "Nearest-neighbour ferromagnetic exchange coupling in joules (J\u003e0, energy -J per satisfied bond). Enters only via 2J/(k_B*T)=2*beta*J; larger J at fixed T raises p toward 1 and produces larger Fortuin-Kasteleyn clusters.",
+        "canonical_names": [
+          "exchange coupling J",
+          "Ising coupling J"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the total lattice energy",
+          "not the Wolff single-cluster probability output",
+          "not a temperature in energy units",
+          "not a per-spin field"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-18,
+          "note": "joules; J\u003e0 ferromagnetic to keep p in [0,1]"
+        },
+        "edge_range": {
+          "min": 1e-25,
+          "max": 1e-18,
+          "note": "atomic/meV-scale couplings"
+        },
+        "invalid_conditions": [
+          "J\u003c0 makes the exponent positive and p\u003e1 (out of range for this ferromagnetic form)",
+          "non-finite J"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute temperature in kelvin (T\u003e0) setting the thermal scale k_B*T against which 2J is compared. Enters only via beta=1/(k_B*T): T-\u003einfinity gives p-\u003e0 (single-spin clusters), T-\u003e0 gives p-\u003e1 (one frozen cluster).",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature T"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the critical temperature T_c specifically",
+          "not inverse temperature beta",
+          "not an energy",
+          "not a per-cluster flip probability (that is 1/2)"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "kelvin; strictly T\u003e0"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 1000000000,
+          "note": "near-zero T gives p-\u003e1; very high T gives p-\u003e0"
+        },
+        "invalid_conditions": [
+          "T\u003c=0 (division by zero / negative absolute temperature)",
+          "non-finite T"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Formula is for the ferromagnetic Ising model (J\u003e0); bonds are placed only between ALIGNED nearest-neighbour pairs, never anti-aligned ones.",
+        "binding": "hard",
+        "variables_bound": [
+          "J"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer apply the probability only to aligned ferromagnetic nearest-neighbour bonds (J\u003e0)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Absolute temperature must be strictly positive to avoid division by zero and keep p in [0,1].",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The returned value is a probability in [0,1], which requires J\u003e=0 so 2J/(k_B*T)\u003e=0.",
+        "binding": "hard",
+        "variables_bound": [
+          "J",
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "J \u003e= 0 and T \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Same Fortuin-Kasteleyn random-cluster bond rule as Wolff; after activation the whole lattice is partitioned into clusters each flipped with probability one-half. Designed to suppress critical slowing-down near T_c.",
+        "binding": "soft",
+        "variables_bound": [
+          "J",
+          "T"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize this as the whole-lattice Swendsen-Wang FK bond probability for critical-slowing-down mitigation? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "T-\u003einfinity: p-\u003e0, only single-site clusters (disorder)",
+      "T-\u003e0: p-\u003e1, the entire aligned domain freezes into one cluster",
+      "J=0: p=0 for all T",
+      "T-\u003e0+: numerical exp underflow yields p=1 cleanly",
+      "J\u003c0: p exceeds 1 (unphysical for this ferromagnetic form)"
+    ]
+  }
+]

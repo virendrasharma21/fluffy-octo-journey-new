@@ -1,0 +1,1087 @@
+[
+  {
+    "function_name": "mhd_cfl_condition",
+    "function_context": "Computes the marginally stable (Courant number C=1) explicit MHD time step as dt = dx / sqrt(v_A^2 + c_s^2), using the perpendicular fast-magnetosonic speed as the limiting signal speed.",
+    "params": {
+      "c_s": {
+        "precise_description": "Adiabatic sound speed c_s = sqrt(gamma*P/rho) in metres per second, the compressive/acoustic restoring-force wave speed contributing the thermal term c_s^2 to the fast-magnetosonic speed under the quadrature root. It is the thermal-pressure characteristic speed, not the isothermal sound speed and not the bulk flow speed.",
+        "canonical_names": [
+          "adiabatic sound speed c_s"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the isothermal sound speed sqrt(P/rho) (this is adiabatic, with gamma)",
+          "not the Alfven speed v_A (this is the thermal/acoustic contribution)",
+          "not the bulk flow velocity |u|",
+          "not the fast magnetosonic speed itself (this is only one term under the root)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "0 (cold plasma) up to non-relativistic plasma sound speeds in m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "approaching c only in relativistic regimes where this Newtonian form breaks down"
+        },
+        "invalid_conditions": [
+          "negative sound speed",
+          "c_s \u003e c (speed of light) in non-relativistic MHD"
+        ]
+      },
+      "dx": {
+        "precise_description": "Uniform grid cell spacing (resolution element) in metres, the spatial distance a signal may traverse in one explicit step. The returned dt is directly proportional to dx; in multi-dimensional runs use the smallest cell dimension. Must be strictly positive.",
+        "canonical_names": [
+          "grid spacing dx",
+          "cell width"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain size L (this is one cell width)",
+          "not a physical gradient length scale (this is the numerical mesh spacing)",
+          "not the wavelength of a resolved mode"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100000000000000000000,
+          "note": "positive cell widths from lab to astrophysical scales in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1e+24,
+          "note": "extreme sub-micron grids or cosmological-scale cells"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      },
+      "v_A": {
+        "precise_description": "Alfven speed v_A = B/sqrt(mu0*rho) in metres per second, the propagation speed of incompressible transverse magnetic-tension waves contributing the magnetic term v_A^2 under the quadrature root. It is the magnetic-tension-over-inertia characteristic speed, not the field magnitude and not the slow-mode speed.",
+        "canonical_names": [
+          "Alfven speed v_A"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the magnetic flux density B (this is B/sqrt(mu0*rho))",
+          "not the sound speed c_s (this is the magnetic contribution)",
+          "not the slow magnetosonic speed",
+          "not the fast speed itself (only one term under the root)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "0 (field-free) to large values in low-density magnetized plasmas, m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "approaching c in tenuous coronal-hole or magnetar regimes where relativistic correction is needed"
+        },
+        "invalid_conditions": [
+          "negative Alfven speed",
+          "v_A \u003e c in non-relativistic MHD"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic ideal compressible MHD; the fast speed is the Newtonian quadrature sum, not a relativistic addition of speeds.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_A",
+          "c_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume non-relativistic ideal MHD (v_A, c_s \u003c\u003c c)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The fast-mode speed is taken at its angular maximum (perpendicular propagation), giving the conservative isotropic bound v_fast = sqrt(v_A^2 + c_s^2).",
+        "binding": "soft",
+        "variables_bound": [
+          "v_A",
+          "c_s"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the limiting speed as the perpendicular (angle-maximal) fast magnetosonic speed? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Denominator must be nonzero; at least one of v_A, c_s must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "v_A",
+          "c_s"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(v_A**2 + c_s**2) \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "v_A=c_s=0 gives division by zero (infinite dt, unphysical static cold field-free state)",
+      "dx-\u003e0 gives dt-\u003e0",
+      "large v_A (low-density magnetized region) gives vanishingly small dt (Alfven-speed bottleneck)",
+      "B-\u003e0 reduces to hydrodynamic limit dt=dx/c_s; c_s-\u003e0 reduces to Alfven crossing dt=dx/v_A"
+    ]
+  },
+  {
+    "function_name": "divergence_cleaning_dedner",
+    "function_context": "Computes the Dedner GLM hyperbolic-parabolic source term d_psi/dt = -c_h^2*div(B) - c_p*psi at a point, evaluating div(B) on the fly from the supplied vector field via adaptive finite differences.",
+    "params": {
+      "B_func": {
+        "precise_description": "Callable B(x,y,z) returning the three Cartesian magnetic-field components (Bx,By,Bz) in tesla, differentiated per-axis to form the local divergence div(B)=dBx/dx+dBy/dy+dBz/dz. It is the source field whose constraint violation drives the cleaning scalar.",
+        "canonical_names": [
+          "magnetic field function B(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a scalar potential (returns a 3-vector of B components)",
+          "not the magnetic vector potential A (returns B itself)",
+          "not the already-computed divergence (it is the field to be differentiated)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0,
+          "note": "callable, not a numeric scalar"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0,
+          "note": "callable"
+        },
+        "invalid_conditions": [
+          "returns fewer than three components",
+          "non-differentiable / discontinuous field near the point"
+        ]
+      },
+      "c_h": {
+        "precise_description": "Hyperbolic cleaning (wave-transport) speed in metres per second at which divergence errors are advected away, entering the source quadratically as c_h^2 multiplying div(B). Typically chosen near the maximal CFL/fast-magnetosonic signal speed (or c in relativistic MHD).",
+        "canonical_names": [
+          "cleaning speed c_h",
+          "hyperbolic GLM speed"
+        ],
+        "source_type": "defined",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the parabolic damping rate c_p (this is a speed, not a rate)",
+          "not the physical fast-magnetosonic speed (a numerical cleaning speed, though chosen near it)",
+          "not the bulk flow speed"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "0 to speed of light, m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "set to c in relativistic cleaning"
+        },
+        "invalid_conditions": [
+          "negative speed",
+          "c_h \u003e c in relativistic MHD"
+        ]
+      },
+      "c_p": {
+        "precise_description": "Parabolic damping rate in inverse seconds setting the exponential relaxation timescale 1/c_p of the cleaning scalar, appearing in the diffusive sink -c_p*psi. Here it is a rate (alpha convention), not the Dedner length-ratio form.",
+        "canonical_names": [
+          "parabolic damping rate alpha",
+          "c_p"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the cleaning speed c_h (this is a damping rate in s^-1)",
+          "not a length scale (in this convention it is a rate, not the Dedner ratio c_h^2/c_p^2)",
+          "not a physical resistivity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "nonnegative damping rate in s^-1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "very fast damping in stiff cleaning"
+        },
+        "invalid_conditions": [
+          "negative damping rate (would amplify rather than damp)"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step size in metres passed as initial_step to the adaptive Richardson-extrapolated derivative evaluator (default 1e-6); it seeds the refinement and does not set the final accuracy. It is a numerical differentiation parameter, not a physical length.",
+        "canonical_names": [
+          "initial step size h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the grid spacing dx (this is a finite-difference seed step)",
+          "not the final achieved accuracy (Richardson refinement adapts it)",
+          "not a physical gradient scale"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.01,
+          "note": "small positive seed step in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1,
+          "note": "very small or coarse seeds"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h comparable to or larger than the field's variation scale"
+        ]
+      },
+      "point": {
+        "precise_description": "Length-3 iterable (x,y,z) giving the spatial evaluation point in metres at which div(B) and d_psi/dt are computed. It is the location, not a displacement or grid index.",
+        "canonical_names": [
+          "evaluation point (x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a velocity or displacement vector (a position)",
+          "not an integer grid index (continuous coordinates)",
+          "not the cell-center alone (any spatial point)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite spatial coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite point in the domain"
+        },
+        "invalid_conditions": [
+          "non-length-3 iterable",
+          "non-finite coordinates"
+        ]
+      },
+      "psi_clean": {
+        "precise_description": "Current value of the GLM/Dedner cleaning scalar psi at the evaluation point, in natural units T*m/s; it is the auxiliary divergence-transport field being relaxed by the -c_p*psi damping term and fed back as +grad(psi) into the induction equation. Despite the labeled quantity_kind, its declared unit is T*m/s (field times velocity), not a true electric field.",
+        "canonical_names": [
+          "cleaning scalar psi",
+          "GLM multiplier"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the magnetic field B (an auxiliary scalar, not a field component)",
+          "not a genuine electric field despite the labeled kind (unit is T*m/s)",
+          "not its own time derivative (this is the current value being advanced)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite cleaning-scalar value in T*m/s"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "transient large values during error transport"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The supplied B field must be smooth enough at the point for adaptive finite differencing to converge; discontinuities corrupt div(B).",
+        "binding": "soft",
+        "variables_bound": [
+          "B_func",
+          "point",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the magnetic field is locally differentiable at the evaluation point? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Hyperbolic-parabolic GLM cleaning is a numerical artifact remedy for non-staggered schemes; the exact physical constraint is div(B)=0.",
+        "binding": "soft",
+        "variables_bound": [
+          "B_func",
+          "c_h",
+          "c_p"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat psi as a numerical cleaning multiplier (not a physical field) enforcing div(B)-\u003e0? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Damping rate must be nonnegative so psi relaxes rather than grows; cleaning speed nonnegative.",
+        "binding": "hard",
+        "variables_bound": [
+          "c_p",
+          "c_h"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "c_p \u003e= 0 and c_h \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "div(B)=0 exactly leaves only damping term -c_p*psi",
+      "psi=0 leaves only hyperbolic transport -c_h^2*div(B)",
+      "c_p=0 gives undamped hyperbolic cleaning (pure transport)",
+      "non-smooth B near the point yields large spurious finite-difference div(B)",
+      "h too large smooths over real features"
+    ]
+  },
+  {
+    "function_name": "constrained_transport_div_b",
+    "function_context": "Computes the second-order centered finite-volume discrete divergence of the magnetic field at a 2D staggered-grid cell (i,j) from face-centered B_x and B_y arrays, the constraint-violation diagnostic of CT schemes.",
+    "params": {
+      "B_x": {
+        "precise_description": "Two-dimensional array of the x-component of magnetic flux density stored as the face-area-averaged normal component on the x-faces of a staggered (Yee/Evans-Hawley) grid, in tesla. It is differenced across the cell in x to form the x-contribution to the surface flux integral.",
+        "canonical_names": [
+          "x-face magnetic field B_x",
+          "staggered B_x"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the cell-centered B_x (this is face-averaged on x-faces)",
+          "not the y-component B_y (different staggering location)",
+          "not the magnetic vector potential",
+          "not a flux (it is the normal field component on a face)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any field magnitude in tesla per array element"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "magnetar-scale fields"
+        },
+        "invalid_conditions": [
+          "array too small for index i+1",
+          "non-finite entries"
+        ]
+      },
+      "B_y": {
+        "precise_description": "Two-dimensional array of the y-component of magnetic flux density stored as the face-area-averaged normal component on the y-faces of the staggered grid, in tesla. It is differenced across the cell in y for the y-contribution to the flux integral.",
+        "canonical_names": [
+          "y-face magnetic field B_y",
+          "staggered B_y"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the cell-centered B_y (face-averaged on y-faces)",
+          "not B_x (different staggering)",
+          "not a y-momentum or velocity component"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "any field magnitude in tesla per element"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "extreme astrophysical fields"
+        },
+        "invalid_conditions": [
+          "array too small for index j+1",
+          "non-finite entries"
+        ]
+      },
+      "dx": {
+        "precise_description": "Grid cell width in the x-direction, a positive length in metres, dividing the x-face B_x difference to form the per-unit-length flux gradient and setting the O(dx^2) truncation scale.",
+        "canonical_names": [
+          "x cell spacing dx"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the y spacing dy (x-direction only)",
+          "not the domain length",
+          "not a time step despite single-letter d-prefix"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100000000000000000000,
+          "note": "positive cell width in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1e+24,
+          "note": "lab to cosmological scales"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0"
+        ]
+      },
+      "dy": {
+        "precise_description": "Grid cell height in the y-direction, a positive length in metres, dividing the y-face B_y difference to form the per-unit-length flux gradient and setting the O(dy^2) truncation scale.",
+        "canonical_names": [
+          "y cell spacing dy"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the x spacing dx (y-direction only)",
+          "not the domain height",
+          "not a time step"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100000000000000000000,
+          "note": "positive cell height in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1e+24,
+          "note": "lab to cosmological scales"
+        },
+        "invalid_conditions": [
+          "dy \u003c= 0"
+        ]
+      },
+      "i": {
+        "precise_description": "Integer 0-based x-direction cell index identifying the cell whose divergence is evaluated; B_x at faces i and i+1 bound this cell, so i+1 must be within array bounds. A discrete index, not a physical quantity.",
+        "canonical_names": [
+          "x cell index i"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the imaginary unit",
+          "not a current density (a grid index)",
+          "not the y-index j"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "0 to (n_x - 2) so i+1 is valid"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "large grids"
+        },
+        "invalid_conditions": [
+          "i \u003c 0",
+          "i+1 out of array bounds"
+        ]
+      },
+      "j": {
+        "precise_description": "Integer 0-based y-direction cell index identifying the cell whose divergence is evaluated; B_y at faces j and j+1 bound this cell, so j+1 must be within array bounds. A discrete index, not a physical quantity.",
+        "canonical_names": [
+          "y cell index j"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the current density vector j",
+          "not the x-index i",
+          "not the imaginary unit"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "0 to (n_y - 2) so j+1 is valid"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "large grids"
+        },
+        "invalid_conditions": [
+          "j \u003c 0",
+          "j+1 out of array bounds"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "Indices i+1 and j+1 must lie within the staggered face arrays (no out-of-bounds access at the domain edge).",
+        "binding": "hard",
+        "variables_bound": [
+          "i",
+          "j",
+          "B_x",
+          "B_y"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer ensure i+1 and j+1 remain within the array bounds? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Uniform Cartesian 2D grid with constant dx, dy and face-centered staggered storage assumed.",
+        "binding": "hard",
+        "variables_bound": [
+          "dx",
+          "dy",
+          "B_x",
+          "B_y"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a uniform Cartesian grid with constant cell spacings? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Physically div(B)=0 (no magnetic monopoles); by CT construction this should equal zero to machine round-off.",
+        "binding": "soft",
+        "variables_bound": [
+          "B_x",
+          "B_y"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize the result should be ~0 enforcing the solenoidal constraint? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "dx or dy -\u003e0 amplifies the divergence (singular)",
+      "perfectly staggered CT fields give near-zero output (machine round-off)",
+      "index at domain edge raises out-of-bounds error",
+      "large field jumps across the cell yield large divergence diagnostic flagging constraint violation"
+    ]
+  },
+  {
+    "function_name": "hlld_riemann_solver_speed",
+    "function_context": "Computes the Davis/HLLD maximum lab-frame signal speed S_max = max(|S_L|,|S_R|) bounding the entire seven-wave ideal-MHD Riemann fan at an interface, using the conservative fast-speed upper bound sqrt((gamma*P+B^2/mu0)/rho) with gamma=1.4.",
+    "params": {
+      "B_L": {
+        "precise_description": "Left-state magnetic-field magnitude in tesla, contributing the Alfven term B_L^2/mu0 to the fast-speed bound cf_L; entering squared so sign is irrelevant. Here it is treated as a single magnitude (not the transverse component only).",
+        "canonical_names": [
+          "left magnetic field magnitude B_L"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not only the transverse-to-normal field (full magnitude used in this bound)",
+          "not the right state B_R",
+          "not the magnetic pressure itself (enters as B^2/mu0)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "field magnitude in tesla"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "magnetar-scale fields"
+        },
+        "invalid_conditions": [
+          "non-finite field"
+        ]
+      },
+      "B_R": {
+        "precise_description": "Right-state magnetic-field magnitude in tesla, contributing B_R^2/mu0 to cf_R via the Alfven speed; enters squared so sign is irrelevant.",
+        "canonical_names": [
+          "right magnetic field magnitude B_R"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not the left state B_L",
+          "not only the transverse component",
+          "not magnetic pressure directly"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "field magnitude in tesla"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "magnetar-scale fields"
+        },
+        "invalid_conditions": [
+          "non-finite field"
+        ]
+      },
+      "P_L": {
+        "precise_description": "Left-state thermal (gas) pressure in pascal supplying the sound-speed term gamma*P_L (gamma=1.4 hard-coded) in cf_L; must be nonnegative. It is the gas pressure, not the magnetic or total pressure.",
+        "canonical_names": [
+          "left gas pressure P_L"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not the magnetic pressure B^2/(2 mu0)",
+          "not the total (gas+magnetic) pressure",
+          "not the right state P_R",
+          "not a momentum flux"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000000,
+          "note": "nonnegative thermal pressure in Pa"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "extreme astrophysical pressures"
+        },
+        "invalid_conditions": [
+          "negative pressure"
+        ]
+      },
+      "P_R": {
+        "precise_description": "Right-state thermal (gas) pressure in pascal supplying gamma*P_R in cf_R; combined with B and rho it determines which side dominates cf_max. Must be nonnegative.",
+        "canonical_names": [
+          "right gas pressure P_R"
+        ],
+        "source_type": "measured",
+        "economic_type": "pressure",
+        "is_not": [
+          "not magnetic or total pressure",
+          "not the left state P_L",
+          "not a dynamic/ram pressure"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000000,
+          "note": "nonnegative thermal pressure in Pa"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "extreme pressures"
+        },
+        "invalid_conditions": [
+          "negative pressure"
+        ]
+      },
+      "rho_L": {
+        "precise_description": "Mass density on the left (minus) side of the interface in kg/m^3, setting the left sound and Alfven speeds via cf_L=sqrt((gamma*P_L+B_L^2/mu0)/rho_L); larger rho lowers cf_L. Must be strictly positive.",
+        "canonical_names": [
+          "left mass density rho_L"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not number density (mass density in kg/m^3)",
+          "not the right state rho_R",
+          "not charge density"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 10000000000,
+          "note": "positive mass density in kg/m^3"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 100000000000000000000,
+          "note": "tenuous coronal to dense stellar interiors"
+        },
+        "invalid_conditions": [
+          "rho_L \u003c= 0"
+        ]
+      },
+      "rho_R": {
+        "precise_description": "Mass density on the right (plus) side of the interface in kg/m^3, fixing cf_R analogously; the larger of cf_L, cf_R is taken as cf_max. Must be strictly positive.",
+        "canonical_names": [
+          "right mass density rho_R"
+        ],
+        "source_type": "measured",
+        "economic_type": "density",
+        "is_not": [
+          "not number density",
+          "not the left state rho_L",
+          "not charge density"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 10000000000,
+          "note": "positive mass density in kg/m^3"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 100000000000000000000,
+          "note": "tenuous to dense plasmas"
+        },
+        "invalid_conditions": [
+          "rho_R \u003c= 0"
+        ]
+      },
+      "v_L": {
+        "precise_description": "Left normal bulk (advection) velocity in m/s along the interface normal, Galilean-shifting the fluid-frame fast speed into the lab frame; enters S_L = min(v_L,v_R) - cf_max. Signed; sign sets flow direction across the face.",
+        "canonical_names": [
+          "left normal velocity v_L"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the Alfven or sound speed (this is the bulk flow speed)",
+          "not the tangential velocity (normal component only)",
+          "not the right state v_R"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "non-relativistic bulk speeds, m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "approaching c only where Newtonian estimate degrades"
+        },
+        "invalid_conditions": [
+          "|v_L| \u003e c in non-relativistic MHD"
+        ]
+      },
+      "v_R": {
+        "precise_description": "Right normal bulk velocity in m/s along the interface normal; together with v_L sets the lab-frame fan center, entering S_R = max(v_L,v_R) + cf_max. Signed.",
+        "canonical_names": [
+          "right normal velocity v_R"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not a wave speed (this is bulk flow)",
+          "not the tangential component",
+          "not the left state v_L"
+        ],
+        "valid_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "non-relativistic bulk speeds, m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "near-c only at degradation limit"
+        },
+        "invalid_conditions": [
+          "|v_R| \u003e c in non-relativistic MHD"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic ideal MHD with hard-coded adiabatic index gamma=1.4 (diatomic); speeds combine by Galilean shift, not relativistic addition.",
+        "binding": "hard",
+        "variables_bound": [
+          "P_L",
+          "P_R",
+          "rho_L",
+          "rho_R",
+          "v_L",
+          "v_R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume non-relativistic ideal MHD with gamma=1.4 and Galilean wave-speed shifts? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The fast speed uses the conservative upper bound sqrt(a^2+vA^2) (exact only for perpendicular propagation), guaranteeing a fan-enclosing estimate.",
+        "binding": "soft",
+        "variables_bound": [
+          "B_L",
+          "B_R",
+          "P_L",
+          "P_R",
+          "rho_L",
+          "rho_R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the fast speed as the conservative upper bound sqrt(a^2+vA^2) rather than the exact directional root? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Densities strictly positive and pressures nonnegative for real, finite fast speeds.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_L",
+          "rho_R",
+          "P_L",
+          "P_R"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho_L \u003e 0 and rho_R \u003e 0 and P_L \u003e= 0 and P_R \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "B-\u003e0 reduces to Davis hydrodynamic estimate",
+      "v_L=v_R=0 reduces to pure fast-magnetosonic speed cf_max",
+      "rho-\u003e0 gives diverging fast speed (huge S_max, tiny CFL dt)",
+      "P=0 and B=0 simultaneously gives zero fast speed (cold pressureless field-free state)",
+      "very high v with low cf can make both S_L,S_R same sign (purely supersonic flow)"
+    ]
+  },
+  {
+    "function_name": "amr_refinement_criterion_mhd",
+    "function_context": "Returns a boolean AMR refinement flag that is True when the current-to-field ratio |J|/|B| exceeds a dimensional threshold, detecting current sheets and reconnection regions where the magnetic gradient length is small.",
+    "params": {
+      "B": {
+        "precise_description": "Magnitude of the magnetic flux density |B| at the cell in tesla, the denominator normalizing the current so the ratio measures the field-gradient scale relative to field strength (mu0*|J|/|B| ~ 1/L). Must be strictly positive; field-free regions must be guarded with a floor.",
+        "canonical_names": [
+          "magnetic field magnitude |B|"
+        ],
+        "source_type": "measured",
+        "economic_type": "magnetic_flux_density",
+        "is_not": [
+          "not a single component (this is the magnitude |B|)",
+          "not the magnetic vector potential",
+          "not the magnetic pressure",
+          "not the field gradient itself"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1000000,
+          "note": "strictly positive field magnitude in tesla"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1000000000000000,
+          "note": "near-zero floored values to magnetar fields"
+        },
+        "invalid_conditions": [
+          "B \u003c= 0 (division by zero in field-free regions)"
+        ]
+      },
+      "J_current": {
+        "precise_description": "Magnitude of the electric current density |J| at the cell in A/m^2, physically equal to (1/mu0)|curl B| in the MHD/pre-Maxwell limit, encoding how sharply the field twists or reverses; the numerator of the inverse-length sensor. Nonnegative.",
+        "canonical_names": [
+          "current density magnitude |J|"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the total current (a current density per area)",
+          "not the displacement current (MHD pre-Maxwell limit)",
+          "not the magnetic field (numerator of the ratio)",
+          "not a charge density"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "nonnegative current density in A/m^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+25,
+          "note": "intense reconnection-layer currents"
+        },
+        "invalid_conditions": [
+          "negative magnitude"
+        ]
+      },
+      "threshold": {
+        "precise_description": "Dimensional refinement cutoff compared against |J|/|B|, in A/(m^2*T) (equivalently A*s/kg, an inverse length absorbing mu0 and the target minimum resolved length L_min). Larger threshold means stricter (less) refinement; smaller refines more aggressively.",
+        "canonical_names": [
+          "refinement threshold"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a dimensionless number (it carries A/(m^2*T))",
+          "not the current density J (a cutoff on the ratio J/B)",
+          "not the magnetic field B",
+          "not a resolution length directly (its inverse relates to L_min)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "positive cutoff in A/(m^2*T)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+25,
+          "note": "very strict or very loose sensitivity"
+        },
+        "invalid_conditions": [
+          "negative threshold (flags everything)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Field magnitude must be strictly positive to avoid division by zero; field-free cells need a floor applied by the caller.",
+        "binding": "hard",
+        "variables_bound": [
+          "B"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "B \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "MHD/pre-Maxwell (Ampere without displacement current) limit so that |J| measures |curl B|/mu0 and |J|/|B| is an inverse gradient length.",
+        "binding": "soft",
+        "variables_bound": [
+          "J_current",
+          "B"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the MHD/pre-Maxwell limit where mu0*J = curl(B)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Threshold must carry units A/(m^2*T) to compare consistently with |J|/|B|.",
+        "binding": "hard",
+        "variables_bound": [
+          "threshold",
+          "J_current",
+          "B"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer give threshold the same units as |J|/|B| (A per m^2 per T)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "B-\u003e0 causes division by zero / infinite ratio (always flags unless floored)",
+      "J=0 gives ratio 0 (never flags)",
+      "threshold=0 flags every cell with any current",
+      "very large threshold never refines"
+    ]
+  },
+  {
+    "function_name": "cfl_mhd",
+    "function_context": "Computes the maximum stable (Courant-number-unity) explicit ideal-MHD time step dt = dx / sqrt(vA^2 + cs^2) using the perpendicular fast-magnetosonic speed, identical in form to mhd_cfl_condition.",
+    "params": {
+      "cs": {
+        "precise_description": "Adiabatic sound speed c_s = sqrt(gamma*p/rho) in metres per second, the acoustic/compressive contribution to the fast magnetosonic speed entering as c_s^2 under the root. Recovers the hydrodynamic CFL limit when vA-\u003e0; it is the adiabatic (not isothermal) sound speed.",
+        "canonical_names": [
+          "adiabatic sound speed c_s"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the isothermal sound speed",
+          "not the Alfven speed vA",
+          "not the bulk flow speed |u|",
+          "not the fast speed itself"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "0 to non-relativistic plasma sound speeds, m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "near c only in relativistic regimes (form invalid)"
+        },
+        "invalid_conditions": [
+          "negative sound speed",
+          "cs \u003e c in non-relativistic MHD"
+        ]
+      },
+      "dx": {
+        "precise_description": "Grid cell spacing (smallest cell width in multi-D) in metres, the distance a signal may cross in one explicit step; dt scales linearly with dx. Must be strictly positive.",
+        "canonical_names": [
+          "grid spacing dx",
+          "cell width"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the domain size",
+          "not a physical gradient length",
+          "not the resolved wavelength"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 100000000000000000000,
+          "note": "positive cell width in metres"
+        },
+        "edge_range": {
+          "min": 1e-15,
+          "max": 1e+24,
+          "note": "lab to cosmological scales"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx"
+        ]
+      },
+      "vA": {
+        "precise_description": "Alfven speed v_A = B/sqrt(mu0*rho) in metres per second, the shear-Alfven-wave propagation speed and magnetic contribution to the fast-wave speed entering as v_A^2 under the root; dominates in strongly magnetized, low-density regions. Recovers the Alfven crossing time dx/vA when cs-\u003e0.",
+        "canonical_names": [
+          "Alfven speed v_A"
+        ],
+        "source_type": "derived",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the magnetic flux density B (this is B/sqrt(mu0*rho))",
+          "not the sound speed cs",
+          "not the slow magnetosonic speed",
+          "not the fast speed itself"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "0 to high values in tenuous magnetized plasmas, m/s"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 300000000,
+          "note": "approaching c in coronal-hole/magnetar regimes"
+        },
+        "invalid_conditions": [
+          "negative Alfven speed",
+          "vA \u003e c in non-relativistic MHD"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Ideal (non-resistive, inviscid) compressible MHD with explicit time integration whose stability is set by hyperbolic signal-crossing; diffusive terms would impose a competing dt~dx^2/eta limit.",
+        "binding": "hard",
+        "variables_bound": [
+          "vA",
+          "cs",
+          "dx"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume ideal compressible MHD with an explicit hyperbolic CFL limit (not a diffusive parabolic limit)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Fast speed taken at its angular maximum (perpendicular propagation), giving a conservative bound for all wave directions; advection |u| should be added in practice.",
+        "binding": "soft",
+        "variables_bound": [
+          "vA",
+          "cs"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the perpendicular (angle-maximal) fast magnetosonic speed as the limiting speed? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Denominator nonzero; at least one of vA, cs positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "vA",
+          "cs"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(vA**2 + cs**2) \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "vA=cs=0 gives division by zero (infinite dt, unphysical static cold field-free state)",
+      "dx-\u003e0 gives dt-\u003e0",
+      "large vA gives vanishingly small dt (Alfven-speed bottleneck)",
+      "B-\u003e0 reduces to dt=dx/cs; cs-\u003e0 reduces to dt=dx/vA"
+    ]
+  }
+]

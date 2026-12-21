@@ -1,0 +1,969 @@
+[
+  {
+    "function_name": "white_heteroskedasticity_test",
+    "function_context": "Performs White's (1980) general test for heteroskedasticity in OLS regression residuals by regressing squared residuals on the original regressors, their squares, and all cross-products, returning both the LM (nR²) statistic and an F-statistic version, each with associated p-values under the null hypothesis of homoskedasticity.",
+    "params": {
+      "X": {
+        "precise_description": "Matrix of independent (explanatory) variable observations used in the original OLS regression, excluding the constant term. Each row is one observation and each column is one regressor. The function internally adds a constant via sm.add_constant before fitting OLS, so X should not already contain an intercept column.",
+        "canonical_names": [
+          "regressor matrix",
+          "independent variables",
+          "design matrix (without intercept)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the design matrix with an intercept already included (the function adds one internally)",
+          "Not the squared or cross-product terms used in the auxiliary White regression (those are constructed internally by het_white)",
+          "Not the residuals from the regression"
+        ],
+        "valid_range": {
+          "note": "Real-valued matrix with at least 2 columns for cross-products to be meaningful; n \u003e number of auxiliary regressors"
+        },
+        "edge_range": {
+          "note": "Single-column X reduces the auxiliary regression to squared residuals on X, X², and constant only"
+        },
+        "invalid_conditions": [
+          "Fewer observations than auxiliary regressors (original + squares + cross-products + constant)",
+          "All-zero columns",
+          "Perfectly collinear columns"
+        ]
+      },
+      "y": {
+        "precise_description": "Vector of dependent variable observations in the original OLS regression. This is the response variable whose residuals are tested for heteroskedasticity. Must have the same number of elements as rows in X.",
+        "canonical_names": [
+          "dependent variable",
+          "response variable",
+          "regressand"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the squared residuals (those are computed internally)",
+          "Not the fitted values from the regression",
+          "Not the independent variables X"
+        ],
+        "valid_range": {
+          "note": "Real-valued vector; length must equal number of rows in X"
+        },
+        "edge_range": {
+          "note": "Constant y yields zero residuals and degenerate test"
+        },
+        "invalid_conditions": [
+          "Length mismatch with X",
+          "All NaN values",
+          "Fewer observations than regressors plus one"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The LM statistic equals n × R² from the auxiliary regression of squared OLS residuals on the original regressors, their squares, and cross-products. Under H₀ of homoskedasticity, LM ~ χ²(p) where p is the number of regressors in the auxiliary regression excluding the constant.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "y"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The number of observations n must exceed the number of auxiliary regressors (k + k(k+1)/2 including squares and cross-products plus constant) for the auxiliary OLS to be estimable.",
+        "binding": "hard",
+        "variables_bound": [
+          "X"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "White's test is a general test that does not assume a specific form of heteroskedasticity, unlike the Breusch-Pagan test which assumes variance is a linear function of specified variables. As described in the Encyclopedia of Financial Models, heteroskedasticity means the expected size of the error term is not constant.",
+        "binding": "soft",
+        "variables_bound": [
+          "X",
+          "y"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to cross-sectional or time-series OLS regressions. The test assumes the original model is correctly specified as linear in parameters with an additive error term.",
+        "binding": "soft",
+        "variables_bound": [
+          "X",
+          "y"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If X has only one column, the auxiliary regression has 3 regressors (X, X², constant), yielding a χ²(2) test.",
+      "If residuals are exactly zero (perfect fit), the test is degenerate with LM = 0.",
+      "If X columns are nearly collinear, the auxiliary regression with squares and cross-products may suffer from severe multicollinearity, inflating standard errors of the F-test version.",
+      "Very small samples relative to the number of auxiliary regressors can make the χ² approximation unreliable."
+    ]
+  },
+  {
+    "function_name": "error_correction_model",
+    "function_context": "Estimates a Vector Error Correction Model (VECM) with a specified number of lagged difference terms and a cointegrating rank of 1, capturing both short-run dynamics via lagged differences and the long-run equilibrium adjustment via the error correction term, as formalized by Engle and Granger (1987) and extended by Johansen.",
+    "params": {
+      "max_lags": {
+        "precise_description": "The number of lagged first-difference terms (k_ar_diff) included in the VECM specification. This is the lag order of the differenced VAR representation, not the lag order of the levels VAR. Per Rachev et al. (Ch. 11), the VECM with k_ar_diff=p corresponds to a levels VAR of order p+1.",
+        "canonical_names": [
+          "k_ar_diff",
+          "lag order of differenced terms",
+          "VECM lag order"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "Not the lag order of the levels VAR (which would be max_lags + 1)",
+          "Not the cointegrating rank (which is fixed at 1 in this implementation)",
+          "Not the number of endogenous variables"
+        ],
+        "valid_range": {
+          "min": 1,
+          "note": "Must be at least 1; upper bound limited by sample size minus degrees of freedom"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 20,
+          "note": "Very high lag orders are unusual and consume degrees of freedom rapidly in multivariate settings"
+        },
+        "invalid_conditions": [
+          "Zero or negative values",
+          "Non-integer values",
+          "Exceeds (T - number_of_variables - 2) causing insufficient degrees of freedom"
+        ]
+      },
+      "x": {
+        "precise_description": "Optional additional endogenous variable array that, if provided, is column-stacked with y to form the full endogenous data matrix. If None, only y is used. This parameter exists for interface compatibility; the standard usage is to pass all endogenous variables via y.",
+        "canonical_names": [
+          "additional endogenous variables",
+          "secondary series"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not an exogenous regressor matrix (all variables enter as endogenous in the VECM)",
+          "Not the cointegrating vector",
+          "Not the error correction term"
+        ],
+        "valid_range": {
+          "note": "Real-valued array; if provided, must have same number of rows (time periods) as y"
+        },
+        "edge_range": {
+          "note": "None is the typical value; when provided, combined data must have at least 2 columns for cointegration to be meaningful"
+        },
+        "invalid_conditions": [
+          "Row count mismatch with y",
+          "Single combined column (cointegration requires at least 2 variables)"
+        ]
+      },
+      "y": {
+        "precise_description": "Array or DataFrame of endogenous time series variables, where each column represents a distinct variable and rows are time-ordered observations. These are the I(1) variables hypothesized to share a long-run cointegrating relationship. If x is None, y must contain at least 2 columns for cointegration analysis.",
+        "canonical_names": [
+          "endogenous variables",
+          "cointegrated series",
+          "I(1) variables"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not stationary (I(0)) series — VECM assumes the levels are I(1) and cointegrated",
+          "Not the differenced series (differencing is performed internally by the VECM)",
+          "Not exogenous regressors"
+        ],
+        "valid_range": {
+          "note": "Real-valued; T rows (time periods) × K columns (variables); T must be sufficiently large relative to max_lags and K"
+        },
+        "edge_range": {
+          "note": "Very short series (T \u003c 30) may yield unreliable cointegration estimates"
+        },
+        "invalid_conditions": [
+          "Fewer than 2 columns when x is None (cointegration undefined for univariate series)",
+          "Contains NaN or infinite values",
+          "Insufficient observations for the specified lag order"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The cointegrating rank is hardcoded to 1, meaning the model assumes exactly one linearly independent cointegrating relationship among the endogenous variables. Per Engle-Granger (1987), for two I(1) variables, at most one cointegrating relationship exists.",
+        "binding": "hard",
+        "variables_bound": [
+          "y",
+          "x"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All endogenous variables should be integrated of order 1, I(1). If variables are I(0) or I(2), the VECM specification is inappropriate. Unit root tests (ADF, PP) should be applied beforehand.",
+        "binding": "soft",
+        "variables_bound": [
+          "y",
+          "x"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The VECM representation Δy_t = αβ'y_{t-1} + Σ Γ_i Δy_{t-i} + ε_t decomposes the dynamics into the long-run adjustment (αβ') and short-run dynamics (Γ_i). The adjustment coefficients α measure the speed of reversion to equilibrium.",
+        "binding": "hard",
+        "variables_bound": [
+          "y",
+          "max_lags"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The model assumes a linear error correction mechanism. Nonlinear or threshold error correction models are not captured by this specification.",
+        "binding": "soft",
+        "variables_bound": [
+          "y",
+          "x"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If the variables are not actually cointegrated, the estimated cointegrating vector and adjustment coefficients will be spurious.",
+      "With max_lags=1, the model captures only one lag of differenced terms, which may be insufficient for series with complex short-run dynamics.",
+      "If x is None and y has exactly 2 columns, this reduces to the standard bivariate Engle-Granger error correction framework.",
+      "Very short time series relative to the number of parameters (K² × max_lags + K cointegrating parameters) will produce unreliable estimates."
+    ]
+  },
+  {
+    "function_name": "holt_trend_method",
+    "function_context": "Applies Holt's linear trend method (double exponential smoothing) with additive trend and no seasonal component, producing level and trend estimates at each time step and generating multi-step-ahead forecasts, using the recursions l_t = α·y_t + (1−α)·(l_{t−1} + b_{t−1}) and b_t = β·(l_t − l_{t−1}) + (1−β)·b_{t−1}.",
+    "params": {
+      "alpha": {
+        "precise_description": "The level smoothing parameter in Holt's linear trend method, controlling the weight given to the most recent observation versus the previous level-plus-trend estimate. A value of α close to 1 makes the level highly responsive to recent data; a value close to 0 produces a smoother, more inertial level estimate. Passed as smoothing_level to statsmodels ExponentialSmoothing.fit() with optimized=False.",
+        "canonical_names": [
+          "smoothing_level",
+          "level smoothing constant",
+          "alpha (Holt)"
+        ],
+        "source_type": "assumed",
+        "economic_type": "weight",
+        "is_not": [
+          "Not the trend smoothing parameter beta (which controls trend responsiveness)",
+          "Not the seasonal smoothing parameter gamma (no seasonal component here)",
+          "Not the significance level of a statistical test"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Must be in [0, 1]; values outside this range are not meaningful for exponential smoothing weights"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 0.99,
+          "note": "Extreme values near 0 or 1 are valid but produce either very smooth or very reactive level estimates"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Values greater than 1",
+          "NaN"
+        ]
+      },
+      "beta": {
+        "precise_description": "The trend smoothing parameter in Holt's linear trend method, controlling the weight given to the most recent change in level versus the previous trend estimate. A value of β close to 1 makes the trend estimate highly responsive to recent level changes; a value close to 0 produces a more stable trend. Passed as smoothing_trend to statsmodels ExponentialSmoothing.fit() with optimized=False.",
+        "canonical_names": [
+          "smoothing_trend",
+          "trend smoothing constant",
+          "beta (Holt)"
+        ],
+        "source_type": "assumed",
+        "economic_type": "weight",
+        "is_not": [
+          "Not the level smoothing parameter alpha",
+          "Not a regression coefficient beta in a linear model",
+          "Not the GARCH beta parameter for conditional variance persistence"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Must be in [0, 1]"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 0.5,
+          "note": "Trend smoothing is typically set lower than level smoothing; values above 0.5 are unusual but valid"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Values greater than 1",
+          "NaN"
+        ]
+      },
+      "forecast_periods": {
+        "precise_description": "The number of future time periods beyond the end of the observed series for which forecasts are generated. Each forecast step extends the last estimated level by the last estimated trend: ŷ_{T+h} = l_T + h·b_T for h = 1, ..., forecast_periods.",
+        "canonical_names": [
+          "forecast horizon",
+          "h-step-ahead",
+          "number of out-of-sample periods"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "Not the length of the input time series",
+          "Not the number of lags in an autoregressive model",
+          "Not the seasonal period length"
+        ],
+        "valid_range": {
+          "min": 1,
+          "note": "Must be a positive integer; practical upper bound depends on how far the linear trend extrapolation remains reasonable"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100,
+          "note": "Very long forecast horizons with a linear trend will diverge to ±∞"
+        },
+        "invalid_conditions": [
+          "Zero or negative values",
+          "Non-integer values"
+        ]
+      },
+      "series": {
+        "precise_description": "The observed time series data to which Holt's linear trend method is applied. Must be a one-dimensional sequence of numeric values ordered chronologically at equally spaced intervals. The series is converted to a pandas Series internally.",
+        "canonical_names": [
+          "observed time series",
+          "y_t",
+          "endogenous series"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not a multivariate time series (only univariate is supported)",
+          "Not the differenced series",
+          "Not the residuals from a prior model"
+        ],
+        "valid_range": {
+          "note": "Real-valued; must have at least 2 observations for trend estimation"
+        },
+        "edge_range": {
+          "note": "Very short series (\u003c 10 observations) may produce unreliable smoothing estimates"
+        },
+        "invalid_conditions": [
+          "Fewer than 2 observations",
+          "Contains NaN or infinite values",
+          "Empty array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "The model uses additive trend (trend='add') and no seasonal component (seasonal=None). This is Holt's original two-parameter method, not Holt-Winters which adds a seasonal component.",
+        "binding": "hard",
+        "variables_bound": [
+          "series",
+          "alpha",
+          "beta"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "With optimized=False, the smoothing parameters alpha and beta are used exactly as provided, not re-estimated by maximum likelihood or other optimization.",
+        "binding": "hard",
+        "variables_bound": [
+          "alpha",
+          "beta"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The additive trend assumption implies forecasts grow linearly without bound. For series that exhibit exponential growth, a multiplicative trend (damped or undamped) may be more appropriate.",
+        "binding": "soft",
+        "variables_bound": [
+          "series",
+          "forecast_periods"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If alpha=0, the level never updates from its initial value, and all fitted values reflect only the initial conditions plus trend.",
+      "If alpha=1, the level equals the current observation exactly, and the smoothing provides no averaging.",
+      "If beta=0, the trend never updates from its initial value, producing a constant slope throughout.",
+      "If beta=1, the trend equals the most recent level change exactly, making it highly volatile.",
+      "Very long forecast_periods with a positive trend will produce arbitrarily large forecast values."
+    ]
+  },
+  {
+    "function_name": "cointegration_regression",
+    "function_context": "Performs the Engle-Granger two-step cointegration test between two time series by regressing y on x and testing the residuals for a unit root, returning the augmented Dickey-Fuller t-statistic, p-value, and critical values from the statsmodels coint function.",
+    "params": {
+      "x": {
+        "precise_description": "The independent (right-hand-side) time series in the Engle-Granger cointegrating regression y_t = α + β·x_t + ε_t. This should be an I(1) series hypothesized to share a long-run equilibrium relationship with y. Passed as the second argument to statsmodels.tsa.stattools.coint(y, x).",
+        "canonical_names": [
+          "independent I(1) series",
+          "cointegrating regressor",
+          "right-hand-side variable"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the dependent variable y (the roles are asymmetric in the Engle-Granger test)",
+          "Not a stationary I(0) series (cointegration requires both series to be I(1))",
+          "Not the residuals from the cointegrating regression"
+        ],
+        "valid_range": {
+          "note": "Real-valued array; same length as y; should be I(1)"
+        },
+        "edge_range": {
+          "note": "Very short series (\u003c 25 observations) yield unreliable critical values for the ADF test on residuals"
+        },
+        "invalid_conditions": [
+          "Length mismatch with y",
+          "Contains NaN",
+          "Stationary series (test is meaningless if series is I(0))"
+        ]
+      },
+      "y": {
+        "precise_description": "The dependent (left-hand-side) time series in the Engle-Granger cointegrating regression. This is the series regressed on x to obtain residuals, which are then tested for stationarity via an augmented Dickey-Fuller test. Should be an I(1) series. Passed as the first argument to statsmodels.tsa.stattools.coint(y, x).",
+        "canonical_names": [
+          "dependent I(1) series",
+          "cointegrating regressand",
+          "left-hand-side variable"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the independent variable x",
+          "Not the residuals from the cointegrating regression (those are computed internally)",
+          "Not a differenced series"
+        ],
+        "valid_range": {
+          "note": "Real-valued array; same length as x; should be I(1)"
+        },
+        "edge_range": {
+          "note": "Very short series may not have enough power to reject the null of no cointegration"
+        },
+        "invalid_conditions": [
+          "Length mismatch with x",
+          "Contains NaN",
+          "Already stationary I(0) series"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Both y and x should be integrated of order 1, I(1). The Engle-Granger test is designed for I(1) series; applying it to I(0) or I(2) series produces misleading results. Unit root pre-tests (ADF, PP) should confirm the integration order.",
+        "binding": "soft",
+        "variables_bound": [
+          "x",
+          "y"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The null hypothesis is no cointegration (residuals have a unit root). Rejection (small p-value) implies the residuals are stationary and the series are cointegrated. Critical values differ from standard ADF tables because the residuals are estimated, not observed (Engle-Granger critical values).",
+        "binding": "hard",
+        "variables_bound": [
+          "x",
+          "y"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Engle-Granger test is asymmetric: swapping y and x may yield different test statistics and conclusions. For robustness, both orderings should be tested or the Johansen procedure used instead.",
+        "binding": "soft",
+        "variables_bound": [
+          "x",
+          "y"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This bivariate test handles only one cointegrating relationship. For systems with more than two variables, the Johansen maximum likelihood approach is preferred, as discussed in Rachev et al. Ch. 11.",
+        "binding": "soft",
+        "variables_bound": [
+          "x",
+          "y"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If x and y are identical, the residuals are zero and the test is degenerate.",
+      "If neither series has a unit root (both I(0)), the test may spuriously indicate cointegration.",
+      "Very short series produce low-power tests that rarely reject the null of no cointegration.",
+      "If the true cointegrating vector is far from (1, -β), the Engle-Granger test may fail to detect cointegration that the Johansen test would find."
+    ]
+  },
+  {
+    "function_name": "breusch_pagan_test",
+    "function_context": "Performs the Breusch-Pagan (1979) Lagrange Multiplier test for heteroskedasticity by regressing squared OLS residuals on the original regressors and testing whether the explained variation is statistically significant, under the null hypothesis that the error variance is constant (homoskedastic).",
+    "params": {
+      "X": {
+        "precise_description": "The independent variable matrix used in the original OLS regression, which should already include a constant column if an intercept is desired. This matrix is passed directly to sm.OLS(y, X) without further modification, and the same exog matrix is used in the auxiliary regression of squared residuals. Dimensions are (n, k) where n is the number of observations and k includes the constant if present.",
+        "canonical_names": [
+          "regressor matrix",
+          "design matrix",
+          "exogenous variables"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the design matrix without a constant (unlike white_heteroskedasticity_test, this function does NOT add a constant internally)",
+          "Not the squared regressors or cross-products (the Breusch-Pagan test uses only the original regressors in the auxiliary regression, unlike White's test)",
+          "Not the residuals from the regression"
+        ],
+        "valid_range": {
+          "note": "Real-valued (n, k) matrix; n must exceed k for OLS estimation"
+        },
+        "edge_range": {
+          "note": "Single regressor plus constant (k=2) is the minimal meaningful case"
+        },
+        "invalid_conditions": [
+          "n ≤ k (rank deficiency)",
+          "All-zero columns",
+          "Contains NaN or infinite values",
+          "Perfect multicollinearity"
+        ]
+      },
+      "y": {
+        "precise_description": "The dependent variable vector in the original OLS regression whose residuals are tested for heteroskedasticity. Must be a one-dimensional array of length n matching the number of rows in X. The OLS model y = Xβ + ε is fitted first, then ε² is regressed on X.",
+        "canonical_names": [
+          "dependent variable",
+          "response variable",
+          "regressand"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the squared residuals (computed internally)",
+          "Not the fitted values ŷ",
+          "Not the independent variables X"
+        ],
+        "valid_range": {
+          "note": "Real-valued vector of length n"
+        },
+        "edge_range": {
+          "note": "Constant y produces zero residuals and a degenerate test"
+        },
+        "invalid_conditions": [
+          "Length mismatch with rows of X",
+          "Contains NaN",
+          "All identical values (zero residuals)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The LM statistic equals n × R² from the auxiliary regression of squared residuals on X. Under H₀ of homoskedasticity, LM ~ χ²(k-1) where k-1 is the number of regressors excluding the constant. The F-statistic is the corresponding F-test version.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "y"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Unlike White's test, the Breusch-Pagan test assumes the variance is a linear function of the regressors (σ²_i = α₀ + α₁x₁ᵢ + ... + αₖxₖᵢ). It does not include squares or cross-products of regressors in the auxiliary regression. As noted in the Encyclopedia of Financial Models, this is a more restrictive form of heteroskedasticity testing.",
+        "binding": "hard",
+        "variables_bound": [
+          "X"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The user must include a constant column in X if an intercept is desired in the original regression, since the function does not add one automatically (unlike white_heteroskedasticity_test).",
+        "binding": "hard",
+        "variables_bound": [
+          "X"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The test assumes the original model is correctly specified as linear. Omitted variable bias or functional form misspecification can cause the test to reject even when the true error variance is constant.",
+        "binding": "soft",
+        "variables_bound": [
+          "X",
+          "y"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If residuals are exactly zero (perfect fit), the auxiliary regression has no variation to explain and the test statistics are zero.",
+      "If X contains only a constant column, the auxiliary regression has no non-trivial regressors and the test is degenerate.",
+      "With very small samples, the χ² approximation for the LM statistic may be unreliable; the F-statistic version is preferred.",
+      "If the true heteroskedasticity is a nonlinear function of X (e.g., quadratic), the Breusch-Pagan test may fail to detect it while White's test would."
+    ]
+  },
+  {
+    "function_name": "ma_q",
+    "function_context": "Fits a pure moving average model of order q, MA(q): x_t = μ + ε_t + θ₁ε_{t−1} + ... + θ_qε_{t−q}, using maximum likelihood estimation via statsmodels ARIMA with order (0, 0, q), returning estimated parameters, fitted values, residuals, and AIC.",
+    "params": {
+      "endog": {
+        "precise_description": "The univariate time series of observations to which the MA(q) model is fitted. Each element represents an equally spaced observation ordered chronologically. The series is assumed to be stationary (or at least weakly stationary) since no differencing is applied (d=0 in the ARIMA specification). Converted to a float numpy array internally.",
+        "canonical_names": [
+          "endogenous variable",
+          "observed time series",
+          "y_t"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not an exogenous regressor series (there are no exogenous variables in this pure MA model)",
+          "Not the residuals/innovations ε_t (those are estimated by the model)",
+          "Not a multivariate time series"
+        ],
+        "valid_range": {
+          "note": "Real-valued; length must be sufficient for estimation given the MA order q"
+        },
+        "edge_range": {
+          "note": "Very short series (\u003c 30 observations) may produce unreliable MA parameter estimates"
+        },
+        "invalid_conditions": [
+          "Contains NaN or infinite values",
+          "Fewer observations than parameters to estimate (q + 2 for q MA coefficients, constant, and variance)",
+          "Empty array"
+        ]
+      },
+      "order": {
+        "precise_description": "The order q of the moving average model, specifying the number of lagged innovation (error) terms included. An MA(q) model includes θ₁ through θ_q as parameters. This is passed as the third element of the ARIMA order tuple (0, 0, q). Per Box-Jenkins methodology (Rachev et al. Ch. 6-7), q is typically identified using the autocorrelation function (ACF), which cuts off after lag q for a pure MA process.",
+        "canonical_names": [
+          "MA order",
+          "q",
+          "moving average order"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "Not the autoregressive order p (which is 0 in this pure MA model)",
+          "Not the differencing order d (which is 0 here)",
+          "Not the number of observations in the series"
+        ],
+        "valid_range": {
+          "min": 1,
+          "note": "Must be a positive integer; practical upper bound depends on sample size and parsimony"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 20,
+          "note": "MA orders above 5-10 are uncommon in financial applications; very high orders may indicate an AR representation is more parsimonious"
+        },
+        "invalid_conditions": [
+          "Zero (reduces to white noise with constant mean, though technically estimable)",
+          "Negative values",
+          "Non-integer values",
+          "Exceeds sample size minus 1"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The ARIMA(0,0,q) specification estimates a constant (intercept = unconditional mean μ), q MA coefficients θ₁...θ_q, and the innovation variance σ². Total parameters = q + 2.",
+        "binding": "hard",
+        "variables_bound": [
+          "endog",
+          "order"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Stationarity is assumed since d=0. If the series is non-stationary, it should be differenced first or an ARIMA(0,d,q) model should be used instead. The MA process is always stationary regardless of parameter values, but invertibility requires the MA polynomial roots to lie outside the unit circle.",
+        "binding": "soft",
+        "variables_bound": [
+          "endog"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The AIC returned is Akaike's Information Criterion = -2·log(L) + 2·k where k is the number of estimated parameters. Lower AIC indicates better model fit adjusted for complexity, useful for comparing different MA orders.",
+        "binding": "hard",
+        "variables_bound": [
+          "endog",
+          "order"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Maximum likelihood estimation assumes normally distributed innovations by default in statsmodels ARIMA. If the true innovation distribution is heavy-tailed (as is common in financial returns per Rachev et al. Ch. 14-15), the MLE is a quasi-MLE and standard errors may be unreliable.",
+        "binding": "soft",
+        "variables_bound": [
+          "endog"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If order=1, this is the simplest MA model with one lagged innovation term.",
+      "If the series is white noise, all MA coefficients should be estimated near zero.",
+      "If the series has strong autoregressive structure, a high-order MA model may be needed (MA(∞) representation of an AR process), making the model inefficient.",
+      "Convergence issues may arise for very high order q or near-non-invertible parameter values."
+    ]
+  },
+  {
+    "function_name": "cox_proportional_hazards",
+    "function_context": "Fits a Cox Proportional Hazards (Cox PH) semi-parametric survival model h(t|x) = h₀(t)·exp(β'x), where the baseline hazard h₀(t) is left unspecified and the covariate effects β are estimated via partial likelihood maximization, using the lifelines CoxPHFitter.",
+    "params": {
+      "data": {
+        "precise_description": "A pandas DataFrame containing all covariates (independent variables), the duration column (time-to-event), and the event indicator column. Each row represents one subject. Covariate columns are all columns except those named by duration_col and event_col. The CoxPHFitter automatically identifies covariates as all remaining columns after excluding the duration and event columns.",
+        "canonical_names": [
+          "survival data",
+          "subject-level DataFrame",
+          "covariate and outcome data"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not just the covariate matrix (it must also contain duration and event columns)",
+          "Not a time series (each row is a subject, not a time point)",
+          "Not a numpy array (must be a pandas DataFrame with named columns)"
+        ],
+        "valid_range": {
+          "note": "Must have at least 2 rows; covariates should be numeric; duration must be positive; event must be 0 or 1"
+        },
+        "edge_range": {
+          "note": "Very small samples or very high censoring rates (\u003e90%) may produce unstable coefficient estimates"
+        },
+        "invalid_conditions": [
+          "Missing duration_col or event_col columns",
+          "Non-numeric covariate columns",
+          "All events censored (no events observed)",
+          "Negative durations",
+          "NaN in any column"
+        ]
+      },
+      "duration_col": {
+        "precise_description": "The name of the column in the DataFrame that contains the observed time-to-event (or time-to-censoring) for each subject. In financial survival analysis (e.g., hedge fund survival per Rachev et al. Ch. 5), this represents the time from entry to either the event of interest (e.g., fund closure, default) or the end of observation (right-censoring).",
+        "canonical_names": [
+          "time-to-event",
+          "survival time",
+          "duration",
+          "T_i"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "time",
+        "is_not": [
+          "Not the event indicator column (which flags whether the event occurred)",
+          "Not a covariate (it is the response variable measuring time)",
+          "Not calendar time (it is elapsed time from a subject-specific origin)"
+        ],
+        "valid_range": {
+          "note": "String column name; the referenced column must contain strictly positive numeric values"
+        },
+        "edge_range": {
+          "note": "Tied durations are handled by Breslow or Efron approximation in lifelines"
+        },
+        "invalid_conditions": [
+          "Column name not found in data",
+          "Referenced column contains zero or negative values",
+          "Referenced column contains NaN"
+        ]
+      },
+      "event_col": {
+        "precise_description": "The name of the column in the DataFrame that contains the event indicator for each subject: 1 if the event of interest was observed (e.g., default, fund closure, death), 0 if the observation was right-censored (subject still at risk at end of observation). This is the censoring indicator in survival analysis terminology.",
+        "canonical_names": [
+          "event indicator",
+          "censoring indicator",
+          "delta_i",
+          "failure indicator"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "indicator",
+        "is_not": [
+          "Not the duration column (which measures time)",
+          "Not a covariate (it is part of the response)",
+          "Not a continuous variable (must be binary 0/1)"
+        ],
+        "valid_range": {
+          "note": "String column name; the referenced column must contain only 0 and 1 values"
+        },
+        "edge_range": {
+          "note": "All 1s (no censoring) is valid but unusual; all 0s (no events) makes the model unidentifiable"
+        },
+        "invalid_conditions": [
+          "Column name not found in data",
+          "Referenced column contains values other than 0 and 1",
+          "All values are 0 (no events observed)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Cox PH model assumes proportional hazards: the hazard ratio between any two subjects is constant over time. This means exp(β'x_i)/exp(β'x_j) does not depend on t. Violations (e.g., time-varying covariate effects) invalidate the model.",
+        "binding": "hard",
+        "variables_bound": [
+          "data",
+          "duration_col",
+          "event_col"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The baseline hazard h₀(t) is left completely unspecified (semi-parametric). Estimation uses partial likelihood (Cox, 1972), which eliminates h₀(t) and estimates only β. The Breslow estimator is typically used for the baseline hazard post-estimation.",
+        "binding": "hard",
+        "variables_bound": [
+          "data"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Covariates should not be perfectly collinear. The model assumes non-informative censoring: the censoring mechanism is independent of the event process conditional on covariates.",
+        "binding": "hard",
+        "variables_bound": [
+          "data",
+          "event_col"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "In financial applications, the Cox PH model is used for credit default modeling, hedge fund survival analysis (Rachev et al. Ch. 5), and corporate bankruptcy prediction. The proportional hazards assumption should be tested using Schoenfeld residuals.",
+        "binding": "soft",
+        "variables_bound": [
+          "data"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all observations are uncensored (event_col all 1s), the partial likelihood reduces to a complete-data likelihood.",
+      "If there are many tied event times, the Breslow approximation may be inaccurate; the Efron approximation is preferred.",
+      "With very few events relative to covariates, the model may not converge or produce highly uncertain coefficient estimates (rule of thumb: at least 10 events per covariate).",
+      "If a covariate perfectly separates events from non-events, the coefficient diverges to ±∞ (complete separation problem)."
+    ]
+  },
+  {
+    "function_name": "fixed_effects_panel_model",
+    "function_context": "Estimates a fixed effects (within-estimator) panel data model by entity-demeaning, removing time-invariant unobserved heterogeneity α_i from the specification y_it = α_i + x_it'β + u_it, and recovering entity-specific intercepts as α̂_i = ȳ_i − x̄_i'β̂.",
+    "params": {
+      "X": {
+        "precise_description": "The matrix of time-varying independent variables (covariates) for all entities and time periods, stacked vertically so that row i corresponds to entity entity_ids[i] at some time period. Dimensions are (N×T, K) where N×T is the total number of entity-time observations and K is the number of covariates. Time-invariant regressors are eliminated by the demeaning transformation and cannot be estimated.",
+        "canonical_names": [
+          "covariate matrix",
+          "time-varying regressors",
+          "x_it"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the entity fixed effects α_i (those are estimated as a byproduct)",
+          "Not the dependent variable y",
+          "Not a matrix that includes entity dummy variables (demeaning replaces the need for dummies)"
+        ],
+        "valid_range": {
+          "note": "Real-valued (N*T, K) matrix; must have variation within entities for identification"
+        },
+        "edge_range": {
+          "note": "If a covariate is time-invariant within all entities, it is perfectly collinear with the fixed effects and its coefficient is unidentifiable (demeaned values are all zero)"
+        },
+        "invalid_conditions": [
+          "Row count mismatch with y or entity_ids",
+          "All-zero columns after demeaning (time-invariant regressors)",
+          "Contains NaN",
+          "Rank deficiency after demeaning"
+        ]
+      },
+      "entity_ids": {
+        "precise_description": "A one-dimensional array of entity identifiers (e.g., firm IDs, country codes, individual IDs) with one entry per observation, used to group observations by entity for the within-transformation (demeaning). Each unique value defines a group whose entity-specific mean is subtracted from both y and X.",
+        "canonical_names": [
+          "entity identifier",
+          "group identifier",
+          "panel ID",
+          "i index"
+        ],
+        "source_type": "institutional",
+        "economic_type": "array",
+        "is_not": [
+          "Not the time index (which identifies the period within each entity)",
+          "Not a covariate in the regression",
+          "Not the fixed effect estimates themselves"
+        ],
+        "valid_range": {
+          "note": "Can be integers, strings, or any hashable type; must have at least 2 unique values for panel structure to be meaningful"
+        },
+        "edge_range": {
+          "note": "Entities with only 1 observation contribute nothing after demeaning (demeaned values are zero)"
+        },
+        "invalid_conditions": [
+          "Length mismatch with y and X",
+          "All identical values (single entity, no fixed effects variation)",
+          "Contains NaN"
+        ]
+      },
+      "y": {
+        "precise_description": "The dependent variable vector for all entity-time observations, stacked in the same order as X and entity_ids. Each element y[i] is the outcome for entity entity_ids[i] at the corresponding time period. The within-transformation subtracts each entity's mean ȳ_i to eliminate the fixed effect.",
+        "canonical_names": [
+          "dependent variable",
+          "response variable",
+          "y_it"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "Not the demeaned dependent variable (demeaning is performed internally)",
+          "Not the entity fixed effects",
+          "Not the residuals"
+        ],
+        "valid_range": {
+          "note": "Real-valued vector of length N*T"
+        },
+        "edge_range": {
+          "note": "If y is constant within all entities, demeaned y is all zeros and betas are indeterminate"
+        },
+        "invalid_conditions": [
+          "Length mismatch with X rows and entity_ids",
+          "Contains NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The within-estimator is numerically equivalent to OLS with entity dummy variables (LSDV) but is computationally more efficient. The demeaning transformation ỹ_it = y_it − ȳ_i eliminates the fixed effects α_i, and β is estimated by OLS on the demeaned data.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "y",
+          "entity_ids"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Fixed effects are recovered as α̂_i = ȳ_i − x̄_i'β̂, which is the entity mean of y minus the entity mean of X times the estimated slope coefficients.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "y",
+          "entity_ids"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The fixed effects model assumes that unobserved entity-specific heterogeneity α_i may be correlated with the regressors X. If α_i is uncorrelated with X, the random effects estimator is more efficient (Hausman test can discriminate).",
+        "binding": "soft",
+        "variables_bound": [
+          "X",
+          "entity_ids"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Time-invariant regressors (e.g., industry, gender) cannot be estimated in a fixed effects model because they are perfectly collinear with the entity dummies. Only within-entity variation identifies the coefficients.",
+        "binding": "hard",
+        "variables_bound": [
+          "X",
+          "entity_ids"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Standard errors from np.linalg.lstsq are not adjusted for clustering at the entity level. In practice, cluster-robust standard errors should be used to account for within-entity serial correlation of residuals.",
+        "binding": "soft",
+        "variables_bound": [
+          "X",
+          "y",
+          "entity_ids"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "Entities with only one observation have demeaned values of exactly zero and contribute nothing to the estimation of β.",
+      "If all variation in a covariate is between entities (time-invariant), the demeaned covariate column is all zeros, causing rank deficiency in the demeaned X matrix.",
+      "If there is only one entity, the model reduces to OLS with a single intercept (no panel structure).",
+      "With a large number of entities relative to observations per entity (short panels), the incidental parameters problem may bias variance estimates but not β̂ (which is consistent).",
+      "np.linalg.lstsq with rcond=None uses machine epsilon for the rank determination threshold, which may retain near-zero singular values."
+    ]
+  }
+]

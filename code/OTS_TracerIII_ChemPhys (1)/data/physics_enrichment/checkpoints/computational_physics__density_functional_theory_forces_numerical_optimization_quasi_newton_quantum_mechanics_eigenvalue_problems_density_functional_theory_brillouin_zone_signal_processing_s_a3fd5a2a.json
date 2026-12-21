@@ -1,0 +1,729 @@
+[
+  {
+    "function_name": "hellmann_feynman_force",
+    "function_context": "Computes the force on an atomic nucleus as the negative numerical derivative of a supplied Born-Oppenheimer total-energy curve E(R) at coordinate R0, realizing the Hellmann-Feynman theorem F=-dE/dR via adaptive finite differences.",
+    "params": {
+      "E_of_R": {
+        "precise_description": "Callable mapping a scalar nuclear coordinate R (in metres) to the total Born-Oppenheimer ground-state energy (electronic plus nuclear-repulsion) in joules; it is the potential-energy surface whose negative slope at R0 is the force. Internally vectorized so the adaptive differentiator may probe several nearby R values.",
+        "canonical_names": [
+          "potential energy surface E(R)",
+          "Born-Oppenheimer energy curve"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the electronic energy alone (includes nuclear-nuclear repulsion)",
+          "not the kinetic energy of the nucleus",
+          "not an interatomic potential fit (this is the variational total energy)",
+          "not a free energy at finite temperature (this is the 0K BO surface)"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "molecular total energies are typically tens to thousands of eV in magnitude (~1e-18 to 1e-15 J), and are negative for bound systems relative to separated atoms"
+        },
+        "edge_range": {
+          "min": -1e-10,
+          "max": 1e-10,
+          "note": "very deep core-level energies or large supercells push magnitudes higher"
+        },
+        "invalid_conditions": [
+          "E(R) non-differentiable or noisy at R0",
+          "callable returns NaN/Inf",
+          "callable not vectorizable over array inputs"
+        ]
+      },
+      "R0": {
+        "precise_description": "Nuclear coordinate in metres at which the energy gradient (and hence the force) is sampled; a single point along a bond-length, reaction coordinate, or vibrational-mode displacement axis. It is the geometry at which the slope of E(R) is evaluated.",
+        "canonical_names": [
+          "nuclear coordinate R",
+          "bond length R0",
+          "atomic position"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a displacement increment (this is the absolute coordinate)",
+          "not the equilibrium bond length unless force is zero there",
+          "not the finite-difference step h",
+          "not a reciprocal-space coordinate"
+        ],
+        "valid_range": {
+          "min": 1e-11,
+          "max": 1e-8,
+          "note": "interatomic distances range from sub-angstrom to nanometre scale (1e-11 to 1e-8 m)"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.000001,
+          "note": "near-fused nuclei or very long-range scans"
+        },
+        "invalid_conditions": [
+          "R0 outside the domain where E(R) is defined",
+          "negative R0 for a radial bond coordinate"
+        ]
+      },
+      "h": {
+        "precise_description": "Initial finite-difference step in metres seeding scipy.differentiate.derivative's adaptive, error-controlled stepping; it sets the starting resolution rather than a fixed step. Should be small relative to features of E(R) yet large enough to avoid floating-point cancellation noise.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial step size"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a fixed differentiation step (the routine refines it via Richardson extrapolation)",
+          "not the nuclear coordinate R0",
+          "not a tolerance on energy",
+          "not a grid spacing of a real-space mesh"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.0001,
+          "note": "step small vs PES curvature scale but above ~1e-12 m to avoid roundoff; default 1e-6 m"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 0.001,
+          "note": "very small h risks floating-point noise; very large h misses curvature"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "h non-finite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The supplied E(R) must come from a fully self-consistent, variationally optimized wavefunction/Kohn-Sham density for the Hellmann-Feynman force to equal the true force; otherwise Pulay corrections are needed (here implicitly absorbed since the force is taken as the literal energy gradient).",
+        "binding": "soft",
+        "variables_bound": [
+          "E_of_R"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume E(R) is a variationally converged, self-consistent total energy curve (so HF=true gradient)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Born-Oppenheimer approximation: nuclei treated as classical point parameters with electrons in their instantaneous ground state.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_of_R",
+          "R0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the energy as a Born-Oppenheimer (clamped-nuclei) ground-state surface? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Finite-difference step must be small compared to features of E(R) but large enough to stay above floating-point noise.",
+        "binding": "soft",
+        "variables_bound": [
+          "h"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "h \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "At a stationary point (equilibrium or transition state) dE/dR=0 so F=0",
+      "if h too small, roundoff noise corrupts the derivative; if too large, curvature bias appears",
+      "discontinuous or kinked E(R) yields an ill-defined or divergent derivative",
+      "near R0-\u003e0 (fused nuclei) the Coulomb repulsion makes E(R) steep and the force large/positive"
+    ]
+  },
+  {
+    "function_name": "l_bfgs",
+    "function_context": "Computes the Nocedal-Wright initial inverse-Hessian scaling factor gamma = (s.y)/(y.y) used to seed H0 = gamma*I in the L-BFGS two-loop recursion, from the latest parameter step s and gradient-change y.",
+    "params": {
+      "s": {
+        "precise_description": "Most recent parameter-step (displacement) vector s_k = x_{k+1} - x_k in the units of the optimization variables (e.g. atomic displacements, network weights). It appears only in the numerator dot product s.y and sets the length scale of the inverse-Hessian seed.",
+        "canonical_names": [
+          "step vector s_k",
+          "parameter displacement",
+          "x_{k+1} - x_k"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the gradient vector (that is grad f)",
+          "not the gradient-change vector y",
+          "not an absolute parameter position (this is the increment between iterates)",
+          "not the search direction p_k = -H grad"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite nonzero vector; units are those of the optimization variables"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-12,
+          "note": "near-zero step when the optimizer has nearly converged"
+        },
+        "invalid_conditions": [
+          "s identically zero (no movement, scaling meaningless)",
+          "non-finite entries",
+          "length mismatch with y"
+        ]
+      },
+      "y": {
+        "precise_description": "Gradient-difference vector y_k = grad f(x_{k+1}) - grad f(x_k) in the units of the gradient (e.g. force = energy/length, or loss-gradient units). It appears in the numerator (s.y) and as the squared norm (y.y) in the denominator. The curvature condition s.y\u003e0 must hold for gamma\u003e0.",
+        "canonical_names": [
+          "gradient-change vector y_k",
+          "grad f(x_{k+1}) - grad f(x_k)"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the gradient itself (this is the difference between consecutive gradients)",
+          "not the step vector s",
+          "not the Hessian times step",
+          "not the search direction"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any finite nonzero vector; units of the gradient"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-12,
+          "note": "near-zero gradient change near a flat region; denominator y.y -\u003e 0 risks instability"
+        },
+        "invalid_conditions": [
+          "y identically zero (division by zero)",
+          "non-finite entries",
+          "length mismatch with s"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Curvature (Wolfe) condition s.y \u003e 0 must hold for gamma to be positive and the seed H0 = gamma*I positive definite; otherwise the BFGS update should be skipped or damped.",
+        "binding": "hard",
+        "variables_bound": [
+          "s",
+          "y"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "float(__import__('numpy').dot(s, y)) \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "y must be nonzero so the denominator y.y is strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "y"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "float(__import__('numpy').dot(y, y)) \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "s and y must have the same length (same vector space dimension) for the dot products to be defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "s",
+          "y"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(s) == len(y)"
+      }
+    ],
+    "edge_case_behavior": [
+      "y -\u003e 0 gives division by zero (NaN/Inf)",
+      "s.y \u003c= 0 yields zero or negative gamma, breaking positive-definiteness of the seed",
+      "near convergence both s and y shrink and the ratio becomes numerically noisy",
+      "gamma is the reciprocal average curvature: large gamma =\u003e long initial step, small gamma =\u003e short step"
+    ]
+  },
+  {
+    "function_name": "energy_eigenvalues",
+    "function_context": "Diagonalizes a Hamiltonian matrix (dense/sparse, Hermitian or not) to return its energy spectrum sorted ascending, optionally returning eigenstates and optionally only the k lowest eigenvalues via Lanczos.",
+    "params": {
+      "H": {
+        "precise_description": "Hamiltonian operator as a matrix in a chosen basis: a dense (N,N) array-like or scipy sparse matrix whose (i,j) entry is \u003ci|H|j\u003e, carrying energy units (J, eV, Hartree, or dimensionless model units such as hopping t / exchange J). Assumed Hermitian for a closed system unless hermitian=False.",
+        "canonical_names": [
+          "Hamiltonian matrix H",
+          "H_ij = \u003ci|H|j\u003e"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the time-evolution operator U(t) (this is the generator H)",
+          "not the density matrix rho",
+          "not the overlap matrix S in a non-orthogonal basis",
+          "not the Hessian/dynamical matrix (though same routine is used)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any square matrix with finite entries in chosen energy units"
+        },
+        "edge_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "extremely large sparse many-body matrices where only matrix-vector products are feasible"
+        },
+        "invalid_conditions": [
+          "non-square matrix",
+          "non-Hermitian when hermitian=True is asserted",
+          "NaN/Inf entries",
+          "empty matrix"
+        ]
+      },
+      "hermitian": {
+        "precise_description": "Boolean flag selecting solver class. True (default) uses Hermitian routines (eigh/eigsh) guaranteeing real eigenvalues and orthonormal eigenvectors; False uses general routines (eig/eigs) allowing complex eigenvalues sorted by real part for open/dissipative/non-reciprocal/PT-symmetric effective Hamiltonians.",
+        "canonical_names": [
+          "Hermiticity flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a numeric eigenvalue",
+          "not a tolerance",
+          "not the return_states flag",
+          "not a count of eigenvalues"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean True/False"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "False only when H represents an effective open/non-reciprocal system"
+        },
+        "invalid_conditions": [
+          "non-boolean value",
+          "hermitian=True asserted for a non-Hermitian matrix (yields wrong spectrum)"
+        ]
+      },
+      "k_lowest": {
+        "precise_description": "Number of lowest-energy eigenvalues to extract. If given and \u003c N-1, the sparse Lanczos/Arnoldi solver returns only the k smallest (algebraic for Hermitian, smallest real part otherwise); None computes the full dense spectrum. Positive integer selecting the low-energy sector.",
+        "canonical_names": [
+          "number of lowest eigenvalues k"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an eigenvalue itself",
+          "not the matrix dimension N",
+          "not a basis size",
+          "not an iteration count"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000,
+          "note": "positive integer; must be \u003c N-1 to trigger the sparse solver path"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100,
+          "note": "k=1 for ground state, k=2 for the gap; typically small for many-body ED"
+        },
+        "invalid_conditions": [
+          "k_lowest \u003c= 0",
+          "k_lowest \u003e= N (more eigenvalues than matrix dimension)",
+          "non-integer"
+        ]
+      },
+      "return_states": {
+        "precise_description": "Boolean flag: if True the eigenvectors (energy eigenstates |psi_n\u003e as columns) are returned in a dict alongside eigenvalues, enabling expectation values, densities, overlaps and time evolution; if False (default) only the eigenvalue array is returned.",
+        "canonical_names": [
+          "return eigenvectors flag"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the hermitian flag",
+          "not k_lowest",
+          "not an eigenvalue",
+          "not the eigenvectors themselves (it is the switch)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "boolean True/False"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "True when wavefunctions/states are needed downstream"
+        },
+        "invalid_conditions": [
+          "non-boolean value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "For a closed quantum system H must be Hermitian (H = H^dagger) so eigenvalues are real and eigenvectors orthonormal; non-Hermitian use is only an effective open-system description.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "H",
+          "hermitian"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "If hermitian=True, did the answer treat H as a Hermitian matrix with real spectrum? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "H must be square (N,N) with the basis already fixed; the Hilbert space is finite or truncated.",
+        "binding": "hard",
+        "variables_bound": [
+          "H"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "H.shape[0] == H.shape[1]"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Sparse Lanczos/Arnoldi path requires k_lowest \u003c N-1; otherwise the full dense solver is used.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "k_lowest",
+          "H"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer respect that the sparse k-lowest solver is only used when k_lowest \u003c N-1? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N=1 returns the single scalar entry as the eigenvalue",
+      "degenerate eigenvalues yield an arbitrary orthonormal basis within the degenerate subspace",
+      "non-Hermitian H gives complex eigenvalues (Im part = inverse lifetime / gain-loss), sorted by real part",
+      "Lanczos may miss closely-spaced or degenerate extreme eigenvalues without sufficient restarts",
+      "k_lowest \u003e= N-1 falls through to the dense full-spectrum branch"
+    ]
+  },
+  {
+    "function_name": "monkhorst_pack_grid_points",
+    "function_context": "Returns the total unreduced count of k-points in a uniform Monkhorst-Pack tensor-product mesh as the product n1*n2*n3 before any crystal-symmetry reduction.",
+    "params": {
+      "n1": {
+        "precise_description": "Number of equally spaced grid subdivisions along the first primitive reciprocal-lattice vector b1; a positive integer setting the fractional k-spacing 1/n1 along b1. Larger n1 finer sampling and lower BZ-integration error in that direction; n1=1 collapses to a single point (e.g. vacuum direction in slabs).",
+        "canonical_names": [
+          "MP subdivisions along b1",
+          "k-mesh n1"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a real-space lattice count",
+          "not a reciprocal-lattice vector length",
+          "not the irreducible k-point count",
+          "not an energy or distance"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer; typical converged values 4-24 for bulk solids"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "very dense grids for metallic Fermi-surface resolution"
+        },
+        "invalid_conditions": [
+          "n1 \u003c= 0",
+          "non-integer value"
+        ]
+      },
+      "n2": {
+        "precise_description": "Number of equally spaced grid subdivisions along the second primitive reciprocal-lattice vector b2; positive integer giving fractional k-spacing 1/n2. Same role and conventions as n1 but along b2, typically chosen so k-densities are comparable across axes.",
+        "canonical_names": [
+          "MP subdivisions along b2",
+          "k-mesh n2"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the real-space cell size",
+          "not the irreducible count",
+          "not n1 or n3",
+          "not a physical length"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer; typical 4-24 for bulk"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "dense metallic grids"
+        },
+        "invalid_conditions": [
+          "n2 \u003c= 0",
+          "non-integer value"
+        ]
+      },
+      "n3": {
+        "precise_description": "Number of equally spaced grid subdivisions along the third primitive reciprocal-lattice vector b3; positive integer giving k-spacing 1/n3. Same role as n1,n2; commonly set to 1 for 2D materials or surface slabs where b3 is non-periodic.",
+        "canonical_names": [
+          "MP subdivisions along b3",
+          "k-mesh n3"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a real-space dimension",
+          "not the irreducible count",
+          "not n1 or n2",
+          "not a physical length"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer; often 1 for slabs/2D"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "dense 3D bulk grids"
+        },
+        "invalid_conditions": [
+          "n3 \u003c= 0",
+          "non-integer value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "All subdivision counts must be positive integers for a well-defined tensor-product mesh.",
+        "binding": "hard",
+        "variables_bound": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "n1 \u003e= 1 and n2 \u003e= 1 and n3 \u003e= 1"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "This is the full unreduced count before point-group symmetry folding; the actually diagonalized irreducible set N_irr \u003c= n1*n2*n3.",
+        "binding": "soft",
+        "variables_bound": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as the unreduced (pre-symmetry-reduction) k-point count? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "n1=n2=n3=1 gives a single k-point (Gamma-only sampling)",
+      "any ni=1 collapses sampling along that reciprocal axis (slab/2D usage)",
+      "very large products give the dominant cost driver for SCF k-loops",
+      "non-integer inputs would yield a non-integer (unphysical) count"
+    ]
+  },
+  {
+    "function_name": "hamming_window",
+    "function_context": "Evaluates the scalar Hamming raised-cosine apodization weight w(n) = 0.54 - 0.46*cos(2*pi*n/(N-1)) at sample index n in a length-N record, returning a dimensionless value in [0.08, 1.0].",
+    "params": {
+      "N": {
+        "precise_description": "Total window (record) length in samples, an integer \u003e= 2; it sets the (N-1) normalization in the cosine argument so the cosine completes exactly one period across the record, and controls frequency resolution (main-lobe ~4 bins = 8*pi/N rad, bin spacing fs/N). Dimensionless sample count.",
+        "canonical_names": [
+          "window length N",
+          "record length",
+          "number of samples"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the sample index n",
+          "not a time in seconds (it is a count)",
+          "not the sampling rate fs",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 100000000,
+          "note": "integer \u003e= 2 so N-1 \u003e= 1 avoids division by zero"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 1000000000,
+          "note": "very long records in big-data spectral analysis"
+        },
+        "invalid_conditions": [
+          "N \u003c 2 (N=1 divides by zero)",
+          "non-integer N",
+          "N \u003c= 0"
+        ]
+      },
+      "n": {
+        "precise_description": "Sample (time) index within the record, an integer 0 \u003c= n \u003c= N-1; it locates the current sample so n=0 and n=N-1 are the record edges (yielding the 0.08 pedestal) and n=(N-1)/2 is the geometric center (yielding the unity peak). Dimensionless index.",
+        "canonical_names": [
+          "sample index n",
+          "time-bin index"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the window length N",
+          "not a frequency bin index",
+          "not a time in seconds",
+          "not the window weight value"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "integer in [0, N-1]"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "n at the edges (0, N-1) gives the 0.08 endpoint"
+        },
+        "invalid_conditions": [
+          "n \u003c 0",
+          "n \u003e N-1 (outside the record, cosine argument exceeds one period)",
+          "non-integer n"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Index must lie within the record: 0 \u003c= n \u003c= N-1, and N \u003e= 2.",
+        "binding": "hard",
+        "variables_bound": [
+          "n",
+          "N"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "N \u003e= 2 and 0 \u003c= n \u003c= N - 1"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "This is the symmetric (N-1 normalization) Hamming window appropriate for spectral analysis/filter design, not the periodic (N normalization) variant used for STFT overlap-add synthesis.",
+        "binding": "soft",
+        "variables_bound": [
+          "N"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the symmetric (divide by N-1) Hamming definition rather than the periodic (divide by N) one? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N=1 causes division by zero (undefined)",
+      "n=0 or n=N-1 gives the 0.08 pedestal endpoint",
+      "n=(N-1)/2 (integer center) gives the unity peak",
+      "n outside [0,N-1] yields valid but spuriously cycled cosine values",
+      "output is always bounded in [0.08, 1.0]"
+    ]
+  },
+  {
+    "function_name": "pulay_force_correction",
+    "function_context": "Computes a single occupied-orbital Pulay (incomplete-basis-set) force term F = -2*occupation*matrix_element, the basis-following correction added to the Hellmann-Feynman force in HF/KS-DFT with atom-centered orbitals.",
+    "params": {
+      "matrix_element": {
+        "precise_description": "The Hellmann-Feynman-residual matrix element \u003cdphi_i/dR | H - eps_i | phi_i\u003e: the overlap of the nuclear-coordinate derivative of atom-attached orbital i with the same orbital weighted by (Hamiltonian minus its orbital energy eps_i), in force units (Hartree/Bohr). It quantifies how orbital i's variational character changes as the rigidly attached basis moves with the atom; zero in the complete-basis limit.",
+        "canonical_names": [
+          "Pulay residual matrix element \u003cdphi/dR|H-eps|phi\u003e",
+          "wavefunction-force matrix element"
+        ],
+        "source_type": "derived",
+        "economic_type": "force",
+        "is_not": [
+          "not the Hellmann-Feynman matrix element \u003cphi|dH/dR|phi\u003e (this is the basis-derivative residual)",
+          "not an orbital overlap S_ij (dimensionless)",
+          "not the orbital energy eps_i (energy)",
+          "not the total Pulay force (this is the per-orbital ingredient before the -2*occ factor)"
+        ],
+        "valid_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "Hartree/Bohr; small for nearly complete bases, larger as incompleteness grows"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "severely incomplete minimal bases or near-degenerate orbitals"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "complex value supplied where the real part is required"
+        ]
+      },
+      "occupation": {
+        "precise_description": "Occupation number of orbital i (electrons in that spin-orbital/molecular orbital), dimensionless, typically 0, 1, or 2 (2 for closed-shell doubly occupied, 1 per spin channel in spin-polarized treatments, fractional for finite-temperature Fermi-Dirac smearing in metals). It scales the orbital's contribution to the summed Pulay force.",
+        "canonical_names": [
+          "occupation number f_i",
+          "orbital occupancy"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the orbital energy eps_i",
+          "not the number of orbitals",
+          "not the spin quantum number",
+          "not the matrix element"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "0 to spin degeneracy; 2 for closed-shell, 1 per spin, fractional for smearing"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 2,
+          "note": "fractional occupations from Fermi-Dirac smearing near the Fermi level in metals"
+        },
+        "invalid_conditions": [
+          "occupation \u003c 0",
+          "occupation \u003e spin degeneracy (e.g. \u003e2 for spatial orbital)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "The Pulay term is nonzero only for basis functions rigidly attached to and translating with the nuclei (Gaussian/Slater/numerical atomic orbitals); it vanishes identically for a fixed plane-wave basis (which instead has a distinct Pulay stress).",
+        "binding": "soft",
+        "variables_bound": [
+          "matrix_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an atom-centered (moving) basis set, for which the Pulay force is nonzero? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "The factor of 2 assumes real orbitals (symmetric bra and ket derivative contributions); complex orbitals require taking the real part explicitly.",
+        "binding": "soft",
+        "variables_bound": [
+          "matrix_element"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume real orbitals so the bra/ket derivative contributions combine to the factor 2? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Occupation must be non-negative and not exceed the spin degeneracy of the orbital.",
+        "binding": "hard",
+        "variables_bound": [
+          "occupation"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "0.0 \u003c= occupation \u003c= 2.0"
+      }
+    ],
+    "edge_case_behavior": [
+      "occupation=0 (empty orbital) gives zero force contribution",
+      "matrix_element=0 (complete-basis limit) gives zero Pulay correction",
+      "complete/variationally converged basis makes the whole sum vanish, leaving pure Hellmann-Feynman force",
+      "large matrix_element signals significant basis-set incompleteness and dominant gradient error"
+    ]
+  }
+]

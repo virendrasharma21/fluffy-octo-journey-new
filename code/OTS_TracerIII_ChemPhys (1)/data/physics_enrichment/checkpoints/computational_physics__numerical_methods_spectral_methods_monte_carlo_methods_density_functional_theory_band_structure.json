@@ -1,0 +1,621 @@
+[
+  {
+    "function_name": "spectral_poisson_solver_1d",
+    "function_context": "Solves the periodic Poisson equation nabla^2 phi = rho on a uniform 1D or n-D grid by FFT, dividing each Fourier mode of the source by minus its squared wavenumber and zeroing the DC mode to fix the zero-mean gauge.",
+    "params": {
+      "dx": {
+        "precise_description": "Uniform grid spacing along each axis of the periodic discretization, either a scalar (isotropic spacing on every axis) or a per-axis sequence of length rho.ndim. It scales integer FFT frequencies into angular wavenumbers k_d = 2*pi*fftfreq(N_d, dx_d), fixing |k|^2 and hence the absolute magnitude of phi; the inferred box length per axis is L_d = N_d*dx_d.",
+        "canonical_names": [
+          "grid spacing dx",
+          "lattice spacing",
+          "Delta x"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the box length L (that is N*dx)",
+          "not the wavenumber k (this is real-space spacing, k=2*pi*fftfreq(N,dx))",
+          "not a time step dt",
+          "not the Fourier-space frequency resolution"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "positive spatial spacing in metres or chosen length unit"
+        },
+        "edge_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "extreme but valid; just rescales phi magnitude"
+        },
+        "invalid_conditions": [
+          "dx \u003c= 0",
+          "non-finite dx",
+          "sequence length not equal to rho.ndim"
+        ]
+      },
+      "rho_source": {
+        "precise_description": "Source-density array rho, the right-hand side of nabla^2 phi = rho, sampled on a uniform periodic grid (1D or n-D). It represents the physical source field (charge-density-like, mass-density-like, or vorticity-like) up to the sign/constant convention of the targeted Poisson form. For a unique periodic solution it should be approximately zero-mean; the solver discards the DC component.",
+        "canonical_names": [
+          "source density rho",
+          "Poisson right-hand side",
+          "charge/mass density field"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the potential phi (this is the source, phi is the output)",
+          "not the Fourier transform hat_rho (this is real-space)",
+          "not a probability density (it is a signed physical source)",
+          "not the Laplacian of phi already evaluated (it equals that, but supplied as input)"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any signed real field; ideally zero spatial mean"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large amplitudes; only relative magnitudes matter"
+        },
+        "invalid_conditions": [
+          "non-finite (NaN/Inf) entries",
+          "non-array / ragged input",
+          "all entries zero gives trivial zero solution"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "boundary_condition",
+        "constraint": "The grid is periodic on every axis; the solver assumes wrap-around boundary conditions consistent with the FFT.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_source"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume periodic (FFT) boundary conditions rather than Dirichlet/Neumann? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Fredholm solvability: for a pure periodic Laplacian the source must be (approximately) zero-mean since the operator has a one-dimensional null space of constants; the DC mode is discarded.",
+        "binding": "soft",
+        "variables_bound": [
+          "rho_source"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer acknowledge that the source should be zero-mean and that the solution is fixed only up to an additive constant (zero-mean gauge)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Spectral accuracy requires smooth, band-limited periodic data; discontinuities produce Gibbs oscillations and only algebraic convergence.",
+        "binding": "soft",
+        "variables_bound": [
+          "rho_source"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the source is smooth/band-limited for spectral accuracy? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "phi inherits the units of rho multiplied by length squared; dx and inferred L share the spatial length unit.",
+        "binding": "hard",
+        "variables_bound": [
+          "dx",
+          "rho_source"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat phi units as rho-units times length^2? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "k=0 (DC) mode is explicitly set to zero, enforcing the zero-mean gauge",
+      "a uniform (constant) source maps entirely to the DC mode and returns phi identically zero",
+      "very small dx greatly amplifies long-wavelength phi (since k~1/L)",
+      "if rho has nonzero mean, that mean is silently dropped, so phi solves the equation only for the zero-mean part",
+      "non-finite rho propagates NaN/Inf through the FFT"
+    ]
+  },
+  {
+    "function_name": "chebyshev_spectral_derivative",
+    "function_context": "Builds Trefethen's dense (N+1)x(N+1) Chebyshev differentiation matrix on the Chebyshev-Gauss-Lobatto nodes and returns the spectral first derivative D_N @ u sampled at those nodes on the canonical interval [-1,1].",
+    "params": {
+      "N": {
+        "precise_description": "Spectral (polynomial) order: a non-negative integer giving N+1 collocation nodes x_j = cos(pi*j/N). The differentiation matrix is exact for polynomials up to degree N, so N sets resolution and accuracy with O(N^2) work and O(N^2) conditioning per derivative. N=0 is the degenerate single-node case returning a zero derivative.",
+        "canonical_names": [
+          "spectral order N",
+          "polynomial degree",
+          "number of intervals (N nodes = N+1)"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the number of nodes (that is N+1)",
+          "not a length or spacing",
+          "not a time-step count",
+          "not a continuous parameter (must be integer)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 300,
+          "note": "practical integer order; round-off limits N to a few hundred"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "N=0 returns zero; very large N suffers severe O(N^2) round-off"
+        },
+        "invalid_conditions": [
+          "negative N",
+          "non-integer N",
+          "N+1 not equal to len(u)"
+        ]
+      },
+      "u": {
+        "precise_description": "Vector of sampled function values u_j = u(x_j) at the N+1 Chebyshev-Gauss-Lobatto nodes x_j = cos(pi*j/N), ordered j = 0..N so x runs from +1 (j=0) down to -1 (j=N). It carries whatever units the underlying field has (temperature, potential, concentration, wavefunction amplitude) and must have length N+1 to match the grid.",
+        "canonical_names": [
+          "nodal field values u",
+          "function samples at CGL nodes"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the Chebyshev spectral coefficients (these are physical-space nodal values)",
+          "not the derivative du/dx (that is the output)",
+          "not values on an equispaced grid (they live on cosine-clustered CGL nodes)",
+          "not ordered from -1 to +1 (ordering is +1 down to -1)"
+        ],
+        "valid_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "any finite real field samples"
+        },
+        "edge_range": {
+          "min": -1e+300,
+          "max": 1e+300,
+          "note": "large amplitudes valid; derivative scales linearly"
+        },
+        "invalid_conditions": [
+          "length != N+1",
+          "non-finite entries",
+          "complex entries (cast to float here)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Data are sampled on the canonical interval [-1,1]; on a physical interval [a,b] the result must be rescaled by the chain-rule factor 2/(b-a).",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "N"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer note that the derivative is on [-1,1] and needs rescaling by 2/(b-a) for a physical interval? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The input vector length must equal N+1, matching the CGL node count.",
+        "binding": "hard",
+        "variables_bound": [
+          "u",
+          "N"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "len(u) == N + 1"
+      },
+      {
+        "type": "regime",
+        "constraint": "Spectral (exponential) convergence holds only for analytic functions; finite-smoothness data converge merely algebraically and round-off dominates at large N due to O(N^2) conditioning.",
+        "binding": "soft",
+        "variables_bound": [
+          "u",
+          "N"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the sampled function is smooth/analytic for spectral accuracy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N=0 returns a zero array (single node, no derivative)",
+      "the differentiation matrix annihilates constant u by the negative-sum trick",
+      "corner diagonal entries grow like (2N^2+1)/6, so endpoint errors and conditioning blow up with N",
+      "near-endpoint nodes cluster as ~1/sqrt(1-x^2), defeating the Runge phenomenon",
+      "large N amplifies round-off because of O(N^2) conditioning"
+    ]
+  },
+  {
+    "function_name": "wang_landau_update",
+    "function_context": "Performs the log-space Wang-Landau density-of-states accumulation step, returning the input log-density ln g(E) incremented by ln f, equivalent to the linear update g(E) -\u003e g(E)*f at a visited energy bin.",
+    "params": {
+      "f_factor": {
+        "precise_description": "Wang-Landau modification (refinement) factor f \u003e 1 controlling the size of each multiplicative reinforcement of the density of states; dimensionless. Initialized to f0 = e (so ln f0 = 1, the strongest update) and progressively reduced by the schedule f -\u003e sqrt(f) each time the histogram passes the flatness test, ending when ln f \u003c tolerance (~1e-8). The code applies its natural logarithm, so the increment added is ln f.",
+        "canonical_names": [
+          "modification factor f",
+          "refinement factor",
+          "Wang-Landau f"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not ln f directly (the function takes f and computes ln f)",
+          "not the Boltzmann factor exp(-E/kT)",
+          "not a temperature or inverse temperature",
+          "not the density of states g itself"
+        ],
+        "valid_range": {
+          "min": 1.0000000001,
+          "max": 2.718281828459045,
+          "note": "strictly \u003e1, typically between just above 1 and e"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10,
+          "note": "f=1 gives no update (ln f=0); larger-than-e values are unusual"
+        },
+        "invalid_conditions": [
+          "f \u003c= 0 (log undefined/negative)",
+          "f \u003c 1 would shrink g, violating the WL accumulation",
+          "non-finite f"
+        ]
+      },
+      "g_E": {
+        "precise_description": "Current estimate of the logarithmic density of states at the just-visited energy bin, ln g(E), equivalently the dimensionless microcanonical entropy S(E)/k_B up to an additive constant. A pure number, typically large and positive, stored in log space because linear g(E) can span hundreds of decades.",
+        "canonical_names": [
+          "log density of states ln g(E)",
+          "microcanonical entropy S(E)/k_B",
+          "entropy estimate"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the linear density of states g(E) (this is its natural log)",
+          "not the physical entropy S (that is k_B times this)",
+          "not the histogram visit count H(E)",
+          "not the partition function Z",
+          "not an energy value E"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "log-DOS up to additive normalization, typically large positive"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "arbitrary additive constant allows any sign/magnitude"
+        },
+        "invalid_conditions": [
+          "non-finite value",
+          "NaN from an uninitialized bin"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The modification factor must exceed 1 so that ln f \u003e 0 and the density of states strictly increases each visit.",
+        "binding": "hard",
+        "variables_bound": [
+          "f_factor"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "f_factor \u003e 1.0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Quantities are dimensionless log-space accumulators; physical entropy requires multiplication by k_B and the absolute g(E) is fixed only up to an additive normalization constant.",
+        "binding": "soft",
+        "variables_bound": [
+          "g_E"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat ln g(E) as defined only up to an additive constant (entropy in k_B units)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "f_factor=1 leaves g_E unchanged (ln 1 = 0), corresponding to converged termination",
+      "f_factor\u003c=0 makes np.log return NaN/error",
+      "as the WL schedule drives f-\u003e1 the increment ln f-\u003e0 and saturation error scales as sqrt(ln f)",
+      "very large g_E is handled safely because the update is additive in log space"
+    ]
+  },
+  {
+    "function_name": "random_walk_rms_displacement",
+    "function_context": "Returns the root-mean-square end-to-end displacement of an unbiased isotropic random walk, ell*sqrt(N), for N independent fixed-length steps.",
+    "params": {
+      "n_steps": {
+        "precise_description": "Number of statistically independent steps N taken by the walker, a dimensionless positive count. It is the sole driver of the sqrt-growth: RMS displacement scales as sqrt(N). For a fixed time-per-step tau it equals elapsed time t/tau, linking it to the diffusive law \u003cr^2\u003e proportional to t.",
+        "canonical_names": [
+          "number of steps N",
+          "step count",
+          "walk length"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the elapsed time t (it is t/tau)",
+          "not the spatial dimension d",
+          "not the displacement itself",
+          "not a continuous time variable (integer step count)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000000000000000,
+          "note": "positive integer step count"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000000,
+          "note": "N=0 gives zero displacement; very large N still valid"
+        },
+        "invalid_conditions": [
+          "negative n_steps (sqrt undefined)",
+          "non-finite n_steps"
+        ]
+      },
+      "step_length": {
+        "precise_description": "Length ell of each individual step, in metres (or the mean free path, lattice spacing, or polymer Kuhn segment length in the corresponding application). It sets the overall scale: RMS displacement is linearly proportional to ell, and ell^2 fixes the diffusion coefficient via D = ell^2/(2*d*tau).",
+        "canonical_names": [
+          "step length ell",
+          "mean free path",
+          "Kuhn segment length",
+          "lattice spacing"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the total displacement (that is ell*sqrt(N))",
+          "not the mean-square displacement ell^2*N",
+          "not the persistence length of a correlated walk",
+          "not the diffusion coefficient"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative length in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000000000000000,
+          "note": "any positive scale valid; zero gives zero displacement"
+        },
+        "invalid_conditions": [
+          "negative step_length (unphysical length)",
+          "non-finite step_length"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Assumes an unbiased, memoryless Markov walk with identical fixed step magnitude and isotropic uniform directions (no drift, no excluded volume, no step-length distribution, no persistence/correlation).",
+        "binding": "hard",
+        "variables_bound": [
+          "n_steps",
+          "step_length"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an ideal unbiased isotropic uncorrelated random walk (no drift, no excluded volume, no persistence)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Cross terms vanish in expectation so \u003cr^2\u003e=N*ell^2; the formula is exact in expectation and the displacement distribution becomes Gaussian for large N by the central limit theorem.",
+        "binding": "soft",
+        "variables_bound": [
+          "n_steps"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer rely on the CLT / large-N Gaussian diffusive scaling rather than ballistic scaling? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both arguments must be non-negative for the square root and physical length to be defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "n_steps",
+          "step_length"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "n_steps \u003e= 0 and step_length \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "n_steps=0 returns zero displacement",
+      "step_length=0 returns zero regardless of N",
+      "negative n_steps yields NaN from sqrt",
+      "grows sub-linearly (sqrt(N)) reflecting diffusive, not ballistic, motion",
+      "for N=1 the RMS displacement equals exactly ell"
+    ]
+  },
+  {
+    "function_name": "band_structure_eigenvalue",
+    "function_context": "Computes the electronic band energies E_n(k) at one crystal momentum k by diagonalizing the Hermitian Bloch Hamiltonian matrix H(k) and returning its ascending real eigenvalues.",
+    "params": {
+      "H_matrix": {
+        "precise_description": "The Bloch Hamiltonian H(k) at a fixed crystal momentum, supplied as a Hermitian N x N matrix whose entries are the single-particle matrix elements \u003ca|H(k)|b\u003e in the chosen N-orbital or N-plane-wave basis; physically the DFT Kohn-Sham or model effective Hamiltonian. Its energy units (eV here) set the units of the returned eigenvalues. An orthonormal basis (overlap S = I) is assumed.",
+        "canonical_names": [
+          "Bloch Hamiltonian H(k)",
+          "Kohn-Sham Hamiltonian matrix",
+          "tight-binding Hamiltonian"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the overlap matrix S (assumed identity here)",
+          "not the density matrix or Green function",
+          "not the real-space Hamiltonian (this is the k-resolved Bloch matrix)",
+          "not the eigenvectors/Bloch states (those are not returned)",
+          "not a non-Hermitian matrix"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "Hermitian matrix with finite eV-scale entries"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "large energy scales (Hartree, deep core states) valid"
+        },
+        "invalid_conditions": [
+          "non-Hermitian matrix (eigvalsh uses only one triangle, silently ignoring asymmetry)",
+          "non-square matrix",
+          "non-finite entries"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "H(k) must be Hermitian so that eigenvalues are real and eigenvectors orthogonal; np.linalg.eigvalsh assumes this and uses only one triangle.",
+        "binding": "hard",
+        "variables_bound": [
+          "H_matrix"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the input matrix is Hermitian (real symmetric or complex Hermitian)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The basis is orthonormal (overlap S = I); otherwise the generalized eigenproblem H psi = E S psi must first be reduced (e.g. Lowdin orthogonalization).",
+        "binding": "hard",
+        "variables_bound": [
+          "H_matrix"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an orthonormal basis (S=I) rather than solving a generalized eigenproblem? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Single-particle (Kohn-Sham / mean-field / tight-binding) picture for a periodic crystal at a fixed k; many-body and self-consistency effects are external to this diagonalization.",
+        "binding": "soft",
+        "variables_bound": [
+          "H_matrix"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the eigenvalues as single-particle band energies at a fixed k (not many-body excitation energies)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "a 1x1 matrix returns its single scalar entry as the lone band energy",
+      "degenerate eigenvalues are returned as repeated equal entries (band touchings/crossings)",
+      "eigenvalues always returned in ascending order regardless of band labeling",
+      "a non-Hermitian input is silently symmetrized by using one triangle, possibly giving wrong energies",
+      "non-finite entries propagate to NaN eigenvalues"
+    ]
+  },
+  {
+    "function_name": "fermi_surface_from_eigenvalues",
+    "function_context": "At one Brillouin-zone wavevector, returns the band indices n whose dispersion brackets the Fermi energy, detected by a sign change of (E_{n-1}-E_F)(E_n-E_F) between adjacent ascending band eigenvalues.",
+    "params": {
+      "E_F": {
+        "precise_description": "Fermi energy (T=0 chemical potential) in joules, the reference level separating occupied from unoccupied states, fixed globally by electron count through band filling. The routine compares every band energy at this k to this single scalar and flags bands whose neighbors lie on opposite sides of it; sweeping E_F (rigid-band doping) changes which bands are reported.",
+        "canonical_names": [
+          "Fermi energy E_F",
+          "chemical potential at T=0",
+          "Fermi level"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not a single band energy E_n(k)",
+          "not the finite-temperature chemical potential mu(T)",
+          "not the band gap or band edge",
+          "not the work function",
+          "not a Fermi wavevector or Fermi velocity"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "energy in joules; eV-scale values ~1.6e-19 J"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-12,
+          "note": "deep core or high-energy levels in joules"
+        },
+        "invalid_conditions": [
+          "non-finite E_F",
+          "units inconsistent with eigenvalues_k"
+        ]
+      },
+      "eigenvalues_k": {
+        "precise_description": "Sequence of band eigenenergies E_n(k) at one fixed reciprocal-space wavevector k, indexed by band number n and conventionally ordered ascending in energy (the band-structure spectrum from a DFT, tight-binding, or model Hamiltonian diagonalization). Enters through consecutive differences E_n - E_F, so its ordering defines which adjacent index pairs are tested. Units (J) must match E_F.",
+        "canonical_names": [
+          "band eigenvalues E_n(k)",
+          "Kohn-Sham band energies",
+          "band-structure spectrum at k"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the eigenvalues at all k (this is a single k-point spectrum)",
+          "not the density of states",
+          "not the Fermi energy itself",
+          "not occupation numbers",
+          "not energies in eV unless consistent with E_F's joules"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "ascending energies in joules"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-12,
+          "note": "wide spectra including core states in joules"
+        },
+        "invalid_conditions": [
+          "unsorted (non-ascending) sequence breaks the adjacent-pair logic",
+          "fewer than 2 entries gives no pairs to test",
+          "non-finite entries",
+          "units mismatched with E_F"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The band eigenvalues must be sorted ascending in band index so that consecutive differences correspond to adjacent bands; the sign-change test relies on this ordering.",
+        "binding": "hard",
+        "variables_bound": [
+          "eigenvalues_k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the band eigenvalues are sorted ascending in energy at the k-point? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "E_F and eigenvalues_k must be expressed in identical energy units (joules here, or both eV) for the comparison to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_F",
+          "eigenvalues_k"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer require E_F and the eigenvalues to share the same energy unit? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Detects metallic Fermi-surface crossings via a strict sign change at a single k; a band exactly touching E_F (product == 0) is not flagged, and a true Fermi surface requires sweeping a dense k-mesh.",
+        "binding": "soft",
+        "variables_bound": [
+          "eigenvalues_k",
+          "E_F"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat this as a per-k membership test requiring a k-mesh sweep to reconstruct the full Fermi surface? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "empty list when no adjacent band pair straddles E_F (insulator/semiconductor gap at this k)",
+      "a band exactly equal to E_F gives product = 0 (not strictly \u003c 0) and is not flagged",
+      "fewer than 2 eigenvalues returns an empty list (no pairs)",
+      "multiple crossings (several bands cut E_F) return several indices in a metal",
+      "the n=0 band is never reported because the loop starts comparisons at n\u003e0"
+    ]
+  }
+]

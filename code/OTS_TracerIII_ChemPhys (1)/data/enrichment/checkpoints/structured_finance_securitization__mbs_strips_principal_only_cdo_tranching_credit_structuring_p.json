@@ -1,0 +1,887 @@
+[
+  {
+    "function_name": "po_strip_value",
+    "function_context": "Computes the present value of a principal-only (PO) MBS strip by summing the product of each period's principal-only cash flow and its corresponding discount factor, consistent with standard MBS strip valuation where PO strips receive only principal payments (scheduled amortization plus prepayments) with no interest component.",
+    "params": {
+      "discount_factors": {
+        "precise_description": "An array of discount factors, one per cash flow period, where each element represents the present value of $1 received at that period. These are typically derived from the zero-coupon yield curve or a term structure model, computed as DF_t = 1/(1+r_t)^t for discrete compounding or DF_t = exp(-r_t * t) for continuous compounding. Each discount factor corresponds positionally to the same-indexed principal cash flow.",
+        "canonical_names": [
+          "discount factor",
+          "present value factor",
+          "zero-coupon bond price"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a yield or interest rate (which would need to be converted to a discount factor)",
+          "not a spread (OAS or Z-spread)",
+          "not a single scalar discount rate applied uniformly",
+          "not a coupon rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Discount factors are between 0 and 1 for positive interest rate environments"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Very low discount factors correspond to very long maturities or very high rates; DF=1 corresponds to t=0"
+        },
+        "invalid_conditions": [
+          "Negative discount factors",
+          "Array length does not match principal_cashflows length",
+          "NaN or infinite values"
+        ]
+      },
+      "principal_cashflows": {
+        "precise_description": "An array of principal-only cash flows per period for an MBS PO strip. Each element represents the total principal received in that period, which includes both scheduled amortization and any prepayments of principal. PO strips receive no interest payments; all cash flows are purely principal returns. As described in Fabozzi's MBS analysis, these cash flows depend on the prepayment speed assumption (e.g., CPR/PSA) and the amortization schedule of the underlying mortgage pool.",
+        "canonical_names": [
+          "principal-only cash flow",
+          "PO strip cash flow",
+          "principal payment"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not interest-only (IO) cash flows which represent coupon/interest payments only",
+          "not total mortgage cash flows (which include both principal and interest)",
+          "not the outstanding principal balance (which is a stock, not a flow)",
+          "not net loss amounts"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Principal cash flows are non-negative; upper bound depends on pool size"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero cash flows in early periods possible if there is a lockout; large cash flows possible with high prepayment speeds"
+        },
+        "invalid_conditions": [
+          "Negative principal cash flows",
+          "Array length does not match discount_factors length"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The discount_factors and principal_cashflows arrays must have the same length, as each discount factor is applied element-wise to the corresponding period's principal cash flow.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors",
+          "principal_cashflows"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This valuation applies only to the PO strip of an MBS, which receives all principal payments but no interest. The IO strip valuation would use interest-only cash flows instead.",
+        "binding": "hard",
+        "variables_bound": [
+          "principal_cashflows"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The discount factors implicitly embed the compounding convention and day count. The function is agnostic to whether continuous or discrete compounding was used to derive them.",
+        "binding": "soft",
+        "variables_bound": [
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Principal cash flows are model-dependent: they require assumptions about prepayment speeds (CPR, PSA, or model-generated) and default rates (CDR, SDA) to generate the cash flow vector.",
+        "binding": "hard",
+        "variables_bound": [
+          "principal_cashflows"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all principal_cashflows are zero (e.g., fully defaulted pool with zero recovery), PV_PO = 0.",
+      "If all discount_factors are 1.0 (zero interest rates), PV_PO equals the undiscounted sum of principal cash flows.",
+      "If arrays are empty, np.sum returns 0.0.",
+      "Very large prepayment speeds concentrate cash flows in early periods, increasing PV_PO when the yield curve is upward-sloping."
+    ]
+  },
+  {
+    "function_name": "cdo_tranche_loss",
+    "function_context": "Computes the loss absorbed by a specific CDO tranche using the standard tranche loss allocation formula where losses are first absorbed by the most junior tranche and allocated upward through the capital structure, consistent with the CDO tranching mechanics described in Hull and the Interest Rate Modeling textbook where tranche loss = min(max(PoolLoss - AttachmentPoint, 0), DetachmentPoint - AttachmentPoint).",
+    "params": {
+      "attachment_point": {
+        "precise_description": "The lower attachment point of the CDO tranche, expressed as a decimal fraction of the total portfolio notional. This defines the level of cumulative portfolio losses at which the tranche begins to absorb losses. For example, for the CDX IG mezzanine tranche with attachment points 3% and 7%, the attachment_point is 0.03. As described in the Interest Rate Modeling textbook (Eq. 14.39), this corresponds to P_D^i, the lower bound percentage for the i-th tranche.",
+        "canonical_names": [
+          "attachment point",
+          "lower attachment point",
+          "tranche attachment level",
+          "subordination level"
+        ],
+        "source_type": "contractual",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the detachment point (which is the upper bound where the tranche is fully exhausted)",
+          "not the tranche thickness (which is detachment minus attachment)",
+          "not the credit enhancement level of a different tranche",
+          "not a probability of default"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Expressed as a fraction of total portfolio notional; 0 for equity tranche"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.99,
+          "note": "Attachment point of 0 is the equity tranche; very high attachment points represent super-senior tranches"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Greater than or equal to detachment_point",
+          "Greater than 1"
+        ]
+      },
+      "detachment_point": {
+        "precise_description": "The upper detachment point of the CDO tranche, expressed as a decimal fraction of the total portfolio notional. This defines the level of cumulative portfolio losses at which the tranche is fully wiped out. For example, for the CDX IG mezzanine tranche with attachment points 3% and 7%, the detachment_point is 0.07. As described in the Interest Rate Modeling textbook (Eq. 14.39), this corresponds to P_U^i, the upper bound percentage for the i-th tranche.",
+        "canonical_names": [
+          "detachment point",
+          "upper attachment point",
+          "tranche exhaustion point"
+        ],
+        "source_type": "contractual",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the attachment point (which is the lower bound)",
+          "not the tranche notional in dollar terms",
+          "not the total portfolio loss",
+          "not the tranche width alone"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Must be strictly greater than attachment_point; 1.0 for the most senior tranche (super-senior)"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Detachment of 1.0 means the tranche absorbs all remaining losses above its attachment"
+        },
+        "invalid_conditions": [
+          "Less than or equal to attachment_point",
+          "Greater than 1",
+          "Negative values"
+        ]
+      },
+      "pool_loss": {
+        "precise_description": "The total cumulative loss on the underlying CDO reference portfolio, expressed as a fraction of the total portfolio notional (or in the same units as the attachment/detachment points). This represents the aggregate credit losses across all names in the portfolio. Can be a scalar for a single scenario or an array for multiple scenarios or time steps. In the textbook notation, this relates to 1 - DP(T_j) where DP is the total outstanding notional percentage.",
+        "canonical_names": [
+          "portfolio loss",
+          "pool loss",
+          "cumulative portfolio loss",
+          "total tranche loss input"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the tranche-specific loss (which is the output of this function)",
+          "not the loss severity on individual loans",
+          "not the default rate (which must be multiplied by LGD to get loss)",
+          "not the expected loss (which is probability-weighted)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "0 means no losses; 1 means total portfolio wipeout (100% loss)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Pool loss of 0 is no-default scenario; pool loss of 1 is catastrophic total loss"
+        },
+        "invalid_conditions": [
+          "Negative pool loss values (losses cannot be negative in this context)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "attachment_point \u003c detachment_point must hold; the tranche thickness (detachment_point - attachment_point) defines the maximum loss the tranche can absorb.",
+        "binding": "hard",
+        "variables_bound": [
+          "attachment_point",
+          "detachment_point"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The tranche loss is bounded: 0 ≤ tranche_loss ≤ (detachment_point - attachment_point). The tranche absorbs no loss until pool_loss exceeds attachment_point, and is fully exhausted when pool_loss reaches detachment_point.",
+        "binding": "hard",
+        "variables_bound": [
+          "attachment_point",
+          "detachment_point",
+          "pool_loss"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "All three parameters must be in the same units — either all as fractions of notional (decimals) or all in absolute dollar amounts. Standard CDO convention uses fractions (e.g., 0.03 for 3%).",
+        "binding": "hard",
+        "variables_bound": [
+          "attachment_point",
+          "detachment_point",
+          "pool_loss"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This formula applies to standard synthetic and cash CDO tranches where losses are allocated sequentially from the most junior tranche upward, consistent with the waterfall structure described in the textbook for CDX IG and iTraxx IG.",
+        "binding": "hard",
+        "variables_bound": [
+          "attachment_point",
+          "detachment_point",
+          "pool_loss"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When pool_loss = 0, tranche loss = 0 for all tranches.",
+      "When pool_loss ≤ attachment_point, tranche loss = 0 (losses have not reached this tranche).",
+      "When pool_loss ≥ detachment_point, tranche loss = detachment_point - attachment_point (tranche is fully wiped out).",
+      "For the equity tranche (attachment_point = 0), tranche loss = min(pool_loss, detachment_point), meaning it absorbs first losses dollar-for-dollar.",
+      "If pool_loss is an array, the function returns an array of the same shape with element-wise tranche losses."
+    ]
+  },
+  {
+    "function_name": "default_rate",
+    "function_context": "Computes the default rate of a loan pool as the ratio of the dollar amount of defaults in a period to the pool balance, which can represent either the conditional default rate (CDR-related monthly computation) or a simple period default rate depending on whether the balance is the beginning-of-period outstanding balance or the original balance, consistent with Fabozzi's definition where CDR is the annualized proportion of newly defaulted unpaid principal balance relative to the pool's outstanding balance.",
+    "params": {
+      "balance": {
+        "precise_description": "The pool balance used as the denominator in the default rate calculation. This may be the current outstanding unpaid principal balance (UPB) at the beginning of the period (yielding a conditional/periodic default rate) or the original pool balance at issuance (yielding a cumulative-style default rate). Per Fabozzi, for the conditional default rate, this should be the unpaid balance of the pool before scheduled principal payment at the beginning of the month.",
+        "canonical_names": [
+          "pool balance",
+          "outstanding principal balance",
+          "UPB",
+          "beginning-of-period balance"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the defaulted balance (which is the numerator)",
+          "not the original pool balance unless computing a cumulative-style metric",
+          "not the tranche balance (which is specific to a single bond in the structure)",
+          "not the recovery amount"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be positive to avoid division by zero; upper bound depends on pool size"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "note": "Very small balances near pool runoff can produce volatile default rates"
+        },
+        "invalid_conditions": [
+          "Zero balance (division by zero)",
+          "Negative balance"
+        ]
+      },
+      "defaults": {
+        "precise_description": "The dollar amount of newly defaulted loan balances in the measurement period. This represents the unpaid principal balance of loans that transitioned to default status during the period. Per Fabozzi's definition of CDR, this is the unpaid principal balance of newly defaulted loans over the course of a month, before any recovery or loss severity is applied.",
+        "canonical_names": [
+          "default amount",
+          "defaulted balance",
+          "new defaults",
+          "period defaults"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the net loss (which is defaults minus recoveries)",
+          "not the loss severity (which is a ratio)",
+          "not the cumulative defaults (which is the running total)",
+          "not the delinquent balance (delinquent loans have not yet defaulted)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; cannot exceed the pool balance"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero defaults in a period is normal for performing pools; defaults approaching balance indicates catastrophic pool failure"
+        },
+        "invalid_conditions": [
+          "Negative defaults",
+          "Defaults exceeding balance (would imply default rate \u003e 100%)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "defaults ≤ balance must hold, as the defaulted amount cannot exceed the outstanding pool balance. The resulting default rate is bounded between 0 and 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "defaults",
+          "balance"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This function computes a periodic (e.g., monthly) default rate. To obtain the annualized CDR, the monthly default rate (MDR) must be annualized: CDR = 1 - (1 - MDR)^12, per Fabozzi's convention.",
+        "binding": "soft",
+        "variables_bound": [
+          "defaults",
+          "balance"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both defaults and balance must be in the same currency units and refer to the same pool and time period.",
+        "binding": "hard",
+        "variables_bound": [
+          "defaults",
+          "balance"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If defaults = 0, default rate = 0 (no defaults in the period).",
+      "If defaults = balance, default rate = 1.0 (entire pool defaulted).",
+      "If balance is very small (near pool runoff), the default rate can be very volatile even with small default amounts.",
+      "Division by zero if balance = 0."
+    ]
+  },
+  {
+    "function_name": "cumulative_net_loss",
+    "function_context": "Computes the cumulative net loss (CNL) ratio for a securitized pool, defined as the total cumulative net charge-offs since pool inception divided by the original pool balance at securitization, which is a key ABS performance metric used to assess lifetime credit performance and compare against rating agency loss expectations.",
+    "params": {
+      "cumulative_net_charge_offs": {
+        "precise_description": "The total cumulative net charge-offs (gross charge-offs minus recoveries) realized on the securitized pool from inception through the measurement date. This represents the aggregate dollar amount of principal that has been permanently lost after all recovery efforts. Net charge-offs are the realized losses after liquidation proceeds have been credited back.",
+        "canonical_names": [
+          "cumulative net charge-offs",
+          "cumulative net losses",
+          "realized losses",
+          "cumulative write-offs net of recoveries"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not gross charge-offs (which do not subtract recoveries)",
+          "not the period net loss (which is for a single period, not cumulative)",
+          "not the expected loss (which is forward-looking)",
+          "not the loss severity rate (which is a ratio per defaulted loan)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; bounded by original_balance in practice"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero indicates no realized losses; values approaching original_balance indicate near-total pool loss"
+        },
+        "invalid_conditions": [
+          "Negative values (would imply net recoveries exceed charge-offs, which is theoretically possible but would indicate a different metric)"
+        ]
+      },
+      "original_balance": {
+        "precise_description": "The original aggregate principal balance of the securitized pool at the time of issuance (closing date). This is a fixed reference point that does not change over the life of the deal, used as the denominator to normalize cumulative losses for comparability across pools of different sizes. This is the same as the original pool balance referenced in Fabozzi's coverage ratio analysis.",
+        "canonical_names": [
+          "original pool balance",
+          "original collateral balance",
+          "initial pool balance",
+          "cutoff date balance"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the current outstanding pool balance (which declines over time due to amortization, prepayments, and losses)",
+          "not the tranche balance",
+          "not the original deal size (which may differ if there are prefunding periods)",
+          "not the liquidation balance"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be positive; represents the total initial pool size"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "note": "Typical ABS pools range from millions to billions"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "cumulative_net_charge_offs ≤ original_balance, as total losses cannot exceed the original pool principal. The CNL ratio is bounded between 0 and 1.",
+        "binding": "hard",
+        "variables_bound": [
+          "cumulative_net_charge_offs",
+          "original_balance"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "CNL is a cumulative metric that monotonically increases (or stays flat) over time, as realized losses accumulate. It is commonly tracked against vintage loss curves and rating agency projections.",
+        "binding": "soft",
+        "variables_bound": [
+          "cumulative_net_charge_offs"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The original_balance is fixed at the securitization cutoff date and does not change, unlike the current pool balance which declines over time.",
+        "binding": "hard",
+        "variables_bound": [
+          "original_balance"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If cumulative_net_charge_offs = 0, CNL = 0 (no losses realized yet, typical for new deals).",
+      "If cumulative_net_charge_offs = original_balance, CNL = 1.0 (total pool wipeout).",
+      "Division by zero if original_balance = 0.",
+      "CNL should be monotonically non-decreasing over time for a given pool."
+    ]
+  },
+  {
+    "function_name": "oc_trigger",
+    "function_context": "Evaluates whether an overcollateralization (OC) trigger in a structured finance transaction has been breached, returning True if the current OC ratio falls below the contractually specified trigger threshold, which per Fabozzi's discussion of private-label MBS triggers dictates cash flow redistribution within the waterfall (e.g., redirecting cash flows from junior to senior tranches or trapping excess spread).",
+    "params": {
+      "oc_ratio": {
+        "precise_description": "The current overcollateralization ratio, defined as the ratio of the outstanding collateral balance to the outstanding note (tranche) balance(s) that the OC test protects. An OC ratio above 1.0 indicates that collateral exceeds liabilities, providing a cushion against losses. This is a dynamic metric that changes each period as the collateral pool amortizes, prepays, and absorbs losses.",
+        "canonical_names": [
+          "overcollateralization ratio",
+          "OC ratio",
+          "OC level",
+          "overcollateralization percentage"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the credit enhancement percentage (which may include other forms like excess spread and subordination)",
+          "not the pool factor (which is current balance / original balance)",
+          "not the coverage ratio as defined in Fabozzi's Table 3 (which is current CE / expected losses)",
+          "not the loan-to-value ratio"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Typically above 1.0 for healthy deals; can fall below 1.0 if losses erode collateral below note balances"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "OC ratios well above 1.0 indicate strong credit support; ratios below 1.0 indicate undercollateralization"
+        },
+        "invalid_conditions": [
+          "Negative OC ratio (collateral balance cannot be negative)"
+        ]
+      },
+      "trigger_level": {
+        "precise_description": "The contractually specified overcollateralization trigger threshold. If the OC ratio falls below this level, the trigger is breached, typically causing a redirection of cash flows in the waterfall — for example, diverting excess spread or principal payments to accelerate senior tranche paydown (turbo amortization) rather than releasing them to junior tranches or the residual holder. This threshold is set at deal inception in the transaction documents.",
+        "canonical_names": [
+          "OC trigger level",
+          "OC trigger threshold",
+          "overcollateralization test level",
+          "OC target"
+        ],
+        "source_type": "contractual",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the current OC ratio (which is the observed value being tested)",
+          "not the IC (interest coverage) trigger level",
+          "not the delinquency trigger level",
+          "not the cumulative loss trigger level"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 2,
+          "note": "Typically set above 1.0 to maintain a cushion; exact level depends on deal structure"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 3,
+          "note": "Some deals may have unusually high or low trigger levels depending on asset class and rating requirements"
+        },
+        "invalid_conditions": [
+          "Negative trigger level",
+          "Zero trigger level (would never be breached)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "OC triggers are structural features of ABS and CDO transactions that govern cash flow waterfall mechanics. When breached, they typically redirect cash flows to protect senior tranches, as described in Fabozzi's discussion of triggers that dictate cash flow distributions within individual transactions.",
+        "binding": "hard",
+        "variables_bound": [
+          "oc_ratio",
+          "trigger_level"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The trigger is breached when oc_ratio \u003c trigger_level (strict inequality). A ratio exactly equal to the trigger level is NOT considered breached in this implementation.",
+        "binding": "hard",
+        "variables_bound": [
+          "oc_ratio",
+          "trigger_level"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Once an OC trigger is breached, the deal typically enters a 'turbo' or 'sequential pay' mode. The trigger may need to be cured (OC ratio restored above the trigger level) before normal waterfall distributions resume.",
+        "binding": "soft",
+        "variables_bound": [
+          "oc_ratio",
+          "trigger_level"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If oc_ratio exactly equals trigger_level, the trigger is NOT breached (strict less-than comparison).",
+      "If oc_ratio = 0 (total collateral loss), the trigger is always breached for any positive trigger_level.",
+      "If trigger_level = 0, the trigger is never breached (no meaningful test).",
+      "Boolean output: returns True (breached) or False (not breached), no intermediate values."
+    ]
+  },
+  {
+    "function_name": "abs_pool_factor",
+    "function_context": "Computes the ABS pool factor, which is the fraction of the original pool balance that remains outstanding at a given point in time, reflecting the combined effects of scheduled amortization, prepayments, defaults, and losses on the collateral pool, analogous to the bond factor concept used in MBS analysis as shown in Fabozzi's Table 2 where the bond factor at 150% PSA declines from 1.0 over the life of the pool.",
+    "params": {
+      "current_pool_balance": {
+        "precise_description": "The current outstanding unpaid principal balance (UPB) of the ABS collateral pool at the measurement date (time t). This balance reflects reductions from scheduled amortization, voluntary prepayments, involuntary prepayments (defaults/liquidations), and any losses that have been realized. It represents the remaining principal that borrowers in the pool still owe.",
+        "canonical_names": [
+          "current pool balance",
+          "current UPB",
+          "outstanding principal balance",
+          "remaining pool balance"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the original pool balance (which is the denominator and is fixed at issuance)",
+          "not the tranche balance (which is specific to a single bond class)",
+          "not the collateral market value (which reflects price changes)",
+          "not the cumulative principal paid (which is the complement)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; bounded above by original_pool_balance; zero when pool is fully paid down or written off"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero indicates complete pool runoff; values very close to original indicate a new or slow-paying pool"
+        },
+        "invalid_conditions": [
+          "Negative balance",
+          "Exceeds original_pool_balance (would imply pool factor \u003e 1)"
+        ]
+      },
+      "original_pool_balance": {
+        "precise_description": "The original aggregate principal balance of the ABS collateral pool at the securitization cutoff date (issuance). This is a fixed reference value that does not change over the life of the transaction and serves as the normalization denominator for the pool factor calculation. It is the same original balance concept used in CNL calculations and Fabozzi's SDA default calculations.",
+        "canonical_names": [
+          "original pool balance",
+          "initial pool balance",
+          "cutoff date balance",
+          "original face value"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the current pool balance (which declines over time)",
+          "not the original deal size including prefunding",
+          "not the tranche original face",
+          "not the par value of the securities issued"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "note": "Typical ABS pools range from millions to billions of dollars"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "current_pool_balance ≤ original_pool_balance, so the pool factor is bounded between 0 and 1. A pool factor \u003e 1 would indicate an error.",
+        "binding": "hard",
+        "variables_bound": [
+          "current_pool_balance",
+          "original_pool_balance"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The pool factor is monotonically non-increasing over time for amortizing pools (absent any additions to the pool in revolving structures). It starts at 1.0 at issuance and declines toward 0.",
+        "binding": "soft",
+        "variables_bound": [
+          "current_pool_balance",
+          "original_pool_balance"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both balances must be in the same currency and refer to the same collateral pool.",
+        "binding": "hard",
+        "variables_bound": [
+          "current_pool_balance",
+          "original_pool_balance"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If current_pool_balance = original_pool_balance, pool factor = 1.0 (no paydown yet, typically at issuance).",
+      "If current_pool_balance = 0, pool factor = 0.0 (pool fully paid down or written off).",
+      "Division by zero if original_pool_balance = 0.",
+      "For revolving ABS structures, the pool factor may temporarily remain at or near 1.0 during the revolving period."
+    ]
+  },
+  {
+    "function_name": "severity",
+    "function_context": "Computes the loss severity rate (synonymous with Loss Given Default, LGD) as the ratio of net loss to defaulted balance, measuring the proportion of a defaulted loan's principal that is permanently lost after all recovery efforts, consistent with Fabozzi's definition where loss severity rate = 1 - (Liquidation Proceeds / Liquidation Balance).",
+    "params": {
+      "defaulted_balance": {
+        "precise_description": "The outstanding unpaid principal balance of the loan (or pool of loans) at the time of default, before any recovery or liquidation proceeds are applied. This is the total amount owed by the borrower at the point of default, which serves as the reference amount against which the net loss is measured. In Fabozzi's terminology, this corresponds to the 'Liquidation Balance' in the loss severity formula.",
+        "canonical_names": [
+          "defaulted balance",
+          "liquidation balance",
+          "default UPB",
+          "balance at default"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the net loss amount (which is the numerator)",
+          "not the original loan balance (which may differ due to amortization before default)",
+          "not the recovery amount (which is subtracted from defaulted balance to get net loss)",
+          "not the current pool balance (which includes performing loans)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "note": "Must be positive to avoid division by zero; represents the loan balance at default"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "note": "Can range from small individual loans to large commercial loans"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values"
+        ]
+      },
+      "net_loss": {
+        "precise_description": "The net dollar loss on the defaulted loan after all recovery efforts (liquidation proceeds, insurance claims, etc.) have been applied. Computed as the defaulted balance minus total recoveries (liquidation proceeds net of all transaction costs including legal fees, property maintenance, and selling costs). Per Fabozzi, net_loss = Liquidation Balance - Liquidation Proceeds, so severity = net_loss / defaulted_balance = 1 - (Liquidation Proceeds / Liquidation Balance).",
+        "canonical_names": [
+          "net loss",
+          "loss amount",
+          "realized loss",
+          "loss given default amount"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the gross loss (before recoveries)",
+          "not the recovery amount (which is the complement)",
+          "not the loss severity rate (which is the output ratio)",
+          "not the expected loss (which is probability-weighted)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; bounded above by defaulted_balance; zero means full recovery"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero net loss means 100% recovery; net loss equal to defaulted balance means 0% recovery (100% severity)"
+        },
+        "invalid_conditions": [
+          "Negative net loss (would imply recovery exceeds defaulted balance, which is possible in rare cases but indicates a different metric)",
+          "Net loss exceeding defaulted balance"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "0 ≤ net_loss ≤ defaulted_balance, so the severity ratio is bounded between 0 and 1 (0% to 100%). A severity of 0 means full recovery; a severity of 1 means total loss.",
+        "binding": "hard",
+        "variables_bound": [
+          "net_loss",
+          "defaulted_balance"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Loss severity is the complement of the recovery rate: severity = 1 - recovery_rate. The standard industry recovery rate assumption for corporate CDOs is 40% (per the textbook), implying a 60% severity.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_loss",
+          "defaulted_balance"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both net_loss and defaulted_balance must be in the same currency and refer to the same defaulted loan(s).",
+        "binding": "hard",
+        "variables_bound": [
+          "net_loss",
+          "defaulted_balance"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If net_loss = 0, severity = 0 (full recovery, no loss).",
+      "If net_loss = defaulted_balance, severity = 1.0 (total loss, zero recovery).",
+      "Division by zero if defaulted_balance = 0.",
+      "Per Fabozzi, typical residential mortgage loss severities range from 30% to 75% depending on market conditions and loan characteristics."
+    ]
+  },
+  {
+    "function_name": "turbo_amortization_amount",
+    "function_context": "Computes the turbo amortization amount available to accelerate senior tranche principal paydown in a securitization waterfall, defined as the residual cash flow after deducting all required fees and note interest from the total available cash, consistent with the structural mechanism described in Fabozzi where excess cash is redirected to senior tranches when OC or other triggers are breached.",
+    "params": {
+      "excess_cash": {
+        "precise_description": "The total available cash flow generated by the collateral pool in the current period, including all interest collections, principal collections, and any other cash inflows available for distribution through the waterfall. This is the gross cash available before any deductions for fees or note interest. Despite the parameter name 'excess_cash', the implementation treats this as the total cash inflow (not the residual after deductions), as fees and note_interest are subtracted within the function.",
+        "canonical_names": [
+          "total available cash",
+          "available funds",
+          "collections",
+          "waterfall cash inflow"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the net excess cash after fees and interest (which is the output)",
+          "not the excess spread (which is a rate, not a dollar amount)",
+          "not the principal collections alone (which exclude interest)",
+          "not the overcollateralization amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; represents total cash available for distribution"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero indicates no cash flow from collateral (e.g., complete pool default with no recovery)"
+        },
+        "invalid_conditions": [
+          "Negative values (cash flow cannot be negative in this context)"
+        ]
+      },
+      "fees": {
+        "precise_description": "The total fees due in the current period that are senior in the waterfall to note interest and principal payments. This typically includes servicing fees, trustee fees, administrative fees, and any other expenses that must be paid before noteholders receive any distributions. These are deducted first from available cash in the waterfall priority of payments.",
+        "canonical_names": [
+          "servicing fees",
+          "trustee fees",
+          "waterfall fees",
+          "senior expenses"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the note interest (which is a separate deduction)",
+          "not the turbo amount (which is the output)",
+          "not the excess spread",
+          "not the loss amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; typically a small fraction of the outstanding pool balance"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero fees possible in simplified models; very high fees could consume all available cash"
+        },
+        "invalid_conditions": [
+          "Negative fees"
+        ]
+      },
+      "note_interest": {
+        "precise_description": "The total note interest (coupon interest) due on all outstanding tranches in the current period. This is the aggregate interest payment obligation across all note classes in the securitization structure. In the waterfall, note interest is typically paid after fees but before any principal distributions or turbo amortization. The turbo amount is the residual after both fees and note interest are satisfied.",
+        "canonical_names": [
+          "note interest",
+          "tranche coupon interest",
+          "bond interest",
+          "interest due on notes"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the WAC (weighted average coupon rate, which is a rate not a dollar amount)",
+          "not the excess spread (which is the difference between collateral yield and note coupon)",
+          "not the fees (which are a separate waterfall item)",
+          "not the principal payment"
+        ],
+        "valid_range": {
+          "min": 0,
+          "note": "Non-negative; determined by outstanding tranche balances and coupon rates"
+        },
+        "edge_range": {
+          "min": 0,
+          "note": "Zero if all tranches have been paid down; can be large for high-coupon or large deals"
+        },
+        "invalid_conditions": [
+          "Negative note interest"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The turbo amount is floored at zero: max(excess_cash - fees - note_interest, 0). If fees and note interest exceed available cash, the turbo amount is zero (and there may be a shortfall on fees or interest).",
+        "binding": "hard",
+        "variables_bound": [
+          "excess_cash",
+          "fees",
+          "note_interest"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The waterfall priority is: fees first, then note interest, then turbo principal. This function assumes fees and note_interest have already been determined and computes only the residual available for turbo amortization.",
+        "binding": "hard",
+        "variables_bound": [
+          "excess_cash",
+          "fees",
+          "note_interest"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Turbo amortization is typically activated when an OC trigger or other performance trigger is breached. Under normal (non-triggered) conditions, the excess cash might instead flow to junior tranches, the residual holder, or be released as excess spread.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "excess_cash",
+          "fees",
+          "note_interest"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Turbo amortization is a structural feature of ABS and CLO transactions designed to accelerate deleveraging and protect senior tranches during periods of collateral stress.",
+        "binding": "hard",
+        "variables_bound": [
+          "excess_cash",
+          "fees",
+          "note_interest"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If excess_cash = fees + note_interest, turbo amount = 0 (no residual cash for principal paydown).",
+      "If excess_cash \u003c fees + note_interest, turbo amount = 0 (shortfall on fees/interest; the function does not report the shortfall).",
+      "If fees = 0 and note_interest = 0, turbo amount = excess_cash (all cash goes to principal paydown).",
+      "If excess_cash = 0, turbo amount = 0 regardless of fees and note_interest."
+    ]
+  }
+]

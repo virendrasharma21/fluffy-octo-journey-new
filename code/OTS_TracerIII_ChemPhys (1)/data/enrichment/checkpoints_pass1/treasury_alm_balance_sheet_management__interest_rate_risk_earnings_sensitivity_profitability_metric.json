@@ -1,0 +1,567 @@
+[
+  {
+    "function_name": "nii_sensitivity",
+    "function_context": "Computes the change in net interest income (Delta NII) resulting from interest rate shifts across repricing buckets, using the standard earnings-at-risk gap analysis formula: Delta NII = Σ(Balance_i × Delta_Rate_i × Repricing_Fraction_i).",
+    "params": {
+      "balances": {
+        "precise_description": "Array of outstanding notional balances (in currency units) for each repricing time bucket. Each element represents the total principal amount of assets or liabilities that falls within a specific repricing maturity band (e.g., 0-1 month, 1-3 months, etc.) used in gap analysis.",
+        "canonical_names": [
+          "bucket balances",
+          "repricing gap balances",
+          "notional balances per bucket"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a single aggregate balance sheet total",
+          "not mark-to-market values of securities (these are book/notional balances)",
+          "not net gap amounts (these are gross balances before netting assets and liabilities)",
+          "not average earning assets used in NIM calculation"
+        ],
+        "valid_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Can be negative if representing net liability positions in a bucket; currency units"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "Very large balances possible for systemically important banks"
+        },
+        "invalid_conditions": [
+          "Array length differs from delta_rates or repricing_fractions",
+          "Contains NaN or infinite values"
+        ]
+      },
+      "delta_rates": {
+        "precise_description": "Array of assumed or scenario-based changes in interest rates (expressed as decimals, e.g., 0.01 for 100 bps) for each repricing bucket. These represent the parallel or non-parallel rate shock applied to each maturity band in an earnings sensitivity analysis.",
+        "canonical_names": [
+          "rate shock",
+          "interest rate change",
+          "delta rate per bucket",
+          "rate shift"
+        ],
+        "source_type": "assumed",
+        "economic_type": "array",
+        "is_not": [
+          "not the absolute level of interest rates",
+          "not the deposit beta-adjusted rate change (this is the raw rate shock before any pass-through adjustment)",
+          "not expressed in basis points (must be in decimal form)",
+          "not a single scalar rate change applied uniformly"
+        ],
+        "valid_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Typical stress scenarios range from -1000 bps to +1000 bps"
+        },
+        "edge_range": {
+          "min": -0.2,
+          "max": 0.2,
+          "note": "Extreme scenarios such as hyperinflationary environments"
+        },
+        "invalid_conditions": [
+          "Array length differs from balances or repricing_fractions",
+          "Contains NaN or infinite values"
+        ]
+      },
+      "repricing_fractions": {
+        "precise_description": "Array of fractions (between 0 and 1) representing the proportion of each bucket's balance that actually reprices within the analysis horizon. A fraction of 1.0 means the entire balance reprices; a fraction of 0.5 means only half the balance reprices (e.g., due to partial repricing, behavioral assumptions, or the bucket straddling the horizon boundary).",
+        "canonical_names": [
+          "repricing fraction",
+          "gap weight",
+          "repricing proportion",
+          "time-weighted repricing factor"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the deposit beta (which measures pass-through sensitivity of deposit rates to market rates)",
+          "not a discount factor",
+          "not a probability of default or prepayment rate",
+          "not the duration weight of the bucket"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Fraction of balance that reprices; 0 = no repricing, 1 = full repricing"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Exactly 0 for buckets beyond the analysis horizon; exactly 1 for fully repricing buckets"
+        },
+        "invalid_conditions": [
+          "Values outside [0, 1]",
+          "Array length differs from balances or delta_rates",
+          "Contains NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "All three input arrays (balances, delta_rates, repricing_fractions) must have the same length, corresponding to the same set of repricing time buckets.",
+        "binding": "hard",
+        "variables_bound": [
+          "balances",
+          "delta_rates",
+          "repricing_fractions"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The result represents a change in NII over the analysis horizon (typically 12 months). Positive delta_nii indicates an increase in earnings; negative indicates a decrease.",
+        "binding": "soft",
+        "variables_bound": [
+          "balances",
+          "delta_rates",
+          "repricing_fractions"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This is a static repricing gap approach that assumes no balance sheet growth, no optionality (prepayments, caps/floors), and linear rate sensitivity. It does not capture convexity or basis risk.",
+        "binding": "soft",
+        "variables_bound": [
+          "balances",
+          "delta_rates",
+          "repricing_fractions"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all delta_rates are zero, delta_nii is zero regardless of balances and repricing_fractions.",
+      "If all repricing_fractions are zero, delta_nii is zero (no repricing occurs within the horizon).",
+      "If balances contain both positive and negative values (assets and liabilities), the result captures the net gap effect.",
+      "Empty arrays produce a delta_nii of 0.0 (numpy sum of empty array)."
+    ]
+  },
+  {
+    "function_name": "net_interest_margin_nim",
+    "function_context": "Computes the Net Interest Margin (NIM) as the ratio of net interest income to average earning assets, a key bank profitability metric that measures the spread earned on interest-bearing activities as defined in standard banking analysis.",
+    "params": {
+      "average_earning_assets": {
+        "precise_description": "The average balance of interest-earning assets over the measurement period (typically one year or one quarter). Interest-earning assets include loans, investment securities, interest-bearing deposits at other banks, and federal funds sold. The average is typically computed as the mean of beginning and ending period balances, or as a daily/monthly average.",
+        "canonical_names": [
+          "average earning assets",
+          "average interest-earning assets",
+          "AEA"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "currency",
+        "is_not": [
+          "not total assets (which includes non-earning assets like cash, premises, and goodwill)",
+          "not risk-weighted assets used in capital adequacy ratios",
+          "not the point-in-time balance (it is an average over the period)",
+          "not total liabilities or total deposits"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000000000,
+          "note": "Must be strictly positive to avoid division by zero; in currency units"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000000,
+          "note": "Very small values possible for de novo banks; very large for global SIFIs"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero)",
+          "Negative values (economically meaningless for asset balances)",
+          "NaN or infinite"
+        ]
+      },
+      "net_interest_income_nii": {
+        "precise_description": "Net interest income (NII) for the measurement period, defined as total interest income earned on interest-bearing assets minus total interest expense paid on interest-bearing liabilities. This is the primary revenue driver for commercial banks and is reported on the income statement.",
+        "canonical_names": [
+          "net interest income",
+          "NII",
+          "net interest revenue"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not gross interest income (which excludes the deduction of interest expense)",
+          "not net income (which includes non-interest income, provisions, taxes, etc.)",
+          "not the change in NII (delta NII) from a rate shock scenario",
+          "not the interest rate spread (which is a rate, not a dollar amount)"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Can be negative if interest expense exceeds interest income; in currency units"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Negative NII is rare but possible in extreme inverted yield curve environments or for liability-heavy institutions"
+        },
+        "invalid_conditions": [
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "NIM is typically expressed as a decimal (e.g., 0.03 for 3%) and is annualized. If NII is for a quarter, it should be annualized before dividing by average earning assets, or average earning assets should correspond to the same period.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_interest_income_nii",
+          "average_earning_assets"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "average_earning_assets must be strictly positive to produce a valid result.",
+        "binding": "hard",
+        "variables_bound": [
+          "average_earning_assets"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "NIM is a banking-specific profitability metric. It applies to depository institutions and is not meaningful for non-bank financial firms that do not have a traditional lending/deposit business model.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_interest_income_nii",
+          "average_earning_assets"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If average_earning_assets approaches zero, NIM approaches positive or negative infinity (division by near-zero).",
+      "If net_interest_income_nii is zero, NIM is exactly zero.",
+      "Negative NIM indicates the bank's interest expense exceeds its interest income, which is economically distressed but mathematically valid."
+    ]
+  },
+  {
+    "function_name": "deposit_beta",
+    "function_context": "Estimates the deposit beta — the sensitivity of deposit rates to changes in a benchmark market rate — by fitting an OLS regression of period-over-period deposit rate changes on market rate changes, returning the slope coefficient.",
+    "params": {
+      "deposit_rate_changes": {
+        "precise_description": "Array of period-over-period changes in the deposit rate offered by the institution (expressed as decimals, e.g., 0.0025 for a 25 bps increase). Each element represents the first difference of the deposit rate between consecutive observation periods. This is the dependent variable (y) in the OLS regression.",
+        "canonical_names": [
+          "deposit rate change",
+          "change in deposit rate",
+          "delta deposit rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the level of the deposit rate (these are changes/first differences)",
+          "not the deposit spread over a benchmark",
+          "not the repricing fraction used in gap analysis",
+          "not the funding cost of the institution"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.05,
+          "note": "Typical period-over-period deposit rate changes in decimal form"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Extreme changes possible during rapid monetary policy shifts"
+        },
+        "invalid_conditions": [
+          "Array length differs from market_rate_changes",
+          "Fewer than 2 observations (OLS requires at least 2)",
+          "All values identical (zero variance in dependent variable)",
+          "Contains NaN or infinite values"
+        ]
+      },
+      "market_rate_changes": {
+        "precise_description": "Array of period-over-period changes in the benchmark market interest rate (e.g., Fed Funds rate, SOFR, or a Treasury rate) expressed as decimals. Each element represents the first difference of the market rate between consecutive observation periods. This is the independent variable (X) in the OLS regression, with a constant (intercept) added.",
+        "canonical_names": [
+          "market rate change",
+          "benchmark rate change",
+          "delta market rate",
+          "change in policy rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the level of the market rate (these are changes/first differences)",
+          "not the rate shock used in NII sensitivity analysis (those are hypothetical; these are historical observations)",
+          "not the deposit rate change (that is the dependent variable)",
+          "not a spread or margin"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.05,
+          "note": "Typical period-over-period market rate changes in decimal form"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 0.1,
+          "note": "Extreme changes during financial crises or emergency rate cuts"
+        },
+        "invalid_conditions": [
+          "Array length differs from deposit_rate_changes",
+          "All values identical (zero variance makes OLS slope undefined)",
+          "Fewer than 2 observations",
+          "Contains NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Both arrays must have the same length and at least 2 observations. The market_rate_changes array must have non-zero variance for the OLS slope to be well-defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "deposit_rate_changes",
+          "market_rate_changes"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A deposit beta of 1.0 means deposit rates move one-for-one with market rates (full pass-through). A beta of 0 means deposit rates are completely insensitive. Typical deposit betas for retail deposits range from 0.3 to 0.7; wholesale/institutional deposits are closer to 1.0.",
+        "binding": "soft",
+        "variables_bound": [
+          "deposit_rate_changes",
+          "market_rate_changes"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Deposit beta is regime-dependent: it tends to be asymmetric (higher in rising rate environments than falling rate environments) and may vary with the level of rates. This linear OLS model assumes a constant, symmetric beta.",
+        "binding": "soft",
+        "variables_bound": [
+          "deposit_rate_changes",
+          "market_rate_changes"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The OLS regression includes an intercept (constant term via sm.add_constant), so the model is: Δ(deposit rate) = α + β × Δ(market rate) + ε. The function returns β only.",
+        "binding": "hard",
+        "variables_bound": [
+          "deposit_rate_changes",
+          "market_rate_changes"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If market_rate_changes has zero variance (all identical values), OLS will fail or produce undefined/infinite slope.",
+      "If only 2 observations are provided, the regression is exactly identified with zero residual degrees of freedom.",
+      "If deposit_rate_changes are all zero while market_rate_changes vary, beta will be zero (deposits are completely insensitive).",
+      "Negative beta is mathematically possible but economically unusual — it would imply deposit rates move inversely to market rates."
+    ]
+  },
+  {
+    "function_name": "cumulative_liquidity_gap",
+    "function_context": "Computes the cumulative liquidity gap over successive time periods by taking the running cumulative sum of net cash flows (inflows minus outflows), a standard ALM metric used to identify funding shortfalls or surpluses across the maturity ladder.",
+    "params": {
+      "inflows": {
+        "precise_description": "Array of expected cash inflows per period in the liquidity maturity ladder. Each element represents the total cash expected to be received in that time bucket, including loan repayments, maturing investments, new deposit inflows, and other contractual or behavioral cash receipts. Expressed in currency units.",
+        "canonical_names": [
+          "cash inflows",
+          "contractual inflows",
+          "liquidity inflows"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not net cash flows (these are gross inflows before subtracting outflows)",
+          "not interest income (these are principal and total cash receipts)",
+          "not the balance of assets (these are flow amounts, not stock amounts)",
+          "not discounted present values (these are nominal cash flows)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Cash inflows are non-negative in currency units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Zero inflows in a period are valid; very large inflows for major maturities"
+        },
+        "invalid_conditions": [
+          "Array length differs from outflows",
+          "Contains NaN or infinite values",
+          "Negative values (inflows should be non-negative by convention)"
+        ]
+      },
+      "outflows": {
+        "precise_description": "Array of expected cash outflows per period in the liquidity maturity ladder. Each element represents the total cash expected to be paid out in that time bucket, including deposit withdrawals, maturing wholesale funding, loan disbursements, and other contractual or behavioral cash payments. Expressed in currency units.",
+        "canonical_names": [
+          "cash outflows",
+          "contractual outflows",
+          "liquidity outflows"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not net cash flows (these are gross outflows before netting against inflows)",
+          "not interest expense (these are total cash disbursements)",
+          "not the balance of liabilities (these are flow amounts, not stock amounts)",
+          "not stressed outflows as defined in LCR calculations (unless specifically calibrated as such)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Cash outflows are non-negative in currency units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Zero outflows in a period are valid; very large outflows for major funding maturities"
+        },
+        "invalid_conditions": [
+          "Array length differs from inflows",
+          "Contains NaN or infinite values",
+          "Negative values (outflows should be non-negative by convention)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Both arrays must have the same length, with each index corresponding to the same time period in the maturity ladder.",
+        "binding": "hard",
+        "variables_bound": [
+          "inflows",
+          "outflows"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The function returns an array of cumulative gaps, not a single scalar. A negative cumulative gap at any period indicates a cumulative funding shortfall up to that point; a positive value indicates a surplus.",
+        "binding": "hard",
+        "variables_bound": [
+          "inflows",
+          "outflows"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This is a standard ALM liquidity gap analysis tool. The time buckets typically correspond to overnight, 1 week, 1 month, 3 months, 6 months, 1 year, etc., as defined by the institution's liquidity risk framework.",
+        "binding": "soft",
+        "variables_bound": [
+          "inflows",
+          "outflows"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This is a static (contractual) liquidity gap unless the inflows and outflows have been adjusted for behavioral assumptions (e.g., deposit stickiness, loan prepayments). The function itself is agnostic to whether inputs are contractual or behavioral.",
+        "binding": "soft",
+        "variables_bound": [
+          "inflows",
+          "outflows"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If inflows equal outflows in every period, the cumulative gap is zero throughout.",
+      "If all inflows are zero, the cumulative gap is the negative cumulative sum of outflows (monotonically decreasing).",
+      "If all outflows are zero, the cumulative gap is the cumulative sum of inflows (monotonically increasing).",
+      "Empty arrays return an empty array.",
+      "A single period returns a one-element array equal to (inflow - outflow) for that period."
+    ]
+  },
+  {
+    "function_name": "funds_transfer_pricing_spread_v2",
+    "function_context": "Computes the funds transfer pricing (FTP) spread from the business unit's perspective as the difference between the customer rate and the internal transfer rate assigned by treasury, measuring the business unit's contribution margin on a transaction or product.",
+    "params": {
+      "customer_rate": {
+        "precise_description": "The interest rate charged to (for assets/loans) or paid by (for liabilities/deposits) the external customer, expressed as a decimal (e.g., 0.05 for 5%). For lending units, this is the loan rate; for deposit-gathering units, this is the deposit rate paid to the customer.",
+        "canonical_names": [
+          "customer rate",
+          "external rate",
+          "client rate",
+          "product rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the internal transfer rate set by treasury (that is the other parameter)",
+          "not the net interest margin (which is a ratio of NII to assets)",
+          "not a market benchmark rate like SOFR or LIBOR",
+          "not the FTP spread itself (which is the output)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Typically positive; negative rates possible in negative-rate environments"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 0.5,
+          "note": "Very high rates for subprime or emerging market lending; negative for certain European deposits"
+        },
+        "invalid_conditions": [
+          "NaN or infinite values"
+        ]
+      },
+      "internal_transfer_rate": {
+        "precise_description": "The internal funds transfer pricing rate assigned by the central treasury or ALM unit, representing the cost of funds (for asset-generating units) or the credit for funds provided (for deposit-gathering units). This rate is typically derived from the institution's marginal cost of funds curve, matched to the maturity and repricing characteristics of the product.",
+        "canonical_names": [
+          "internal transfer rate",
+          "FTP rate",
+          "transfer price",
+          "matched-maturity transfer rate",
+          "cost of funds rate"
+        ],
+        "source_type": "institutional",
+        "economic_type": "rate",
+        "is_not": [
+          "not the customer-facing rate (that is the other parameter)",
+          "not the risk-free rate or benchmark rate (though it may be derived from market curves)",
+          "not the net interest margin",
+          "not the credit spread component alone (the FTP rate typically includes the base funding curve plus liquidity and other adjustments)"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 0.25,
+          "note": "Typically positive; can be negative in negative-rate environments; expressed as decimal"
+        },
+        "edge_range": {
+          "min": -0.02,
+          "max": 0.3,
+          "note": "Extreme values during funding stress or in unusual rate environments"
+        },
+        "invalid_conditions": [
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "For asset (lending) business units, a positive FTP spread (customer_rate \u003e internal_transfer_rate) indicates the unit is generating value above its cost of funds. For liability (deposit) business units, the interpretation reverses: the customer_rate is the rate paid to depositors, and the internal_transfer_rate is the credit received from treasury, so a positive spread means the unit pays less to depositors than treasury credits it.",
+        "binding": "soft",
+        "variables_bound": [
+          "customer_rate",
+          "internal_transfer_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both rates must be on the same compounding and day-count convention basis for the spread to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "customer_rate",
+          "internal_transfer_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "FTP is an internal management accounting concept used in banking to allocate interest rate risk and liquidity risk to the central treasury, enabling business units to be evaluated on their commercial margins independent of interest rate and funding risk.",
+        "binding": "soft",
+        "variables_bound": [
+          "customer_rate",
+          "internal_transfer_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If customer_rate equals internal_transfer_rate, the FTP spread is exactly zero (the business unit earns no margin above its transfer price).",
+      "A negative FTP spread indicates the business unit is destroying value relative to its internal cost of funds.",
+      "In negative rate environments, both rates can be negative, and the spread can still be positive if the customer rate is less negative than the transfer rate."
+    ]
+  }
+]

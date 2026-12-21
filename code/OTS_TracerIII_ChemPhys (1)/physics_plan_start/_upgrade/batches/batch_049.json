@@ -1,0 +1,114 @@
+{
+ "batch_id": 49,
+ "domain": "Statistical Mechanics",
+ "functions": [
+  {
+   "name": "linear_response_kubo",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "integral",
+   "problem": "Takes the response function chi_AB(omega) as a pre-computed INPUT and merely multiplies by the perturbation amplitude. The entire physics of linear response is the Kubo formula: chi is itself a Fourier transform of a time-domain retarded commutator correlation function. Reducing it to one scalar multiply deletes all the calculus.",
+   "proposed_math": "Kubo formula for the dynamical susceptibility: chi_AB(omega) = (i/hbar) * integral_0^infinity <[A(t),B(0)]>_eq * e^{i*omega*t} dt, i.e. the one-sided Fourier transform of the retarded response phi_AB(t)=(i/hbar)*theta(t)*<[A(t),B(0)]>. Then <B(omega)> = chi_AB(omega)*F(omega). For a damped oscillator response phi(t)=theta(t)*(1/(m*w0))*e^{-gamma t}*sin(w0 t), chi(omega)=integral_0^inf phi(t) e^{i omega t} dt.",
+   "proposed_signature": "def linear_response_kubo(phi_response: callable, omega: float, t_max: float = 100.0) -> complex: # phi_response(t) is the real-time retarded response/commutator correlation function",
+   "computation_strategy": "scipy.integrate.quad twice (real and imaginary parts) of phi_response(t)*exp(1j*omega*t) over [0, t_max] to build chi(omega) numerically; equivalently scipy.fft on a sampled phi(t). Return the complex chi(omega) (optionally times a supplied F(omega)).",
+   "proposed_check": "For the damped harmonic oscillator phi(t)=theta(t)*(1/(m*w0))*e^{-gamma t}*sin(w0 t), the closed-form transform gives chi(omega)=1/(m*(w0^2-omega^2-2i*gamma*omega)) approx; with m=1,w0=1,gamma=0.1, evaluate chi(0)=1.0 (static), and chi at omega=w0 should peak near 1/(2*gamma*w0)= 5.0 in magnitude. Cross-validate quad result against the Lorentzian closed form to <1e-3.",
+   "old_source": "def linear_response_kubo(chi_AB_omega, A_perturbation, omega):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Non-equilibrium', 'Linear Response']\n    function: \"Linear response: <B(omega)> = chi_AB(omega)*A_perturbation(omega)\"\n    y_as_x: ['green_kubo_viscosity']\n    :param chi_AB_omega: \"Response function (frequency domain)\"\n    :param A_perturbation: \"Perturbation amplitude\"\n    :param omega: \"Frequency in rad/s\"\n    :return: \"Response amplitude\"\n    '''\n    return chi_AB_omega * A_perturbation"
+  },
+  {
+   "name": "fokker_planck_drift_diffusion",
+   "severity": 4,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns the analytic Gaussian solution of the drift-diffusion Fokker-Planck PDE. The honest object is the PDE dP/dt = -v dP/dx + D d2P/dx2 integrated forward in time; carrying the PDE evolution (especially with a position-dependent drift/diffusion where no closed form exists) is exactly the calculus a strong model should perform.",
+   "proposed_math": "dP/dt = -d/dx[v(x) P] + d2/dx2[D(x) P]. For constant v, D the closed form P(x,t) = (1/sqrt(4 pi D t)) exp(-(x-x0-v t)^2/(4 D t)) is retained only as the cross-check.",
+   "proposed_signature": "def fokker_planck_drift_diffusion(v_func: Callable, D: float, x_grid: np.ndarray, t_final: float, x0: float = 0.0) -> np.ndarray",
+   "computation_strategy": "Method of lines: discretize d/dx (upwind for drift, central for diffusion) into an ODE system dP/dt = A @ P, then scipy.integrate.solve_ivp from a narrow Gaussian/delta initial condition to t_final. Return P(x_grid, t_final).",
+   "proposed_check": "Constant v_func=lambda x: v, D, start from delta at x0 -> compare solve_ivp result at t_final to the closed-form Gaussian mean x0+v*t_final, variance 2*D*t_final within grid tolerance. Mass integral conserved approx 1.",
+   "old_source": "def fokker_planck_drift_diffusion(D_fp, v_drift, x, t, x0=0):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Non-equilibrium', 'Stochastic Processes']\n    function: \"Fokker-Planck solution (drift-diffusion): P(x,t) = (1/sqrt(4*pi*D*t))*exp(-(x-x0-v*t)^2/(4*D*t))\"\n    y_as_x: []\n    :param D_fp: \"Diffusion coefficient in m^2/s\"\n    :param v_drift: \"Drift velocity in m/s\"\n    :param x: \"Position in metres\"\n    :param t: \"Time in seconds\"\n    :param x0: \"Initial position\"\n    :return: \"Probability density in m^-1\"\n    '''\n    return np.exp(-(x - x0 - v_drift * t)**2 / (4 * D_fp * t)) / np.sqrt(4 * np.pi * D_fp * t)"
+  },
+  {
+   "name": "kramers_moyal_expansion_drift",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "integral",
+   "problem": "Body returns 'dx' with comment 'simplified' — it ignores p_func entirely and does no computation. The drift coefficient is by definition the first moment of the transition kernel, an integral over displacement weighted by the conditional probability.",
+   "proposed_math": "Kramers-Moyal drift coefficient: a_1(x) = lim_{dt->0} (1/dt) * integral (x'-x) * P(x'|x; dt) dx' = <Delta x>/Delta t. More generally the n-th KM coefficient D^(n)(x)=(1/(n! dt)) integral (x'-x)^n P(x'|x;dt) dx'. For an Ornstein-Uhlenbeck kernel P(x'|x;dt) ~ Gaussian with mean x - k*x*dt, a_1(x) = -k*x.",
+   "proposed_signature": "def kramers_moyal_expansion_drift(transition_kernel: callable, x: float, dt: float, x_range: tuple = (-50.0, 50.0)) -> float: # transition_kernel(x_prime, x, dt) returns P(x'|x;dt)",
+   "computation_strategy": "scipy.integrate.quad of (x_prime - x)*transition_kernel(x_prime, x, dt) over x_range, divided by dt, to evaluate the first-moment integral numerically.",
+   "proposed_check": "OU kernel P(x'|x;dt)=Normal(mean=x-k*x*dt, var=2D*dt). With k=0.5, D=1, x=2, dt=1e-3: a_1 should approx -k*x = -1.0. Cross-validate against the analytic OU drift -k*x to <1e-2.",
+   "old_source": "def kramers_moyal_expansion_drift(p_func, x, dx):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Stochastic Processes']\n    function: \"Kramers-Moyal drift: a_1(x) = <Delta_x>/Delta_t = lim first moment of transition kernel\"\n    y_as_x: ['fokker_planck_drift_diffusion']\n    :param p_func: \"Probability distribution\"\n    :param x: \"Position\"\n    :param dx: \"Displacement\"\n    :return: \"Drift coefficient\"\n    '''\n    return dx  # simplified"
+  },
+  {
+   "name": "green_kubo_viscosity",
+   "severity": 3,
+   "classification": "BOTH",
+   "calculus_kind": "integral",
+   "problem": "Green-Kubo viscosity eta = (V/k_BT) integral_0^inf <sigma_xy(0)sigma_xy(t)> dt is fundamentally a time integral of an autocorrelation. The function does call np.trapezoid, but it takes the stress autocorrelation function ALREADY COMPUTED as an input array, dodging both the autocorrelation construction and a proper-to-infinity integral. The honest oracle should build the ACF from a stress time series (or accept a callable C(t)) and integrate it to convergence; merely trapezoidal-summing a supplied ACF removes the hard part.",
+   "proposed_math": "eta = (V/(k_B*T)) * integral_0^inf C(t) dt, with C(t) = <sigma_xy(0) sigma_xy(t)> the shear-stress autocorrelation. Either C(t) computed from a stress series s(t) via C(t)=<s(t')s(t'+t)>_t', or supplied as an analytic callable e.g. C(t)=G0*exp(-t/tau) (-> eta = V*G0*tau/(k_BT) as the closed-form check).",
+   "proposed_signature": "def green_kubo_viscosity(V, T, C_func, t_max, *, args=()) -> float  # C_func is a Python callable C(t) returning Pa^2; integrate [0, t_max] (or to convergence)",
+   "computation_strategy": "scipy.integrate.quad of C_func over [0, t_max] (or [0, inf] with limit handling), multiply by V/(k_B*T). If a discrete stress series is given instead, compute the ACF via numpy.correlate then scipy.integrate.simpson.",
+   "proposed_check": "C(t)=G0*exp(-t/tau) with G0=1e6 Pa^2-equivalent, tau=1e-12 s, V=1e-26 m^3, T=300 K -> eta = V*G0*tau/(k_B*T); cross-check that np.trapezoid of a finely-sampled exp matches quad to <1%.",
+   "old_source": "def green_kubo_viscosity(V, T, stress_acf, t_array):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Non-equilibrium', 'Transport']\n    function: \"Green-Kubo viscosity: eta = (V/(k_B*T)) * integral_0^inf <sigma_xy(0)*sigma_xy(t)> dt\"\n    y_as_x: []\n    :param V: \"Volume in m^3\"\n    :param T: \"Temperature in kelvin\"\n    :param stress_acf: \"Stress autocorrelation function array in Pa^2\"\n    :param t_array: \"Time array in seconds\"\n    :return: \"Dynamic viscosity in Pa s\"\n    '''\n    return (V / (k_B * T)) * np.trapezoid(stress_acf, t_array)"
+  },
+  {
+   "name": "sm_einstein_solid_energy",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "derivative",
+   "problem": "Returns the closed-form Einstein-solid internal energy. U is a thermodynamic derivative U = -d(ln Z)/d_beta of the QHO partition function; the honest computation differentiates ln Z (symbolically or numerically) rather than emitting the Bose-occupation closed form. As written it also hard-codes the 3N high-symmetry assumption.",
+   "proposed_math": "U(T) = -d(ln Z)/d_beta with Z = (2 sinh(beta hbar w/2))^{-3N}; i.e. U = 3N hbar w (1/2 + 1/(exp(hbar w/kT)-1)). Compute by sympy.diff of ln Z w.r.t. beta, then substitute; closed form as check.",
+   "proposed_signature": "def sm_einstein_solid_energy(T: float, theta_E: float, N: float) -> float",
+   "computation_strategy": "sympy: define beta symbol, lnZ = -3*N*log(2*sinh(beta*hbar*omega/2)); U = -diff(lnZ, beta); subs beta=1/(k_B*T); evalf. Or numerical d ln Z/d beta via finite difference / numpy.gradient.",
+   "proposed_check": "theta_E=300, T=300, N=1: matches closed form; high-T U -> 3 N k_B T (Dulong-Petit); low-T U -> 3N hbar w/2 (zero-point).",
+   "old_source": "def sm_einstein_solid_energy(T, theta_E, N):\n    \"\"\"\n    domain: ['Statistical Mechanics']\n    subdomain: ['Quantum Statistics']\n    function: \"U = 3N*hbar*omega*(1/2+1/(exp(hbar*omega/kT)-1))\"\n    y_as_x: ['einstein_model_heat_capacity']\n    :param T: \"Temperature\"\n    :param theta_E: \"Einstein temperature\"\n    :param N: \"Atoms\"\n    :return: \"Energy J\"\n    \"\"\"\n    x = theta_E / T\n    return 3 * N * k_B * theta_E * (0.5 + 1.0 / (np.exp(x) - 1))"
+  },
+  {
+   "name": "sm_free_energy_qho",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "series_residue",
+   "problem": "Returns the closed form F = N kT ln(2 sinh(hbar w/2kT)). F = -kT ln Z is defined through the partition-function sum/integral; the honest path computes Z by summing the Boltzmann series (or integrating) and then takes -N kT ln Z, not emit the pre-evaluated sinh log.",
+   "proposed_math": "F = -N k_B T ln Z, with Z = sum_{n} exp(-beta hbar w (n+1/2)) computed by summation (geometric series). Closed form N kT ln(2 sinh(hbar w/2kT)) kept as # check.",
+   "proposed_signature": "def sm_free_energy_qho(T: float, omega: float, N: float, n_max: int = 2000) -> float",
+   "computation_strategy": "Compute Z via numpy geometric sum over levels, then F = -N*k_B*T*np.log(Z). Optionally sympy.summation symbolic then evalf.",
+   "proposed_check": "T=300, omega=1e13, N=1: F equals closed-form N kT ln(2 sinh(...)) to 1e-9; low-T limit F -> N*hbar*w/2 (zero-point energy).",
+   "old_source": "def sm_free_energy_qho(T, omega, N):\n    \"\"\"\n    domain: ['Statistical Mechanics']\n    subdomain: ['Ensembles']\n    function: \"F = N*kT*ln(2*sinh(hbar*omega/(2kT)))\"\n    y_as_x: ['helmholtz_free_energy_from_Z']\n    :param T: \"Temperature\"\n    :param omega: \"Frequency\"\n    :param N: \"Oscillators\"\n    :return: \"Free energy J\"\n    \"\"\"\n    return N * k_B * T * np.log(2 * np.sinh(hbar * omega / (2 * k_B * T)))"
+  },
+  {
+   "name": "stat_mech_chapman_enskog_fn",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Chapman-Enskog viscosity is mu = (5/16)(sqrt(pi m kT))/(pi sigma^2 Omega^{(2,2)*}(T*)) where the collision integral Omega^{(2,2)} is itself a double integral over impact parameter and relative speed. The function hardcodes the hard-sphere result (Omega=1), deleting the collision-integral computation that is the hard physics for realistic potentials (Lennard-Jones).",
+   "proposed_math": "Omega^{(2,2)}(T) = integral_0^inf integral_0^inf e^{-g^2} g^7 (1-cos^2 chi) sin chi db dg (reduced); mu = (5/16) sqrt(pi m kT)/(pi sigma^2 Omega^{(2,2)}). Compute Omega by quadrature for a given potential.",
+   "proposed_signature": "def stat_mech_chapman_enskog(T, m, sigma, potential=None): # potential: callable r->V(r); if None use hard sphere (Omega=1). Returns mu in Pa s.",
+   "computation_strategy": "scipy.integrate.dblquad (or nested quad) for the reduced collision integral Omega^{(2,2)}(T*) from the scattering angle chi(b,E) (itself a quad over the orbit), then mu formula. Hard-sphere cross-check: Omega=1 reproduces the existing closed form.",
+   "proposed_check": "Hard sphere, Ar m=6.63e-26 kg, sigma=3.4e-10 m, T=300 K -> mu approx 2.0e-5 Pa s matching the closed form (Omega=1) as cross-validation; LJ potential gives ~10-20% correction.",
+   "old_source": "def stat_mech_chapman_enskog_fn(T, m, sigma):\n    \"\"\"\n    domain: ['Statistical Mechanics']\n    subdomain: ['Kinetic Theory']\n    function: \"mu = (5/16)*sqrt(pi*m*kT)/(pi*sigma^2)\"\n    y_as_x: []\n    :param T: \"Temperature\"\n    :param m: \"Mass\"\n    :param sigma: \"Collision diameter\"\n    :return: \"Viscosity Pa s\"\n    \"\"\"\n    return (5.0/16) * np.sqrt(np.pi * m * k_B * T) / (np.pi * sigma**2)"
+  },
+  {
+   "name": "stat_mech_chemical_potential_ideal_fermi",
+   "severity": 3,
+   "classification": "BOTH",
+   "calculus_kind": "integral",
+   "problem": "Returns the Sommerfeld low-T expansion mu(T)=E_F(1-pi^2(k_BT)^2/(12 E_F^2)), valid only as T->0. The chemical potential is generally fixed implicitly by particle-number conservation N = integral_0^inf g(E)/(e^{(E-mu)/kT}+1) dE. The function both specializes to the low-T regime and dodges the defining integral / root-find for mu.",
+   "proposed_math": "Number constraint: n = integral_0^inf g(E) f(E,mu,T) dE with g(E)=C sqrt(E) (3D free gas) and f=1/(e^{(E-mu)/kT}+1). Solve for mu(T) so that n(mu,T)=n_fixed. Sommerfeld expansion mu=E_F[1-(pi^2/12)(kT/E_F)^2+...] is the low-T cross-check.",
+   "proposed_signature": "def fermi_chemical_potential(T: float, E_F: float, dos_exponent: float = 0.5) -> float: # solves N(mu,T)=N(E_F,0)",
+   "computation_strategy": "scipy.optimize.brentq on F(mu)=quad(g(E)*f(E,mu,T))_0^Emax - N0, where N0 = quad over the T=0 step. Use scipy.integrate.quad for both integrals. Cross-check vs Sommerfeld series at small kT/E_F.",
+   "proposed_check": "k_B T/E_F = 0.05: Sommerfeld gives mu/E_F = 1 - (pi^2/12)(0.0025) = 0.99794; full integral root-find agrees to ~1e-4. At k_B T/E_F=0.5 the full integral gives mu/E_F well below the expansion (~0.79), exposing the expansion breakdown.",
+   "old_source": "def stat_mech_chemical_potential_ideal_fermi(E_F, T):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Quantum Statistics', 'Fermi Gas']\n    function: \"Sommerfeld: mu(T) = E_F*(1-(pi*k_BT/(2*E_F))^2*pi^2/12) at low T\"\n    y_as_x: ['chemical_potential_fermi_gas_low_T']\n    :param E_F: \"Fermi energy\"\n    :param T: \"Temperature\"\n    :return: \"Chemical potential\"\n    '''\n    return E_F * (1 - np.pi**2 * (k_B * T)**2 / (12 * E_F**2))"
+  },
+  {
+   "name": "stat_mech_heat_capacity_two_level",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "derivative",
+   "problem": "Returns the pre-evaluated Schottky closed form C = N k_B x^2/cosh^2(x). Heat capacity is fundamentally a derivative C = dU/dT (or -beta^2 d<E>/dbeta) of the internal energy obtained from the partition function. The honest computation differentiates U(T) = E_gap/(e^{E_gap/kT}+1) (times N) w.r.t. T. Returning the closed form skips the thermodynamic derivative.",
+   "proposed_math": "Z = 1 + e^{-beta E_gap}; U = -d ln Z/d beta = N E_gap e^{-beta E_gap}/(1+e^{-beta E_gap}); C = dU/dT = (1/k_B T^2)(d/dbeta)(...) = N k_B (E_gap/k_B T)^2 e^{x}/(e^{x}+1)^2 with x=E_gap/k_B T. The Schottky form is the cross-check.",
+   "proposed_signature": "def heat_capacity_from_partition(energies: list[float], T: float, N_particles: int = 1) -> float: # general spectrum, derivative of U",
+   "computation_strategy": "Build Z(T)=sum exp(-E_i/k_B T) symbolically with sympy, U=-d ln Z/d beta, then C=sympy.diff(U,T).evalf(); or numeric central difference numpy.gradient of U(T) over a T grid. Cross-validate vs closed Schottky form for the two-level case.",
+   "proposed_check": "Two-level E_gap=k_B*T (x=1), N=1: C/k_B = 1*e^1/(e^1+1)^2 = 2.718/13.83 = 0.1966. Schottky peak located at x approx 2.40 (T = E_gap/(2.40 k_B)) where C is maximal; peak value C/(N k_B) approx 0.439.",
+   "old_source": "def stat_mech_heat_capacity_two_level(E_gap, T, N_particles):\n    '''\n    domain: ['Statistical Mechanics']\n    subdomain: ['Ensembles', 'Canonical']\n    function: \"Two-level: C = N*k_B*(E_gap/(2*k_BT))^2 / cosh^2(E_gap/(2*k_BT)) (Schottky peak)\"\n    y_as_x: ['partition_function_two_level']\n    :param E_gap: \"Energy gap in joules\"\n    :param T: \"Temperature in kelvin\"\n    :param N_particles: \"Number of particles\"\n    :return: \"Heat capacity in J/K\"\n    '''\n    x = E_gap / (2 * k_B * T)\n    return N_particles * k_B * x**2 / np.cosh(x)**2"
+  }
+ ]
+}

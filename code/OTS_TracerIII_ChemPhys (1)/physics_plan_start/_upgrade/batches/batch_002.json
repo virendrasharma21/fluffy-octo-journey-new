@@ -1,0 +1,114 @@
+{
+ "batch_id": 2,
+ "domain": "Applied Physics",
+ "functions": [
+  {
+   "name": "fick_second_law_solution",
+   "severity": 4,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns the analytic error-function solution C(x,t)=C_s-(C_s-C0)erf(x/(2 sqrt(Dt))) to the diffusion PDE. The honest oracle should INTEGRATE the PDE dC/dt = D d^2C/dx^2 with the constant-surface-concentration boundary condition (numerically), keeping the erf solution only as the cross-check.",
+   "proposed_math": "Solve dC/dt = D d^2 C/dx^2, C(0,t)=C_s, C(x,0)=C0, C(inf,t)=C0. Analytic check: C(x,t)=C_s-(C_s-C0) erf(x/(2 sqrt(D t))).",
+   "proposed_signature": "def fick_second_law_solution(C0, C_s, x, D, t, L_domain=None, n_grid=400) -> float  # integrate the diffusion PDE to time t, sample at x",
+   "computation_strategy": "Method-of-lines: discretize d^2C/dx^2 with finite differences on [0,L_domain], scipy.integrate.solve_ivp from t=0 to t (or Crank-Nicolson); interpolate C at x. Cross-validate against the erf formula.",
+   "proposed_check": "C0=0, C_s=1, D=1e-12 m^2/s, t=3600 s, x=0 -> C=C_s=1; x=2 sqrt(Dt) -> C=C_s(1-erf(1))=0.157*C_s; PDE solution must match erf to <1% on a fine grid.",
+   "old_source": "def fick_second_law_solution(C0, C_s, x, D, t):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Materials Science', 'Diffusion']\n    function: \"Fick's 2nd law (constant surface concentration): C(x,t) = C_s - (C_s-C0)*erf(x/(2*sqrt(D*t)))\"\n    y_as_x: []\n    :param C0: \"Initial concentration\"\n    :param C_s: \"Surface concentration\"\n    :param x: \"Distance from surface in metres\"\n    :param D: \"Diffusion coefficient in m^2/s\"\n    :param t: \"Time in seconds\"\n    :return: \"Concentration at (x,t)\"\n    '''\n    return C_s - (C_s - C0) * special.erf(x / (2 * np.sqrt(D * t)))"
+  },
+  {
+   "name": "vlasov_equation_linearized_dielectric",
+   "severity": 4,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "The longitudinal Vlasov dielectric is a velocity integral over the derivative of the equilibrium distribution with a Landau pole: epsilon(omega,k) = 1 + (omega_pe^2/k^2) integral (d f0/dv)/(v - omega/k) dv. The function returns only the fluid Taylor truncation 1 - omega_pe^2/omega^2 (1 + 3 k^2 v_th^2/omega^2), discarding the principal-value integral AND the imaginary Landau-damping part — exactly the hard kinetic physics this weak spot needs.",
+   "proposed_math": "epsilon(omega,k) = 1 + (omega_pe^2/(k^2)) * integral_{-inf}^{inf} [ d f0/dv ] / (v - (omega/k) - i*0^+) dv, with Maxwellian f0(v)=(1/sqrt(2 pi) v_th) exp(-v^2/2 v_th^2). Equivalent to 1 + (1/(k^2 lambda_D^2)) [1 + zeta Z(zeta)], zeta=omega/(sqrt(2) k v_th), Z the plasma dispersion function. Re and Im (Landau) parts both required.",
+   "proposed_signature": "def vlasov_linearized_dielectric(omega, k, omega_pe, v_th_e): compute complex epsilon via plasma dispersion function Z(zeta) (Landau contour)",
+   "computation_strategy": "Use scipy.special.wofz (Faddeeva) to evaluate Z(zeta)=i*sqrt(pi)*wofz(zeta); epsilon = 1 + (1/(k^2 lambda_D^2))*(1+zeta*Z(zeta)). The Im part gives Landau damping. Cross-check Re(epsilon) -> fluid Bohm-Gross 1 - omega_pe^2/omega^2(1+3 k^2 v_th^2/omega^2) in the large-zeta limit.",
+   "proposed_check": "omega/omega_pe=1.05, k*lambda_D=0.3 -> complex epsilon with small negative Im (Landau damping); large-zeta limit reproduces Bohm-Gross real part as cross-validation; root of Re(epsilon)=0 gives Langmuir/Bohm-Gross dispersion.",
+   "old_source": "def vlasov_equation_linearized_dielectric(omega, k, omega_pe, v_th_e):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Plasma Physics', 'Kinetic Theory']\n    function: \"Longitudinal dielectric: epsilon(omega,k) = 1 - omega_pe^2/omega^2 * (1 + 3*k^2*v_th^2/omega^2 + ...) (fluid limit)\"\n    y_as_x: ['langmuir_wave_dispersion']\n    :param omega: \"Wave frequency in rad/s\"\n    :param k: \"Wavenumber in m^-1\"\n    :param omega_pe: \"Electron plasma frequency in rad/s\"\n    :param v_th_e: \"Electron thermal velocity in m/s\"\n    :return: \"Longitudinal dielectric function\"\n    '''\n    return 1 - omega_pe**2 / omega**2 * (1 + 3 * k**2 * v_th_e**2 / omega**2)"
+  },
+  {
+   "name": "shockley_queisser_limit",
+   "severity": 4,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns a hand-tuned Gaussian parametric fit 0.337*exp(-((E_g-1.34)/0.7)^2) to the Shockley-Queisser curve. The actual SQ limit is a detailed-balance calculation requiring TWO Planck-spectrum integrals: the absorbed photon flux above the band gap (integral of the solar blackbody over [E_g, inf)) and the radiative recombination flux at cell temperature, then maximizing power over operating voltage. This is a fundamentally integral-defined quantity and the function performs no integration whatsoever.",
+   "proposed_math": "J_sc = q * integral_{E_g}^{inf} b_sun(E) dE; J_0 = q * integral_{E_g}^{inf} b_cell(E) dE with b(E)=(2*pi/(h^3 c^2)) E^2/(exp(E/kT)-1); eta = max_V [ V*(J_sc - J_0*(exp(qV/kT_cell)-1)) ] / P_in, P_in=sigma*T_sun^4*(R_sun/d)^2. Maximize over V.",
+   "proposed_signature": "def shockley_queisser_limit(E_g_eV, T_sun=5778.0, T_cell=300.0, concentration=1.0):  # returns max single-junction efficiency by detailed balance",
+   "computation_strategy": "scipy.integrate.quad of the Planck photon-flux integrand from E_g to a large cutoff for both J_sc (T_sun) and J_0 (T_cell); then scipy.optimize.minimize_scalar (negate) over operating voltage V to find max power; divide by sigma*T_sun^4 input flux.",
+   "proposed_check": "E_g=1.34 eV, T_sun=6000 K, T_cell=300 K -> eta approx 0.337 (peak of SQ curve). E_g=1.1 eV (Si) -> eta approx 0.32; E_g=0.5 eV -> eta approx 0.10 (these come out of the integral, not a Gaussian).",
+   "old_source": "def shockley_queisser_limit(E_g_eV, T_sun=5778, T_cell=300):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Semiconductor Devices', 'Photovoltaics']\n    function: \"Approximate Shockley-Queisser efficiency limit for single junction. Peak ~33.7% at E_g ≈ 1.34 eV under AM1.5.\"\n    y_as_x: []\n    :param E_g_eV: \"Band gap in eV\"\n    :param T_sun: \"Sun temperature in kelvin\"\n    :param T_cell: \"Cell temperature in kelvin\"\n    :return: \"Approximate maximum efficiency (dimensionless)\"\n    '''\n    # Simplified parametric fit to Shockley-Queisser\n    x = E_g_eV\n    if x < 0.3 or x > 4.0:\n        return 0.0\n    # Gaussian-like fit around peak at 1.34 eV\n    return 0.337 * np.exp(-((x - 1.34) / 0.7)**2)"
+  },
+  {
+   "name": "bremsstrahlung_power_density",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "The total bremsstrahlung emissivity P ~ n_e n_i Z^2 sqrt(T) is the frequency integral of the thermal bremsstrahlung spectrum j_nu ~ exp(-h nu / k_B T) (with Gaunt factor); the sqrt(T) and the 1.69e-32 prefactor are pre-evaluated results of that integral over all photon energies. The honest oracle integrates the emission spectrum over the band.",
+   "proposed_math": "P = integral_0^inf eps_nu d_nu, eps_nu = (2^5 pi e^6 / (3 m_e c^3)) sqrt(2 pi/(3 k_B m_e)) Z^2 n_e n_i T^{-1/2} g_ff(nu,T) exp(-h nu/(k_B T)). Integrating exp(-h nu/kT) over nu yields the sqrt(T) scaling.",
+   "proposed_signature": "def bremsstrahlung_power_density(n_e, n_i, Z_eff, T, nu_min=0.0, nu_max=np.inf, gaunt_func=None) -> float  # integrate spectrum over band",
+   "computation_strategy": "scipy.integrate.quad of the spectral emissivity (with exp(-h nu/k_B T) and optional Gaunt factor) over [nu_min, nu_max]; band-limited radiated power.",
+   "proposed_check": "Full band nu in [0, inf), n_e=n_i=1e20 m^-3, Z=1, T=1 keV -> recover ~1.69e-32*n_e*n_i*sqrt(T_eV) W/m^3 (the closed form, used as cross-validation); a finite band [0, k_BT/h] gives the incomplete-gamma fraction.",
+   "old_source": "def bremsstrahlung_power_density(n_e, n_i, Z_eff, T_eV):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Plasma Physics', 'Radiation']\n    function: \"Bremsstrahlung power density: P = 1.69e-32 * n_e * n_i * Z_eff^2 * sqrt(T_eV) W/m^3 (with n in m^-3, T in eV)\"\n    y_as_x: []\n    :param n_e: \"Electron density in m^-3\"\n    :param n_i: \"Ion density in m^-3\"\n    :param Z_eff: \"Effective ion charge\"\n    :param T_eV: \"Electron temperature in eV\"\n    :return: \"Bremsstrahlung power density in W/m^3\"\n    '''\n    return 1.69e-32 * n_e * n_i * Z_eff**2 * np.sqrt(T_eV)"
+  },
+  {
+   "name": "landau_damping_rate",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "series_residue",
+   "problem": "The Landau damping rate is fundamentally the imaginary part of the plasma dielectric function, gamma ~ -(pi omega_pe^2 / (2 k^2)) * (d f0/dv)|_{v=omega/k} — a residue/principal-value evaluation of an integral over the velocity distribution and the slope of f0 at the phase velocity. The function returns the pre-evaluated Maxwellian closed form, hiding both the derivative of f0 and the resonance.",
+   "proposed_math": "gamma_L = (pi/2) (omega_pe^2/k^2) (omega_r/|d eps_r/d omega|) * (df0/dv)|_{v=omega_r/k}; for a Maxwellian f0 this gives gamma_L = -sqrt(pi/8) omega_pe (omega_pe/(k v_th))^3 exp(-omega_pe^2/(2 k^2 v_th^2)).",
+   "proposed_signature": "def landau_damping_rate(omega_pe, k_wave, f0_func, df0_dv_func=None) -> float  # f0_func the 1D electron DF; evaluate slope at resonance",
+   "computation_strategy": "Compute phase velocity v_ph=omega_r/k (omega_r from Bohm-Gross), evaluate df0/dv at v_ph via sympy.diff or numpy.gradient on f0_func; multiply by the residue prefactor. (Real part via scipy principal-value quad for the full dielectric.)",
+   "proposed_check": "Maxwellian f0 with v_th and omega_pe/(k v_th)=3 -> gamma_L = -sqrt(pi/8) omega_pe * 27 * exp(-4.5); numeric df0/dv slope must match the analytic Maxwellian closed form.",
+   "old_source": "def landau_damping_rate(omega_pe, k_wave, v_th_e):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Plasma Physics', 'Kinetic Effects']\n    function: \"Landau damping rate: gamma_L = -sqrt(pi/8)*omega_pe*(omega_pe/(k*v_th))^3*exp(-omega_pe^2/(2*k^2*v_th^2))\"\n    y_as_x: []\n    :param omega_pe: \"Plasma frequency in rad/s\"\n    :param k_wave: \"Wave number in m^-1\"\n    :param v_th_e: \"Electron thermal velocity in m/s\"\n    :return: \"Damping rate in s^-1 (negative = damping)\"\n    '''\n    x = omega_pe / (k_wave * v_th_e)\n    return -np.sqrt(np.pi / 8) * omega_pe * x**3 * np.exp(-x**2 / 2)"
+  },
+  {
+   "name": "xenon_poisoning_equilibrium",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "ode_pde",
+   "problem": "Returns only the steady-state (t->inf) closed form of the coupled I-135/Xe-135 production-decay ODEs, and the lambda_I input is explicitly unused. The interesting physics (post-shutdown xenon transient, the 'xenon pit/peak') requires integrating the coupled Bateman ODEs; equilibrium is just the asymptotic check.",
+   "proposed_math": "dN_I/dt = gamma_I Sigma_f phi - lambda_I N_I; dN_Xe/dt = gamma_Xe Sigma_f phi + lambda_I N_I - (lambda_Xe + sigma_a_Xe phi) N_Xe. Equilibrium (dN/dt=0): N_Xe^eq = (gamma_I+gamma_Xe)Sigma_f phi/(lambda_Xe + sigma_a_Xe phi). Post-shutdown phi->0 gives the transient xenon peak.",
+   "proposed_signature": "def xenon_poisoning_transient(Sigma_f, phi_func, sigma_a_Xe, lambda_Xe, lambda_I, t_eval, gamma_Xe=0.003, gamma_I=0.063, N0=(0,0)) -> array  # phi_func(t) allows shutdown",
+   "computation_strategy": "scipy.integrate.solve_ivp of the 2-state Bateman system from N0 over t_eval, with phi_func(t) (e.g. step to 0 at shutdown). Equilibrium value used as the constant-flux cross-check.",
+   "proposed_check": "Constant phi -> long-time N_Xe matches (gamma_I+gamma_Xe)Sigma_f phi/(lambda_Xe+sigma_a_Xe phi); after shutdown (phi->0) N_Xe rises to a peak ~10 h later then decays with lambda_Xe (T_1/2=9.14 h).",
+   "old_source": "def xenon_poisoning_equilibrium(Sigma_f, phi_n, sigma_a_Xe, lambda_Xe, lambda_I, gamma_Xe=0.003, gamma_I=0.063):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Nuclear Engineering', 'Reactor Physics']\n    function: \"Equilibrium Xe-135 concentration: N_Xe = (gamma_I + gamma_Xe)*Sigma_f*phi/(lambda_Xe + sigma_a_Xe*phi)\"\n    y_as_x: []\n    :param Sigma_f: \"Macroscopic fission cross-section in m^-1\"\n    :param phi_n: \"Neutron flux in m^-2 s^-1\"\n    :param sigma_a_Xe: \"Xe-135 absorption cross-section in m^2\"\n    :param lambda_Xe: \"Xe-135 decay constant in s^-1\"\n    :param lambda_I: \"I-135 decay constant in s^-1 (unused in equilibrium)\"\n    :param gamma_Xe: \"Xe-135 fission yield\"\n    :param gamma_I: \"I-135 fission yield\"\n    :return: \"Equilibrium Xe-135 number density in m^-3\"\n    '''\n    return (gamma_I + gamma_Xe) * Sigma_f * phi_n / (lambda_Xe + sigma_a_Xe * phi_n)"
+  },
+  {
+   "name": "decay_heat_way_wigner",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "The Way-Wigner difference 0.066 P0 (t^-0.2 - (t+T_op)^-0.2) is the closed form of the definite integral of the fission-product decay-power law over the operating history: P(t) ~ integral_0^{T_op} (t+tau)^{-1.2} d_tau. The clean power-law integrand makes this a fair target to compute rather than return pre-integrated.",
+   "proposed_math": "P(t_s) = 0.066 P0 * integral_0^{T_op} (t_s + tau)^{-1.2} d_tau / [normalization], with the closed-form result 0.066 P0 [t_s^{-0.2} - (t_s+T_op)^{-0.2}] (since integral tau^{-1.2} d_tau scales as 5 tau^{-0.2}).",
+   "proposed_signature": "def decay_heat_way_wigner(P_0, t_shutdown, t_operation, n_points=500) -> float  # integrate the FP decay-power kernel over operating history",
+   "computation_strategy": "scipy.integrate.quad of (t_shutdown + tau)^{-1.2} over tau in [0, t_operation], scaled by 0.066*P_0*0.2 (=1/5 factor); compare to the analytic t^-0.2 difference.",
+   "proposed_check": "P0=3e9 W, t_shutdown=10 s, t_operation=1e7 s -> ~0.066*P0*(10^-0.2 - (1e7)^-0.2) ~ 0.066*3e9*(0.631-0.0631) ~ 1.1e8 W; numeric integral matches closed form to <0.1%.",
+   "old_source": "def decay_heat_way_wigner(P_0, t_shutdown, t_operation):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Nuclear Engineering', 'Safety']\n    function: \"Way-Wigner decay heat: P(t) = 0.066*P_0*(t^(-0.2) - (t+T_op)^(-0.2))\"\n    y_as_x: []\n    :param P_0: \"Reactor thermal power in watts\"\n    :param t_shutdown: \"Time after shutdown in seconds\"\n    :param t_operation: \"Duration of operation in seconds\"\n    :return: \"Decay heat power in watts\"\n    '''\n    return 0.066 * P_0 * (t_shutdown**(-0.2) - (t_shutdown + t_operation)**(-0.2))"
+  },
+  {
+   "name": "waveguide_group_velocity",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "derivative",
+   "problem": "Group velocity is by definition v_g = d omega/d k. Here it returns the pre-differentiated closed form c*sqrt(1-(omega_c/omega)^2) for the specific waveguide dispersion. The honest computation differentiates a supplied dispersion relation omega(k) (or k(omega)) numerically. Borderline because the waveguide case has a clean closed form, but the general object is a derivative of a dispersion curve.",
+   "proposed_math": "v_g = d omega/d k. For waveguide k(omega)=sqrt(omega^2-omega_c^2)/c so v_g=(dk/domega)^{-1}=c sqrt(1-(omega_c/omega)^2). General: given omega(k) callable, v_g=omega'(k).",
+   "proposed_signature": "def group_velocity(dispersion: Callable[[float],float], k0: float, dk: float=1e-6) -> float",
+   "computation_strategy": "numpy.gradient or central finite difference (sympy.diff for symbolic) of the supplied omega(k) at k0; evaluate numerically.",
+   "proposed_check": "Waveguide omega(k)=sqrt((c k)^2+omega_c^2): at omega=2 omega_c the numeric v_g matches c*sqrt(1-(1/2)^2)=c*sqrt(3)/2; linear medium omega=c k -> v_g=c exactly.",
+   "old_source": "def waveguide_group_velocity(omega, omega_c):\n    '''\n    domain: ['Applied Physics']\n    subdomain: ['Radio Physics', 'Waveguides']\n    function: \"Waveguide group velocity: v_g = c*sqrt(1-(omega_c/omega)^2)\"\n    y_as_x: []\n    :param omega: \"Operating angular frequency in rad/s\"\n    :param omega_c: \"Cutoff angular frequency in rad/s\"\n    :return: \"Group velocity in m/s (< c)\"\n    '''\n    return c * np.sqrt(1 - (omega_c / omega)**2)"
+  },
+  {
+   "name": "applied_neutron_moderation_ratio",
+   "severity": 2,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns the textbook closed form for the average logarithmic energy decrement xi. xi is by definition an average over the (isotropic-CM) scattering kernel: xi = integral ln(E/E') P(E->E') dE' = 1 + ((A-1)^2/2A) ln((A-1)/(A+1)). The honest computation integrates ln(E/E') over the flat lethargy-gain distribution on [alpha E, E]; closed form is the derived check. Borderline (the closed form is standard), so low severity.",
+   "proposed_math": "xi = integral_{alpha E}^{E} ln(E/E') * (1/((1-alpha) E)) dE', alpha = ((A-1)/(A+1))^2 (flat CM kernel). Equals 1 + (alpha/(1-alpha)) ln(alpha). Compute the integral; closed form as check.",
+   "proposed_signature": "def applied_neutron_moderation_ratio(A_target: float) -> float",
+   "computation_strategy": "scipy.integrate.quad: alpha=((A-1)/(A+1))**2; integrate ln(1/x)/(1-alpha) over x in [alpha,1] (x=E'/E). Compare to 1 + alpha*ln(alpha)/(1-alpha).",
+   "proposed_check": "A=12 (carbon): integral -> 0.158; A=1 (hydrogen, alpha->0): xi -> 1.0 exactly (limit of the integral).",
+   "old_source": "def applied_neutron_moderation_ratio(A_target):\n    \"\"\"\n    domain: ['Applied Physics']\n    subdomain: ['Nuclear Engineering']\n    function: \"Average energy loss per collision: xi = 1+((A-1)^2/(2A))*ln((A-1)/(A+1)). H: xi=1, C: xi=0.158.\"\n    y_as_x: ['neutron_diffusion_length']\n    :param A_target: \"Moderator mass number\"\n    :return: \"Average logarithmic energy decrement\"\n    \"\"\"\n    if A_target == 1:\n        return 1.0\n    return 1 + ((A_target-1)**2/(2*A_target)) * np.log((A_target-1)/(A_target+1))"
+  }
+ ]
+}

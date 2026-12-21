@@ -1,0 +1,1087 @@
+[
+  {
+    "function_name": "smagorinsky_model_viscosity",
+    "function_context": "Computes the Smagorinsky subgrid-scale (SGS) eddy kinematic viscosity nu_t = (C_s*Delta)^2*|S_bar| for LES closure of the filtered incompressible Navier-Stokes equations.",
+    "params": {
+      "C_s": {
+        "precise_description": "Dimensionless Smagorinsky constant setting the SGS mixing length ell_s = C_s*Delta; appears squared so nu_t scales as C_s^2. Theoretical Lilly value ~0.17 for inertial-range equilibrium under a sharp cutoff, reduced to ~0.1 in shear and near walls in practice.",
+        "canonical_names": [
+          "Smagorinsky constant C_s"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the squared coefficient C_s^2 used in dynamic models (this is C_s itself, which is then squared)",
+          "not the von Karman constant kappa~0.41 of the mixing-length wall law",
+          "not the k-epsilon C_mu~0.09 (different closure)",
+          "not the eddy diffusivity ratio or turbulent Prandtl number"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 0.25,
+          "note": "practical range ~0.1-0.2; Lilly ~0.17"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "0 in laminar/wall regions after damping; dynamic models may give slightly negative values clipped to 0"
+        },
+        "invalid_conditions": [
+          "C_s \u003c 0 unphysical (negative SGS viscosity / unbounded backscatter without clipping)"
+        ]
+      },
+      "S_strain_rate": {
+        "precise_description": "Magnitude of the resolved (filtered) strain-rate tensor |S_bar| = sqrt(2 S_bar_ij S_bar_ij) in s^-1, the second invariant of the symmetric resolved velocity-gradient tensor. It is the deformation rate driving SGS dissipation and is always non-negative.",
+        "canonical_names": [
+          "resolved strain-rate magnitude |S_bar|",
+          "filtered strain-rate norm"
+        ],
+        "source_type": "derived",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the vorticity magnitude |omega| (this is the symmetric strain part, not antisymmetric)",
+          "not a single velocity-gradient component du/dy (this is the full tensor norm sqrt(2 S_ij S_ij))",
+          "not the unfiltered/instantaneous strain (this is the resolved/filtered field)",
+          "not the rotation-rate tensor invariant"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative shear rate in s^-1"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "very high strain near walls / strong shear"
+        },
+        "invalid_conditions": [
+          "negative value (a magnitude cannot be negative)"
+        ]
+      },
+      "delta_grid": {
+        "precise_description": "LES filter/grid width Delta in metres, the cutoff length separating resolved from subgrid scales (commonly (dx*dy*dz)^(1/3) for anisotropic cells). Appears squared so nu_t scales as Delta^2; sets the SGS mixing length C_s*Delta.",
+        "canonical_names": [
+          "filter width Delta",
+          "LES grid width"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the molecular mean free path or Kolmogorov scale eta",
+          "not the integral length scale of the energy-containing eddies",
+          "not the wall distance y",
+          "not the test-filter width used in the dynamic procedure"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000,
+          "note": "grid spacing in metres, problem-dependent"
+        },
+        "edge_range": {
+          "min": 1e-9,
+          "max": 100000,
+          "note": "DNS-fine to geophysical-coarse grids"
+        },
+        "invalid_conditions": [
+          "delta_grid \u003c= 0 unphysical (non-positive filter width)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "High-Reynolds-number turbulence with a resolved inertial range and scale separation between resolved and subgrid motions.",
+        "binding": "soft",
+        "variables_bound": [
+          "S_strain_rate",
+          "delta_grid"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume high-Reynolds-number turbulence with a resolved inertial range (scale separation)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Local-equilibrium, purely dissipative closure: SGS production balances dissipation and the model cannot represent energy backscatter (nu_t \u003e= 0).",
+        "binding": "soft",
+        "variables_bound": [
+          "C_s",
+          "S_strain_rate"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the SGS model as purely dissipative (no backscatter) under local equilibrium? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Result has units m^2/s (kinematic viscosity): (C_s dimensionless * Delta in m)^2 * |S| in s^-1.",
+        "binding": "hard",
+        "variables_bound": [
+          "C_s",
+          "delta_grid",
+          "S_strain_rate"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "delta_grid \u003e 0 and S_strain_rate \u003e= 0 and C_s \u003e= 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "nu_t -\u003e 0 as |S_bar| -\u003e 0 (no shear, no SGS viscosity)",
+      "nu_t -\u003e 0 as Delta -\u003e 0 (DNS limit, fully resolved)",
+      "spuriously nonzero in laminar pure shear (no damping)",
+      "does not vanish at walls without Van Driest damping",
+      "scales as Delta^2 so coarse grids give large eddy viscosity"
+    ]
+  },
+  {
+    "function_name": "eddy_diffusivity",
+    "function_context": "Computes the Prandtl mixing-length turbulent (eddy) kinematic viscosity nu_t = l^2*|du/dy| from a supplied mean-velocity profile differentiated numerically at a wall-normal station.",
+    "params": {
+      "h": {
+        "precise_description": "Central-difference step size in metres used to numerically estimate du/dy as (u(y+h)-u(y-h))/(2h); a purely numerical discretization parameter with no physical meaning. Defaults to max(|y|,1)*1e-6.",
+        "canonical_names": [
+          "finite-difference step h"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the mixing length l",
+          "not the wall distance y",
+          "not a physical eddy scale (it is a numerical derivative step)",
+          "not the grid filter width Delta"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.01,
+          "note": "small enough to resolve the slope, large enough to avoid round-off"
+        },
+        "edge_range": {
+          "min": 1e-14,
+          "max": 1,
+          "note": "extreme steps risk round-off or truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0 (division by 2h fails / no derivative)"
+        ]
+      },
+      "mixing_length": {
+        "precise_description": "Prandtl mixing length l in metres: the transverse distance an eddy carries a fluid parcel before mixing. Enters quadratically (nu_t ~ l^2); typically l = kappa*y near a wall. Only l^2 appears so sign is immaterial.",
+        "canonical_names": [
+          "Prandtl mixing length l"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the integral length scale or Taylor microscale",
+          "not the wall distance y (though often l=kappa*y)",
+          "not the LES filter width Delta",
+          "not the Kolmogorov dissipation scale eta"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10,
+          "note": "non-negative length in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "large free-shear-layer mixing lengths"
+        }
+      },
+      "u_func": {
+        "precise_description": "Callable u(y) returning local mean (time-averaged) streamwise velocity in m/s as a function of wall-normal coordinate y in metres. The shear rate du/dy is differentiated numerically from this, not supplied; must be smoothly evaluable at y +/- h.",
+        "canonical_names": [
+          "mean velocity profile u(y)"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the instantaneous velocity (this is the time-averaged mean)",
+          "not the friction velocity u_tau",
+          "not a pre-computed gradient du/dy (the function differentiates it)",
+          "not the fluctuation velocity u'"
+        ],
+        "valid_range": {
+          "min": -10000,
+          "max": 10000,
+          "note": "subsonic-to-supersonic mean speeds in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "bounded by speed of light if relativistic"
+        },
+        "invalid_conditions": [
+          "non-callable or non-finite output at y +/- h"
+        ]
+      },
+      "y": {
+        "precise_description": "Wall-normal (transverse) coordinate y in metres at which the eddy diffusivity is evaluated; the differentiation point for du/dy and, where l=kappa*y, the setter of the local mixing length. Conventionally measured outward from the wall (y\u003e=0).",
+        "canonical_names": [
+          "wall-normal coordinate y"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the streamwise coordinate x",
+          "not the mixing length l",
+          "not the finite-difference step h",
+          "not the velocity"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "distance from wall in metres"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 1000,
+          "note": "negative y for channel center-out conventions"
+        }
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "High-Reynolds-number, statistically steady, locally one-dimensional parallel shear flow in local equilibrium (production ~ dissipation).",
+        "binding": "soft",
+        "variables_bound": [
+          "u_func",
+          "mixing_length"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a high-Re steady parallel shear flow in local equilibrium? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "u(y) must be smoothly differentiable at y over a neighbourhood y +/- h for the central difference to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "u_func",
+          "y",
+          "h"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the supplied velocity profile smoothly evaluable in a neighbourhood of the evaluation point? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Gradient-diffusion (Boussinesq) hypothesis: model wrongly gives zero eddy viscosity wherever du/dy=0, fails in separation/recirculation/non-local transport.",
+        "binding": "soft",
+        "variables_bound": [
+          "u_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer recognize the gradient-diffusion limit (zero nu_t at zero mean shear) of the mixing-length closure? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "nu_t -\u003e 0 where du/dy = 0 (e.g. centerline/extrema) -- a known model deficiency",
+      "nu_t = 0 if mixing_length = 0",
+      "round-off-dominated derivative if h is too small",
+      "truncation error if h exceeds the scale of velocity variation",
+      "always non-negative because |du/dy| is taken"
+    ]
+  },
+  {
+    "function_name": "navier_stokes_energy_spectrum_fft",
+    "function_context": "Synthesises a divergence-free homogeneous-isotropic turbulence field on a (2pi)^3 periodic box and returns the shell-integrated energy spectrum E(k), nonlinear transfer T(k), spectral flux Pi(k), and Parseval/triadic conservation checks.",
+    "params": {
+      "N": {
+        "precise_description": "Linear grid resolution: the field uses N^3 collocation points; sets the Nyquist k_max=N/2 and the number of integer shells 1..N/2. Larger N widens the resolvable inertial range at O(N^3 log N) FFT cost. Dimensionless integer.",
+        "canonical_names": [
+          "grid resolution N",
+          "linear mesh size"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a wavenumber (it is the count of grid points per dimension)",
+          "not the number of shells (that is N/2)",
+          "not a Reynolds number",
+          "not a time-step count"
+        ],
+        "valid_range": {
+          "min": 16,
+          "max": 512,
+          "note": "practical FFT grid sizes; even integer"
+        },
+        "edge_range": {
+          "min": 8,
+          "max": 2048,
+          "note": "tiny (poor fit) to large (expensive) grids"
+        },
+        "invalid_conditions": [
+          "N \u003c= 0",
+          "non-integer N",
+          "N \u003c 8 (too few shells to fit a slope)"
+        ]
+      },
+      "p_slope": {
+        "precise_description": "Target inertial-range power-law exponent imposed on the synthetic spectrum E(k) ~ k^p_slope (default -5/3, the Kolmogorov K41 value). Internally amplitudes are scaled by k^((p-2)/2) since E ~ k^2 |u_hat|^2. Dimensionless.",
+        "canonical_names": [
+          "spectral slope p",
+          "Kolmogorov exponent -5/3"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the fitted output slope (this is the imposed target; output is the measured fit)",
+          "not the velocity-amplitude exponent (p-2)/2",
+          "not a structure-function exponent zeta_2",
+          "not the dissipation rate"
+        ],
+        "valid_range": {
+          "min": -3,
+          "max": -1,
+          "note": "physical energy spectra range -5/3 (3D) to -3 (2D enstrophy)"
+        },
+        "edge_range": {
+          "min": -7,
+          "max": 1,
+          "note": "steep passive-scalar-like or unusual rising spectra"
+        }
+      },
+      "seed": {
+        "precise_description": "Integer seed for numpy default_rng generating the Gaussian white field that is projected to divergence-free state. Fixes a single deterministic turbulent realisation; different seeds give different realisations with the same ensemble-mean spectrum. Dimensionless integer.",
+        "canonical_names": [
+          "RNG seed"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a physical parameter (purely a reproducibility control)",
+          "not a wavenumber or shell index",
+          "not a time",
+          "not a grid size"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 4294967295,
+          "note": "valid numpy seed range"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 9999999999,
+          "note": "any non-negative integer"
+        },
+        "invalid_conditions": [
+          "negative seed (invalid for default_rng)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Incompressibility: the synthesised field is solenoidal (k.u_hat=0) via the Leray projector, enforcing div u = 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "N",
+          "seed"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the velocity field as divergence-free (incompressible/solenoidal)? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "Triadic detailed balance: the inviscid nonlinearity conserves total kinetic energy, sum_k T(k) ~ 0 to numerical precision.",
+        "binding": "hard",
+        "variables_bound": [
+          "N",
+          "p_slope"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assert that the nonlinear transfer spectrum sums to zero (energy redistribution, not creation)? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "Statistical homogeneity and isotropy on a triply periodic (2pi)^3 box.",
+        "binding": "hard",
+        "variables_bound": [
+          "N"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume homogeneous isotropic turbulence on a periodic box? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "zero (k=0) mean mode is set to zero amplitude (no DC velocity)",
+      "Kmag at origin floored to 1e-12 to avoid division by zero in the projector",
+      "slope fit excludes k\u003c3 and k\u003eN/2-3 to avoid forcing/aliasing bias",
+      "discrete-shell binning biases the fitted slope (e.g. ~-1.6 instead of -5/3 at small N)",
+      "Parseval check KE_physical ~ KE_spectral to FFT round-off (~1e-10)"
+    ]
+  },
+  {
+    "function_name": "k_epsilon_turbulent_viscosity",
+    "function_context": "Computes the kinematic turbulent eddy viscosity nu_t = C_mu*k^2/epsilon of the standard two-equation k-epsilon RANS model (Kolmogorov-Prandtl relation).",
+    "params": {
+      "C_mu": {
+        "precise_description": "Dimensionless empirical model constant of the eddy-viscosity relation, standard value ~0.09, calibrated from local-equilibrium shear flow (C_mu = (u'v'/k)^2). Strictly positive; replaced by a strain/rotation-dependent function in realizable/RNG variants.",
+        "canonical_names": [
+          "C_mu",
+          "k-epsilon eddy-viscosity constant"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the Smagorinsky constant C_s~0.1-0.17",
+          "not the von Karman constant kappa",
+          "not the C_1eps/C_2eps epsilon-equation constants",
+          "not the turbulent Prandtl number"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 0.15,
+          "note": "standard ~0.09"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "strain-dependent values in realizable/RNG models"
+        },
+        "invalid_conditions": [
+          "C_mu \u003c= 0 (nonpositive eddy viscosity coefficient)"
+        ]
+      },
+      "epsilon_diss": {
+        "precise_description": "Turbulent dissipation rate (rate of conversion of turbulent kinetic energy to internal energy at Kolmogorov scales) in m^2/s^3; strictly positive (numerically floored). Together with k it sets the turbulence time scale tau=k/epsilon and length scale L=k^(3/2)/epsilon.",
+        "canonical_names": [
+          "dissipation rate epsilon",
+          "turbulent dissipation"
+        ],
+        "source_type": "derived",
+        "economic_type": "other",
+        "is_not": [
+          "not the SGS dissipation eps_sgs (this is the RANS transported epsilon)",
+          "not the turbulent kinetic energy k",
+          "not the specific dissipation rate omega=epsilon/(C_mu k) of k-omega models",
+          "not a power in watts"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 1000000,
+          "note": "positive dissipation in m^2/s^3"
+        },
+        "edge_range": {
+          "min": 1e-20,
+          "max": 1000000000000,
+          "note": "near-laminar tiny to extreme-turbulence large"
+        },
+        "invalid_conditions": [
+          "epsilon_diss \u003c= 0 (division by zero / unphysical)"
+        ]
+      },
+      "k_tke": {
+        "precise_description": "Turbulent kinetic energy per unit mass, k = (1/2)\u003cu_i' u_i'\u003e, in m^2/s^2; strictly non-negative; sets the turbulent velocity scale sqrt(k) and appears squared so nu_t scales strongly with turbulence intensity. Obtained from the transported k-equation.",
+        "canonical_names": [
+          "turbulent kinetic energy k",
+          "TKE"
+        ],
+        "source_type": "derived",
+        "economic_type": "specific_energy",
+        "is_not": [
+          "not the total kinetic energy of the mean flow (this is fluctuation energy)",
+          "not the dissipation epsilon",
+          "not a wavenumber k",
+          "not a thermal energy"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "non-negative specific energy m^2/s^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "very high free-stream turbulence intensity"
+        },
+        "invalid_conditions": [
+          "k_tke \u003c 0 (negative fluctuation energy is unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid for fully developed, high-Reynolds-number, near-isotropic equilibrium turbulence away from walls; inaccurate in strong curvature, rotation, adverse pressure gradients, separation, stagnation.",
+        "binding": "soft",
+        "variables_bound": [
+          "k_tke",
+          "epsilon_diss"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume high-Re local-equilibrium isotropic turbulence (standard k-epsilon validity)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Dissipation rate must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_diss"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "epsilon_diss \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "Result has kinematic-viscosity units m^2/s: dimensionless * (m^2/s^2)^2 / (m^2/s^3).",
+        "binding": "hard",
+        "variables_bound": [
+          "C_mu",
+          "k_tke",
+          "epsilon_diss"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "k_tke \u003e= 0 and epsilon_diss \u003e 0 and C_mu \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "nu_t -\u003e infinity as epsilon -\u003e 0 (numerical floor prevents blow-up)",
+      "nu_t -\u003e 0 as k -\u003e 0 (no fluctuations, no eddy viscosity)",
+      "nu_t scales as k^2 so very sensitive to turbulence intensity",
+      "negative k (if passed) gives positive nu_t via squaring but is unphysical"
+    ]
+  },
+  {
+    "function_name": "sabra_shell_model_spectrum_slope",
+    "function_context": "Time-integrates the Sabra shell model of 3D turbulence with an exponential-integrating-factor RK4 and extracts the stationary inertial-range energy-spectrum slope, velocity slope, mean spectral flux, and an inviscid energy-conservation drift check.",
+    "params": {
+      "N_shells": {
+        "precise_description": "Number of logarithmically spaced wavenumber shells retained (default 20); each shell holds one complex amplitude u_n at k_n=k0*lambda^n, so N sets the decade span between forcing and dissipation, i.e. the effective Reynolds-number range. Dimensionless integer.",
+        "canonical_names": [
+          "number of shells N"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the grid resolution of a spatial field (shell models have no spatial grid)",
+          "not a shell index n",
+          "not the fit window bounds fit_lo/fit_hi",
+          "not a Reynolds number"
+        ],
+        "valid_range": {
+          "min": 10,
+          "max": 40,
+          "note": "enough shells to span an inertial range plus dissipation"
+        },
+        "edge_range": {
+          "min": 5,
+          "max": 60,
+          "note": "few-shell coarse to many-shell wide cascade"
+        },
+        "invalid_conditions": [
+          "N_shells \u003c 3 (nonlinear triad coupling undefined)"
+        ]
+      },
+      "dt": {
+        "precise_description": "Fixed time step (model time units) of the integrating-factor RK4 integrator (default 5e-3), limited by nonlinear accuracy (must resolve the fastest shell turnover ~1/(k_N|u_N|)) since viscous stiffness is handled exactly. Seconds in model units.",
+        "canonical_names": [
+          "time step dt"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the total integration time t_final",
+          "not the eddy turnover time",
+          "not the averaging fraction t_avg_frac",
+          "not the inviscid-check span t_check"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.01,
+          "note": "small enough for nonlinear accuracy/stability"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 0.05,
+          "note": "very fine to coarse stepping"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0"
+        ]
+      },
+      "epsilon_sabra": {
+        "precise_description": "Sabra cascade parameter epsilon (default 0.5) fixing the nonlinear coefficients b=-epsilon, c=+(1-epsilon) with a=1; sets the energy partition and the second quadratic invariant, controlling forward vs inverse cascade. epsilon=1/2 is the canonical 3D K41 forward-cascade choice. Dimensionless.",
+        "canonical_names": [
+          "Sabra parameter epsilon"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the viscous dissipation rate epsilon of Navier-Stokes (this is a coupling coefficient)",
+          "not the kinematic viscosity nu_visc",
+          "not the shell-spacing lambda",
+          "not the forcing amplitude"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "physical Sabra range; 0.5 canonical 3D"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 2,
+          "note": "values outside (0,1) alter cascade direction / invariant"
+        }
+      },
+      "f_amp": {
+        "precise_description": "Forcing amplitude applied to the two largest scales (shells n=1,2) as constant complex injection (default 1e-2); sets the energy-injection rate and hence the saturated cascade flux and overall energy level. Model velocity-amplitude units per time.",
+        "canonical_names": [
+          "forcing amplitude f"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the saturated cascade flux (it drives but does not equal the flux)",
+          "not a velocity amplitude u_n",
+          "not the viscosity",
+          "not the dissipation rate epsilon"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "small steady large-scale forcing"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "zero gives decaying turbulence; large gives strong cascade"
+        },
+        "invalid_conditions": [
+          "negative amplitude is meaningless here (complex injection magnitude)"
+        ]
+      },
+      "fit_hi": {
+        "precise_description": "Highest shell index of the inertial-range slope-fit window (default 13); should sit below the viscous dissipation shells to avoid dissipation-range bending; clamped to N-1. Dimensionless integer.",
+        "canonical_names": [
+          "fit upper shell index"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a wavenumber k_n (it is an integer shell index)",
+          "not fit_lo",
+          "not the number of shells N",
+          "not the dissipation shell wavenumber"
+        ],
+        "valid_range": {
+          "min": 6,
+          "max": 18,
+          "note": "below the dissipation range"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 39,
+          "note": "clamped to N-1 internally"
+        },
+        "invalid_conditions": [
+          "fit_hi \u003c= fit_lo (no fit window)"
+        ]
+      },
+      "fit_lo": {
+        "precise_description": "Lowest shell index of the inertial-range slope-fit window (default 4); should sit above the forced large scales to avoid forcing contamination; clamped to valid shells. Dimensionless integer.",
+        "canonical_names": [
+          "fit lower shell index"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a wavenumber (it is a shell index)",
+          "not fit_hi",
+          "not the forcing shell indices n=1,2 directly (it is chosen above them)",
+          "not k0"
+        ],
+        "valid_range": {
+          "min": 3,
+          "max": 10,
+          "note": "above the forced large scales"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 18,
+          "note": "clamped to valid shells internally"
+        },
+        "invalid_conditions": [
+          "fit_lo \u003e= fit_hi (no fit window)"
+        ]
+      },
+      "k0": {
+        "precise_description": "Smallest (forcing-scale) wavenumber k0 (default 1/16) anchoring the geometric ladder k_n=k0*lambda^n; sets the largest physical length scale (integral scale ~1/k0). Model inverse-length units, \u003e0.",
+        "canonical_names": [
+          "base wavenumber k0"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a generic shell wavenumber k_n (it is the n=0 anchor)",
+          "not the dissipation wavenumber",
+          "not the shell ratio lambda",
+          "not a length (it is inverse length)"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1,
+          "note": "model inverse-length units, \u003e0"
+        },
+        "edge_range": {
+          "min": 0.000001,
+          "max": 10,
+          "note": "very large or small integral scales"
+        },
+        "invalid_conditions": [
+          "k0 \u003c= 0"
+        ]
+      },
+      "lambda_shell": {
+        "precise_description": "Inter-shell wavenumber ratio lambda (default 2.0), the geometric spacing k_{n+1}/k_n; lambda=2 (octave) is standard for Sabra/GOY, balancing triad locality against spectral resolution. Dimensionless, \u003e1.",
+        "canonical_names": [
+          "shell ratio lambda"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a wavelength",
+          "not the Taylor microscale lambda of HIT",
+          "not k0",
+          "not the number of shells"
+        ],
+        "valid_range": {
+          "min": 1.5,
+          "max": 3,
+          "note": "\u003e1; 2.0 standard"
+        },
+        "edge_range": {
+          "min": 1.1,
+          "max": 5,
+          "note": "near-1 dense to wide-octave coarse"
+        },
+        "invalid_conditions": [
+          "lambda_shell \u003c= 1 (non-increasing wavenumber ladder)"
+        ]
+      },
+      "nu_visc": {
+        "precise_description": "Kinematic viscosity nu (default 1e-5) in the linear dissipation -nu k_n^2 u_n draining energy at high k; small nu pushes the dissipation shell to large n and widens the inertial range. Model units length^2/time.",
+        "canonical_names": [
+          "kinematic viscosity nu"
+        ],
+        "source_type": "defined",
+        "economic_type": "kinematic_viscosity",
+        "is_not": [
+          "not the dynamic viscosity mu",
+          "not the eddy viscosity nu_t",
+          "not the dissipation rate epsilon",
+          "not the Sabra coefficient epsilon_sabra"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "small for high effective Reynolds number"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "near-inviscid to strongly damped"
+        },
+        "invalid_conditions": [
+          "nu_visc \u003c 0 (negative viscosity / anti-dissipation)"
+        ]
+      },
+      "t_avg_frac": {
+        "precise_description": "Trailing fraction of the run used to form the time-average \u003c|u_n|^2\u003e and mean flux (default 0.5); the leading 1-t_avg_frac is discarded as transient spin-up. Dimensionless in (0,1).",
+        "canonical_names": [
+          "averaging fraction"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a time (it is a fraction of t_final)",
+          "not t_final or t_check",
+          "not a shell index",
+          "not a probability"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 0.9,
+          "note": "fraction of run averaged"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 0.99,
+          "note": "tiny or near-full averaging window"
+        },
+        "invalid_conditions": [
+          "t_avg_frac \u003c= 0 or \u003e= 1 (no usable averaging window)"
+        ]
+      },
+      "t_check": {
+        "precise_description": "Integration span (model time) of the SEPARATE inviscid, unforced reference run for the independent energy-conservation check (default 3.0); does not affect the forced-dissipative spectrum/slopes/flux. \u003e0.",
+        "canonical_names": [
+          "inviscid-check time span t_check"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not t_final of the main run",
+          "not the time step dt",
+          "not the averaging fraction",
+          "not an eddy turnover time"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 10,
+          "note": "model time over which conservation is probed"
+        },
+        "edge_range": {
+          "min": 0.1,
+          "max": 100,
+          "note": "short to long conservation probes"
+        },
+        "invalid_conditions": [
+          "t_check \u003c= 0"
+        ]
+      },
+      "t_final": {
+        "precise_description": "Total integration time of the forced-dissipative run (default 120) in model time units; must exceed several large-eddy turnover times for statistical stationarity before averaging; longer reduces slope scatter. \u003e0.",
+        "canonical_names": [
+          "total integration time t_final"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not t_check (separate inviscid run)",
+          "not the time step dt",
+          "not the eddy turnover time itself (must exceed several)",
+          "not the averaging fraction"
+        ],
+        "valid_range": {
+          "min": 20,
+          "max": 500,
+          "note": "several turnover times for stationarity"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 5000,
+          "note": "short transient-only to very long high-statistics runs"
+        },
+        "invalid_conditions": [
+          "t_final \u003c= 0",
+          "t_final too short for stationarity (biased slope)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "conservation_law",
+        "constraint": "Inviscid unforced energy conservation requires the coefficient structure c=a+b (a+b-c=0); the reported drift must vanish to numerical precision.",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_sabra"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer require the Sabra coefficients to satisfy c=a+b for inviscid energy conservation? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Forced-dissipative statistically stationary nonequilibrium state with a constant-flux inertial range between forcing (small n) and viscous (large n) scales.",
+        "binding": "soft",
+        "variables_bound": [
+          "f_amp",
+          "nu_visc",
+          "N_shells",
+          "t_final"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a statistically stationary forced-dissipative constant-flux cascade? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Fit window must lie strictly in the inertial range (fit_lo above forcing, fit_hi below dissipation) for the slope to recover K41 scaling.",
+        "binding": "soft",
+        "variables_bound": [
+          "fit_lo",
+          "fit_hi",
+          "nu_visc"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "fit_lo \u003c fit_hi"
+      },
+      {
+        "type": "regime",
+        "constraint": "Velocity and spectrum slopes obey the algebraic identity spectrum_slope = 2*velocity_slope - 1 from E(k_n)=|u_n|^2/k_n.",
+        "binding": "hard",
+        "variables_bound": [
+          "k0",
+          "lambda_shell"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use spectrum_slope = 2*velocity_slope - 1? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "with the correct c=a+b coefficients the inviscid drift ~1e-12 (machine precision)",
+      "the historically wrong sign c=-(1-epsilon) breaks conservation and the cascade blows up",
+      "nu_visc -\u003e 0 widens the inertial range but eventually causes numerical divergence (exact integrating factor mitigates stiffness)",
+      "fit window slipping into the dissipation range steepens (bends down) the fitted slope",
+      "too-short t_final yields a non-stationary, scattered slope",
+      "fallback mask used when fewer than two positive-energy shells lie in the window"
+    ]
+  },
+  {
+    "function_name": "turbulence_structure_function_s2_from_spectrum",
+    "function_context": "Evaluates by spectral quadrature the trace second-order velocity structure function D_ii(r)=4 integral E[1-sinc(kr)]dk, the turbulent kinetic energy K=integral E dk, and the dissipation epsilon=2 nu integral k^2 E dk for a prescribed Saffman-type spectrum E(k)=a k^4 exp(-b k^2).",
+    "params": {
+      "a_spec": {
+        "precise_description": "Energy-spectrum amplitude a in E(k)=a k^4 exp(-b k^2) (default 1.0); a linear prefactor scaling the overall turbulence energy level so that K, epsilon, and D_ii all scale linearly with a. Units chosen so E(k) has m^3/s^2.",
+        "canonical_names": [
+          "spectrum amplitude a"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the Kolmogorov constant C (~1.5)",
+          "not the spectrum cutoff parameter b",
+          "not the dissipation rate epsilon",
+          "not a dimensionless slope"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "positive amplitude scaling energy level"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "zero gives trivially zero energy"
+        },
+        "invalid_conditions": [
+          "a_spec \u003c 0 (negative energy spectrum is unphysical)"
+        ]
+      },
+      "b_spec": {
+        "precise_description": "Spectrum cutoff/shape parameter b (length^2) in E(k)=a k^4 exp(-b k^2) (default 1.0); the Gaussian width placing the dissipation wavenumber and peak near k~1/sqrt(b). Larger b shifts energy to lower k, with K ~ b^(-5/2) and the enstrophy integral ~ b^(-7/2).",
+        "canonical_names": [
+          "spectrum width parameter b"
+        ],
+        "source_type": "defined",
+        "economic_type": "area",
+        "is_not": [
+          "not the dissipation wavenumber k_d (k_d~1/sqrt(b))",
+          "not a length (it is length squared)",
+          "not the amplitude a",
+          "not the kinematic viscosity nu"
+        ],
+        "valid_range": {
+          "min": 0.000001,
+          "max": 1000000,
+          "note": "positive length^2 in m^2"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1000000000000,
+          "note": "very small (broad spectrum) to very large (narrow low-k)"
+        },
+        "invalid_conditions": [
+          "b_spec \u003c= 0 (non-decaying or divergent spectrum)"
+        ]
+      },
+      "nu": {
+        "precise_description": "Kinematic viscosity nu in m^2/s; multiplies the enstrophy integral to set epsilon = 2 nu integral k^2 E dk and fixes the Kolmogorov microscale and the viscous-range slope of D_ii. Does not affect K (the pure spectral integral).",
+        "canonical_names": [
+          "kinematic viscosity nu"
+        ],
+        "source_type": "measured",
+        "economic_type": "kinematic_viscosity",
+        "is_not": [
+          "not the dynamic viscosity mu",
+          "not the eddy/turbulent viscosity nu_t",
+          "not the dissipation rate epsilon (nu is a factor in it)",
+          "not the spectrum width b"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 0.01,
+          "note": "physical fluid kinematic viscosity in m^2/s"
+        },
+        "edge_range": {
+          "min": 1e-12,
+          "max": 1,
+          "note": "low-viscosity gases to high-viscosity fluids"
+        },
+        "invalid_conditions": [
+          "nu \u003c 0 (negative viscosity / anti-dissipation)"
+        ]
+      },
+      "r": {
+        "precise_description": "Two-point separation distance r in metres (r\u003e0) at which the velocity-increment variance D_ii(r) is sampled; small r probes the viscous range (D_ii ~ r^2 epsilon/(3 nu)), large r the energy-containing scales (D_ii -\u003e 4K). Enters only through the dimensionless product kr in the sinc kernel.",
+        "canonical_names": [
+          "separation distance r",
+          "two-point increment r"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a wavenumber k or kr (it is the physical separation)",
+          "not a radius from an origin",
+          "not the integral or Taylor length scale (it is the free sampling variable)",
+          "not the Kolmogorov eta"
+        ],
+        "valid_range": {
+          "min": 1e-9,
+          "max": 1000,
+          "note": "positive separation in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "r-\u003e0 viscous limit, r-\u003einf decorrelation limit"
+        },
+        "invalid_conditions": [
+          "r \u003c 0 (negative separation undefined)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "symmetry",
+        "constraint": "Statistically homogeneous, isotropic, incompressible turbulence so the sinc kernel sin(kr)/(kr) is the exact angle-averaged correlation.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "a_spec",
+          "b_spec"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume homogeneous isotropic incompressible turbulence (HIT)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Spectrum must be integrable: E ~ k^4 at low k (Saffman class) and Gaussian decay at high k guarantee finite K and enstrophy integrals.",
+        "binding": "hard",
+        "variables_bound": [
+          "a_spec",
+          "b_spec"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "a_spec \u003e= 0 and b_spec \u003e 0"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Asymptotic limits: D_ii -\u003e r^2 epsilon/(3 nu) as r-\u003e0 and D_ii -\u003e 4K as r-\u003einfinity.",
+        "binding": "soft",
+        "variables_bound": [
+          "r",
+          "nu"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use the small-r viscous limit (~r^2) and large-r saturation (-\u003e4K) of the structure function? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "as r-\u003e0 the sinc series 1-(kr)^2/6 gives D_ii -\u003e r^2 epsilon/(3 nu) (viscous range)",
+      "as r-\u003einfinity D_ii -\u003e 4K (increments decorrelate)",
+      "K independent of nu; epsilon proportional to nu",
+      "b-\u003e0 makes the spectrum non-integrable (divergent K/enstrophy)",
+      "a=0 gives zero energy, dissipation, and structure function",
+      "kr\u003c1e-8 branch avoids 0/0 in the sinc kernel"
+    ]
+  }
+]

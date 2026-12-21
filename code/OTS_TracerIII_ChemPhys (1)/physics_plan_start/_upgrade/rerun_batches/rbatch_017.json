@@ -1,0 +1,66 @@
+{
+ "batch_id": 17,
+ "domain": "Medical Physics",
+ "functions": [
+  {
+   "name": "med_dose_rate_effect_factor",
+   "severity": 3,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Returns the closed-form Lea-Catcheside G-factor G=2(mu t-1+e^{-mu t})/(mu t)^2 for a single square dose pulse. G is fundamentally a normalized double time integral over the dose-rate temporal profile weighted by the sublethal-damage repair kernel; the closed form holds only for a constant dose rate over [0,t]. For an arbitrary fractionation/dose-rate profile the integral must be performed. The function also fakes the irradiation time as t=1/D_rate.",
+   "proposed_math": "G = (2/D_total^2) integral_0^inf dt D-dot(t) integral_0^t dt' D-dot(t') exp(-mu (t-t')), where D-dot(t) is the instantaneous dose rate and D_total=integral D-dot dt. Constant rate over [0,T] -> G=2(muT-1+e^{-muT})/(muT)^2.",
+   "proposed_signature": "def lea_catcheside_g_factor(dose_rate_profile, t_total: float, mu_repair: float) -> float: # dose_rate_profile is a callable D-dot(t)",
+   "computation_strategy": "scipy.integrate.dblquad (or nested quad) of D-dot(t)*D-dot(t')*exp(-mu(t-t')) over the triangular domain 0<=t'<=t<=t_total, normalized by (quad of D-dot)^2, times 2. Cross-check vs closed form for a constant-rate pulse.",
+   "proposed_check": "Constant dose rate, mu*T=1: closed form G=2(1-1+e^{-1})/1 = 2*0.3679 = 0.7358; dblquad of the constant-rate profile must reproduce 0.7358. mu*T->0 limit -> G->1 (acute).",
+   "old_source": "def med_dose_rate_effect_factor(D_rate, alpha_lq, beta_lq, mu_repair):\n    '''\n    domain: ['Medical Physics']\n    subdomain: ['Radiotherapy', 'Radiobiology']\n    function: \"Dose rate effect: G = 2*(mu*t-1+exp(-mu*t))/(mu*t)^2 (Lea-Catcheside factor)\"\n    y_as_x: ['linear_quadratic_survival']\n    :param D_rate: \"Dose rate in Gy/s\"\n    :param alpha_lq: \"LQ alpha (context)\"\n    :param beta_lq: \"LQ beta (context)\"\n    :param mu_repair: \"Sublethal damage repair rate in s^-1\"\n    :return: \"G-factor (1 for acute, <1 for protracted)\"\n    '''\n    if D_rate == 0:\n        return 1.0\n    t = 1.0 / D_rate  # approximate irradiation time\n    mu_t = mu_repair * t\n    if mu_t < 1e-6:\n        return 1.0\n    return 2 * (mu_t - 1 + np.exp(-mu_t)) / mu_t**2"
+  },
+  {
+   "name": "highland_multiple_scattering",
+   "severity": 1,
+   "classification": "COMPUTE",
+   "calculus_kind": "none",
+   "problem": "Borderline. The Highland formula is itself a fitted approximation (legitimately algebraic), but the code drops the beta factor (sets z/beta -> z, omitting velocity) and so silently assumes beta=1, a non-relativistic-edge special case. Low severity since Highland is empirical by design.",
+   "proposed_math": "theta_0 = (13.6 MeV/(beta c p)) z sqrt(x/X0) [1 + 0.038 ln(x z^2/(X0 beta^2))], with beta = p c / sqrt((p c)^2 + (m c^2)^2) computed from momentum and particle mass; the (1/beta) factor restored.",
+   "proposed_signature": "def highland_multiple_scattering(p_MeV, L, X0, m_MeV, z=1) -> float  # computes beta from p and mass, includes 1/beta",
+   "computation_strategy": "Compute beta = p/sqrt(p^2+m^2) (natural units), plug into the Highland formula; pure arithmetic but with the velocity factor correctly carried.",
+   "proposed_check": "Ultra-relativistic limit (p >> m, beta->1) reproduces the current value; for a 50 MeV proton (m=938) beta~0.31 increases theta_0 by ~3.2x vs the beta=1 code.",
+   "old_source": "def highland_multiple_scattering(p_MeV, L, X0, z=1):\n    '''\n    domain: ['Medical Physics']\n    subdomain: ['Radiation Transport', 'Scattering']\n    function: \"Highland formula: theta_0 = (14.1 MeV/(p*c))*(z/beta)*sqrt(L/X0)*(1+0.038*ln(L/X0))\"\n    y_as_x: []\n    :param p_MeV: \"Momentum in MeV/c\"\n    :param L: \"Material thickness in metres\"\n    :param X0: \"Radiation length in metres\"\n    :param z: \"Charge of particle\"\n    :return: \"RMS scattering angle in radians\"\n    '''\n    return (14.1 / p_MeV) * z * np.sqrt(L / X0) * (1 + 0.038 * np.log(L / X0))"
+  },
+  {
+   "name": "let_from_stopping_power",
+   "severity": 1,
+   "classification": "COMPUTE",
+   "calculus_kind": "none",
+   "problem": "Pure pass-through: returns dE_dx unchanged and ignores rho. As written it computes nothing; the restricted LET L_Delta it claims to represent is the stopping power with delta-ray energy transfers above Delta removed, which requires integrating the energy-loss cross-section up to Delta. Borderline (severity 1).",
+   "proposed_math": "Restricted LET: L_Delta = N_e integral_{E_min}^{Delta} W (dsigma/dW) dW, the mean energy lost in collisions transferring < Delta per unit path; unrestricted LET (Delta->inf) recovers total dE/dx.",
+   "proposed_signature": "def let_from_stopping_power(dsigma_dW, n_electron, W_min, Delta_cutoff) -> float  # restricted LET by integrating the energy-transfer cross-section",
+   "computation_strategy": "scipy.integrate.quad of W*dsigma/dW over [W_min, Delta_cutoff] times electron density; Delta_cutoff->inf reproduces total stopping power.",
+   "proposed_check": "Delta_cutoff -> very large reproduces supplied unrestricted dE/dx; a Rutherford-like dsigma/dW ~ W^-2 gives L_Delta ~ ln(Delta/W_min) dependence.",
+   "old_source": "def let_from_stopping_power(dE_dx, rho):\n    '''\n    domain: ['Medical Physics']\n    subdomain: ['Radiation Transport']\n    function: \"LET: L_Delta = restricted stopping power. Unrestricted LET = dE/dx.\"\n    y_as_x: []\n    :param dE_dx: \"Linear stopping power in MeV/m\"\n    :param rho: \"Medium density in kg/m^3 (context)\"\n    :return: \"LET in MeV/m (= dE/dx for unrestricted)\"\n    '''\n    return dE_dx"
+  },
+  {
+   "name": "med_dose_volume_histogram",
+   "severity": 1,
+   "classification": "GENERALIZE",
+   "calculus_kind": "none",
+   "problem": "Borderline: cumulative-DVH is the empirical CDF of the dose distribution (an integral/counting over voxels), which is legitimately computed here via np.histogram + cumsum. The slight issue is it returns the histogram object rather than evaluating clinical metrics (D95, V20) that the y_as_x references, so it is more a data structure than a verifiable scalar oracle.",
+   "proposed_math": "Cumulative DVH: V(D) = (1/N) * sum_i Theta(d_i - D) = fraction of volume receiving dose >= D; metrics D_x = inf{ D : V(D) <= x/100 }, V_x = V(x Gy).",
+   "proposed_signature": "def med_dvh_metrics(dose_array: np.ndarray, D_levels: list[float], V_levels: list[float]) -> dict  # returns {'D95':..., 'V20':...}",
+   "computation_strategy": "numpy.sort + searchsorted on the empirical CDF (1 - cumsum(hist)/N) to evaluate D_x via inverse-CDF interpolation and V_x via direct fraction count.",
+   "proposed_check": "Uniform dose 60 Gy to all voxels -> D95 = 60, V20 = 1.0, V70 = 0.0. Linear ramp 0..100 over equal voxels -> D50 approx 50.",
+   "old_source": "def med_dose_volume_histogram(dose_array, n_bins=100):\n    '''\n    domain: ['Medical Physics']\n    subdomain: ['Radiotherapy', 'Plan Evaluation']\n    function: \"DVH: cumulative histogram of dose values over volume\"\n    y_as_x: ['dvh_metric_d95', 'dvh_metric_v20']\n    :param dose_array: \"Array of voxel doses in gray\"\n    :param n_bins: \"Number of bins\"\n    :return: \"Tuple (dose_bins, volume_fraction)\"\n    '''\n    hist, bins = np.histogram(dose_array, bins=n_bins)\n    cum = 1 - np.cumsum(hist) / len(dose_array)\n    return bins[:-1], cum"
+  },
+  {
+   "name": "med_wedge_angle_from_profile",
+   "severity": 1,
+   "classification": "GENERALIZE",
+   "calculus_kind": "none",
+   "problem": "Borderline. The docstring defines tan(theta) from the cross-field dose gradient, but the function returns only the bare dose ratio D_thin/D_thick (no geometry, no angle). It is a mislabeled trivial ratio rather than the stated wedge-angle computation.",
+   "proposed_math": "Wedge angle: theta = atan( (D_thin - D_thick) / (D_mid * w) ) where w is the lateral field width and D_mid the central dose; isodose tilt from the gradient of the lateral dose profile.",
+   "proposed_signature": "def med_wedge_angle(profile: callable, field_width: float, depth: float) -> float  # profile(x) -> dose across field",
+   "computation_strategy": "Fit/derive the lateral dose gradient dD/dx (numpy.gradient or linear fit of the profile), form tan(theta) = (gradient * normalization), return atan in degrees.",
+   "proposed_check": "Linear profile dropping 30% across a 20 cm field at depth where isodose tilt ~ 15 deg reproduces a standard 15-degree wedge; flat profile -> 0 deg.",
+   "old_source": "def med_wedge_angle_from_profile(D_open_thin, D_open_thick):\n    '''\n    domain: ['Medical Physics']\n    subdomain: ['Radiotherapy', 'Beam Modification']\n    function: \"Wedge angle: tan(theta) = (D_thin-D_thick)/(d*width) approximately\"\n    y_as_x: []\n    :param D_open_thin: \"Dose at thin end\"\n    :param D_open_thick: \"Dose at thick end\"\n    :return: \"Dose ratio at edges\"\n    '''\n    return D_open_thin / D_open_thick"
+  }
+ ]
+}

@@ -1,0 +1,546 @@
+[
+  {
+    "function_name": "autocorrelation_gaussian_pulse",
+    "function_context": "Deconvolves a measured intensity-autocorrelation FWHM into the true optical pulse-envelope FWHM by dividing by a shape-dependent deconvolution factor K.",
+    "params": {
+      "T_ac": {
+        "precise_description": "Measured full-width-at-half-maximum of the second-order intensity-autocorrelation trace A(tau)=integral I(t)I(t-tau)dt, in seconds. This is the directly observed autocorrelator output width, always broader than the real pulse FWHM by the shape factor K, and serves as the numerator of the deconvolution.",
+        "canonical_names": [
+          "autocorrelation FWHM T_AC",
+          "tau_AC"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not the true pulse FWHM (that is the returned T_pulse = T_AC/K)",
+          "not the 1/e half-width or 1/e^2 width (this is FWHM)",
+          "not the field-autocorrelation (first-order) width",
+          "not the spectral or coherence-time width"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1e-9,
+          "note": "femtoseconds to nanoseconds; autocorrelation widths of typical ultrashort pulses"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 0.000001,
+          "note": "attosecond-regime or long quasi-CW pulses (assumed-shape model degrades)"
+        },
+        "invalid_conditions": [
+          "T_ac \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "deconvolution": {
+        "precise_description": "Dimensionless shape-dependent deconvolution ratio K = T_AC/T_pulse mapping autocorrelation width to pulse width; defaults to sqrt(2) ~ 1.414 for a Gaussian intensity envelope, ~1.543 for sech^2, ~2.0 for Lorentzian. Appears in the denominator, so a larger K yields a shorter inferred pulse.",
+        "canonical_names": [
+          "deconvolution factor K",
+          "shape factor K"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not a time (it is a dimensionless ratio)",
+          "not the time-bandwidth product (0.441/0.315)",
+          "not the chirp parameter",
+          "not the autocorrelation width itself"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 2.5,
+          "note": "K\u003e1 always (AC broader than pulse); 1.414 Gaussian, 1.543 sech^2, ~2 Lorentzian"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 3,
+          "note": "exotic or rectangular profiles; K=1 only for a delta-like idealization"
+        },
+        "invalid_conditions": [
+          "K \u003c= 0",
+          "K \u003c 1 (would imply AC narrower than pulse, unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The deconvolution factor K must match the true pulse intensity shape; an incorrect K biases the recovered duration.",
+        "binding": "soft",
+        "variables_bound": [
+          "deconvolution"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer use a deconvolution factor consistent with the assumed pulse shape (e.g. 1.414 Gaussian, 1.543 sech^2)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The recovered duration is only meaningful under an assumed pulse shape; the phaseless symmetric autocorrelation cannot reveal chirp, asymmetry, or true shape.",
+        "binding": "soft",
+        "variables_bound": [
+          "T_ac",
+          "deconvolution"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer acknowledge that the result assumes a known pulse shape and cannot detect chirp/asymmetry? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "K \u003e 1 so the autocorrelation FWHM exceeds the pulse FWHM.",
+        "binding": "hard",
+        "variables_bound": [
+          "deconvolution"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "deconvolution \u003e= 1.0"
+      }
+    ],
+    "edge_case_behavior": [
+      "deconvolution -\u003e 0 causes division-by-zero / infinite duration",
+      "K = 1 returns T_pulse = T_AC (delta-like limit)",
+      "T_ac = 0 returns zero duration",
+      "very large K yields an unphysically short pulse"
+    ]
+  },
+  {
+    "function_name": "chirped_pulse_duration",
+    "function_context": "Computes the GVD-broadened duration of an initially unchirped Gaussian pulse after propagation distance z, T(z)=T0*sqrt(1+(beta_2*z/T0^2)^2).",
+    "params": {
+      "T0": {
+        "precise_description": "Initial 1/e intensity-or-field half-width of the input unchirped (transform-limited) Gaussian pulse, in seconds. It fixes the spectral bandwidth and the dispersion length L_D = T0^2/|beta_2|, and acts as the multiplicative prefactor of the result.",
+        "canonical_names": [
+          "initial pulse half-width T0",
+          "T_0"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the FWHM (this is the 1/e half-width)",
+          "not the broadened output duration T(z)",
+          "not the dispersion length L_D",
+          "not the group delay"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 1e-9,
+          "note": "fs to ps Gaussian pulse half-widths"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 0.000001,
+          "note": "few-cycle (where higher-order dispersion breaks validity) up to long pulses"
+        },
+        "invalid_conditions": [
+          "T0 \u003c= 0",
+          "non-finite value"
+        ]
+      },
+      "beta_2": {
+        "precise_description": "Group-velocity-dispersion parameter beta_2 = d^2k/d omega^2 = k'' of the medium at the carrier frequency, in s^2/m; the curvature of the propagation constant versus angular frequency. Only beta_2^2 enters the broadening magnitude, but its sign distinguishes normal (\u003e0) from anomalous (\u003c0) dispersion.",
+        "canonical_names": [
+          "GVD parameter beta_2",
+          "k''"
+        ],
+        "source_type": "measured",
+        "economic_type": "other",
+        "is_not": [
+          "not the fiber dispersion parameter D (ps/nm/km)",
+          "not the third-order dispersion beta_3",
+          "not the accumulated GDD = beta_2*z",
+          "not the propagation constant k itself or k'=1/v_g"
+        ],
+        "valid_range": {
+          "min": -1e-22,
+          "max": 1e-22,
+          "note": "typical glasses/fibers ~ +/- 1e-26 to 1e-24 s^2/m; both signs allowed"
+        },
+        "edge_range": {
+          "min": -1e-18,
+          "max": 1e-18,
+          "note": "strongly dispersive engineered media or near zero-dispersion wavelength"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "z": {
+        "precise_description": "Propagation distance through the dispersive medium, in metres. It enters only as the dimensionless ratio z/L_D = beta_2*z/T0^2, so broadening depends on accumulated group-delay dispersion rather than z alone; at z=0 the result equals T0.",
+        "canonical_names": [
+          "propagation distance z",
+          "fiber length L"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the dispersion length L_D = T0^2/|beta_2|",
+          "not the accumulated GDD beta_2*z",
+          "not a transverse coordinate",
+          "not the Rayleigh range"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "centimetres (bulk optics) to thousands of km (telecom fiber)"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 10000000,
+          "note": "negative z is mathematically symmetric (broadening identical) but physically backward propagation"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Linear, lossless, single-mode propagation dominated by second-order dispersion; self-phase modulation, gain/loss, and TOD are neglected.",
+        "binding": "hard",
+        "variables_bound": [
+          "T0",
+          "beta_2",
+          "z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume linear low-power propagation with only second-order GVD (no SPM, no TOD, no loss)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The input pulse is transform-limited (unchirped) Gaussian; any initial chirp would make broadening asymmetric in z and invalidate this form.",
+        "binding": "hard",
+        "variables_bound": [
+          "T0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume an initially unchirped (transform-limited) Gaussian input pulse? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Quasi-monochromatic / narrow-band pulse so the Taylor expansion of k(omega) to second order suffices (not valid for few-cycle ultra-broadband pulses).",
+        "binding": "soft",
+        "variables_bound": [
+          "T0",
+          "beta_2"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the pulse bandwidth narrow enough that second-order dispersion alone describes broadening (not few-cycle)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "z=0 returns exactly T0",
+      "z \u003e\u003e L_D gives linear spreading T ~ |beta_2|*z/T0",
+      "beta_2=0 gives no broadening (T=T0)",
+      "T0 -\u003e 0 makes the argument diverge (vanishing dispersion length, extreme broadening)",
+      "sign of beta_2 and z irrelevant to magnitude (only squared)"
+    ]
+  },
+  {
+    "function_name": "ultrafast_spectral_phase_taylor",
+    "function_context": "Evaluates the third-order Taylor expansion of the spectral phase phi(omega) about the carrier omega0 using GD, GDD, TOD and the constant offset phi0.",
+    "params": {
+      "GD": {
+        "precise_description": "Group delay GD = dphi/domega evaluated at the carrier omega0, in seconds. The linear phase slope that, via the Fourier shift theorem, rigidly translates the pulse envelope in time by t0 = -GD without changing its shape or duration.",
+        "canonical_names": [
+          "group delay GD",
+          "dphi/domega"
+        ],
+        "source_type": "defined",
+        "economic_type": "time",
+        "is_not": [
+          "not the group-delay dispersion GDD (s^2)",
+          "not the group velocity v_g",
+          "not the pulse duration",
+          "not the time delay tau of the autocorrelation"
+        ],
+        "valid_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "fs to ns of rigid temporal shift"
+        },
+        "edge_range": {
+          "min": -0.001,
+          "max": 0.001,
+          "note": "large delays in stretchers"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "GDD": {
+        "precise_description": "Group-delay dispersion (chirp coefficient) GDD = d^2phi/domega^2 at omega0, in s^2. The quadratic term making frequency-dependent arrival time tau(omega)=GD+GDD*(omega-omega0) linear in detuning, broadening a transform-limited pulse and imparting linear chirp.",
+        "canonical_names": [
+          "group-delay dispersion GDD",
+          "phi''"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the GVD parameter beta_2 (which is GDD per unit length, s^2/m)",
+          "not the group delay GD (s)",
+          "not third-order dispersion TOD (s^3)",
+          "not the accumulated phase phi0"
+        ],
+        "valid_range": {
+          "min": -1e-24,
+          "max": 1e-24,
+          "note": "typical few fs^2 to many fs^2 (1 fs^2 = 1e-30 s^2); up to large stretcher values"
+        },
+        "edge_range": {
+          "min": -1e-18,
+          "max": 1e-18,
+          "note": "large CPA-stretcher GDD"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "TOD": {
+        "precise_description": "Third-order dispersion TOD = d^3phi/domega^3 at omega0, in s^3. The cubic term adding curvature to the group delay versus frequency, producing asymmetric pulse distortion with oscillatory pre- or post-pulse satellites.",
+        "canonical_names": [
+          "third-order dispersion TOD",
+          "phi'''"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the propagation-constant beta_3 (TOD per unit length, s^3/m)",
+          "not GDD (s^2)",
+          "not fourth-order dispersion",
+          "not the group delay GD"
+        ],
+        "valid_range": {
+          "min": -1e-36,
+          "max": 1e-36,
+          "note": "typical fs^3 to many fs^3 (1 fs^3 = 1e-45 s^3)"
+        },
+        "edge_range": {
+          "min": -1e-30,
+          "max": 1e-30,
+          "note": "large broadband-compressor residual TOD"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      },
+      "omega": {
+        "precise_description": "Angular frequency at which the spectral phase is evaluated, in rad/s; the independent spectral variable spanning the pulse bandwidth. The detuning omega-omega0 from the carrier drives every dispersion term.",
+        "canonical_names": [
+          "angular frequency omega"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the carrier frequency omega0 (the expansion center)",
+          "not the optical frequency nu=omega/2pi",
+          "not the detuning omega-omega0 itself",
+          "not a temporal frequency in Hz"
+        ],
+        "valid_range": {
+          "min": 100000000000000,
+          "max": 100000000000000000,
+          "note": "optical/UV-IR angular frequencies (~1e15 rad/s for near-IR)"
+        },
+        "edge_range": {
+          "min": 1000000000000,
+          "max": 10000000000000000000,
+          "note": "THz to XUV/attosecond regimes"
+        },
+        "invalid_conditions": [
+          "omega \u003c= 0 (negative angular frequency unphysical for an optical field)"
+        ]
+      },
+      "omega0": {
+        "precise_description": "Central (carrier) angular frequency in rad/s about which the Taylor expansion is performed; the reference where detuning vanishes so phi(omega0)=phi0, typically the spectral centroid or peak.",
+        "canonical_names": [
+          "carrier angular frequency omega0",
+          "omega_0"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the evaluation frequency omega",
+          "not the cavity resonance frequency",
+          "not the Rabi or detuning frequency",
+          "not a beat frequency"
+        ],
+        "valid_range": {
+          "min": 100000000000000,
+          "max": 100000000000000000,
+          "note": "optical carrier angular frequencies"
+        },
+        "edge_range": {
+          "min": 1000000000000,
+          "max": 10000000000000000000,
+          "note": "THz to XUV carriers"
+        },
+        "invalid_conditions": [
+          "omega0 \u003c= 0"
+        ]
+      },
+      "phi0": {
+        "precise_description": "Absolute carrier-envelope-like spectral phase offset at omega0, in radians; a frequency-independent constant that sets the overall phase and produces a pure phase factor on the field, leaving the temporal intensity envelope and pulse shape unchanged.",
+        "canonical_names": [
+          "absolute phase offset phi0",
+          "carrier-envelope phase offset"
+        ],
+        "source_type": "defined",
+        "economic_type": "angle",
+        "is_not": [
+          "not the group delay GD",
+          "not the time-dependent CEP slip rate",
+          "not a spectral phase slope",
+          "not the GDD"
+        ],
+        "valid_range": {
+          "min": -3.141592653589793,
+          "max": 3.141592653589793,
+          "note": "radians, defined modulo 2pi"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 100,
+          "note": "unwrapped multi-cycle phase accumulations"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Spectral phase varies slowly and smoothly over the bandwidth so a low-order (cubic) Taylor expansion about omega0 captures it (perturbative, quasi-monochromatic-carrier picture).",
+        "binding": "soft",
+        "variables_bound": [
+          "GDD",
+          "TOD",
+          "omega",
+          "omega0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the spectral phase is well approximated by a third-order Taylor expansion about the carrier? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Expansion is most accurate for small detuning |omega-omega0| within the pulse bandwidth; large detuning accumulates truncation error.",
+        "binding": "soft",
+        "variables_bound": [
+          "omega",
+          "omega0"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the evaluation frequency within or near the pulse bandwidth where the truncated expansion is valid? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "omega = omega0 returns phi0 (all detuning terms vanish)",
+      "all dispersion terms zero returns a constant flat phase phi0",
+      "large detuning amplifies the cubic TOD term dominating the phase",
+      "negative GDD/TOD flip the chirp/asymmetry sign"
+    ]
+  },
+  {
+    "function_name": "ponderomotive_energy",
+    "function_context": "Computes the cycle-averaged quiver (ponderomotive) energy U_p = e^2*E_0^2/(4*m_e*omega^2) of a free non-relativistic electron in a linearly polarized oscillating field.",
+    "params": {
+      "E_field": {
+        "precise_description": "Peak (crest) amplitude E_0 of the linearly polarized laser electric field, in V/m; the maximum value of E(t)=E_0*cos(omega*t), not the RMS. It enters quadratically so U_p scales as E_0^2 (equivalently as cycle-averaged intensity I = (1/2)*c*epsilon_0*E_0^2).",
+        "canonical_names": [
+          "peak electric field amplitude E_0"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the RMS field E_0/sqrt(2)",
+          "not the intensity I (W/m^2)",
+          "not the magnetic field B",
+          "not the time-dependent instantaneous field E(t)",
+          "not a static DC field"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000000,
+          "note": "0 up to strong-field but non-relativistic amplitudes (~1e12 V/m for ~1e16 W/cm^2)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "relativistic regime a_0 ~ 1 where the formula breaks down"
+        },
+        "invalid_conditions": [
+          "E_field \u003c 0",
+          "field amplitude so large that a_0 = e*E_0/(m_e*c*omega) \u003e= 1 (relativistic, formula invalid)"
+        ]
+      },
+      "omega_laser": {
+        "precise_description": "Laser angular (circular) frequency omega = 2*pi*nu = 2*pi*c/lambda of the driving field, in rad/s. It enters as omega^2 in the denominator, so U_p falls as 1/omega^2 (rises as lambda^2), favoring mid-IR drivers for large ponderomotive energy.",
+        "canonical_names": [
+          "laser angular frequency omega"
+        ],
+        "source_type": "defined",
+        "economic_type": "frequency",
+        "is_not": [
+          "not the optical frequency nu in Hz",
+          "not the wavelength lambda",
+          "not the Rabi frequency",
+          "not the harmonic-comb spacing",
+          "not the pulse-envelope (carrier-envelope) frequency"
+        ],
+        "valid_range": {
+          "min": 100000000000000,
+          "max": 10000000000000000,
+          "note": "near-IR/visible drivers ~1e15 rad/s; mid-IR ~1e14 rad/s"
+        },
+        "edge_range": {
+          "min": 10000000000000,
+          "max": 100000000000000000,
+          "note": "far-IR/THz to UV drivers"
+        },
+        "invalid_conditions": [
+          "omega_laser \u003c= 0 (division by zero / unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic electron motion: quiver velocity v_q \u003c\u003c c, i.e. dimensionless field a_0 = e*E_0/(m_e*c*omega) \u003c\u003c 1; beyond this the v x B force and relativistic mass correction matter.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_field",
+          "omega_laser"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the non-relativistic quiver regime (a_0 \u003c\u003c 1, v_q \u003c\u003c c)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Dipole (long-wavelength) approximation with a spatially uniform field over the quiver excursion, single free electron, monochromatic linear polarization, and slowly varying envelope.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_field",
+          "omega_laser"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume a single free electron in a uniform linearly polarized monochromatic field (dipole approximation)? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Linear polarization is assumed; for circular polarization of the same E_0 the quiver energy doubles to 2*U_p.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "E_field"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume linear (not circular) polarization for the cycle-averaged factor of 1/4? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "omega_laser -\u003e 0 makes U_p diverge (division by zero)",
+      "E_field = 0 gives U_p = 0",
+      "very large E_field with fixed omega exits the non-relativistic regime making the result physically invalid",
+      "long-wavelength (small omega) drivers yield very large U_p scaling as lambda^2"
+    ]
+  }
+]

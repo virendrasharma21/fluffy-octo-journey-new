@@ -1,0 +1,1307 @@
+[
+  {
+    "function_name": "smith_wilson_extrapolation",
+    "function_context": "Computes the Smith-Wilson calibration coefficients (zeta vector) that, combined with the Wilson kernel function and the Ultimate Forward Rate, allow extrapolation of the risk-free yield curve beyond the last liquid point, as mandated under Solvency II for insurance liability discounting.",
+    "params": {
+      "alpha": {
+        "precise_description": "The convergence speed parameter in the Smith-Wilson framework that controls how rapidly the extrapolated instantaneous forward rate converges from the last liquid point toward the Ultimate Forward Rate (UFR). Higher values of alpha produce faster convergence. Under EIOPA Solvency II technical specifications, alpha is typically calibrated so that the forward rate is within 1 bp of the UFR at a specified convergence maturity.",
+        "canonical_names": [
+          "Smith-Wilson convergence speed",
+          "alpha parameter",
+          "mean reversion speed to UFR"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the Hull-White mean reversion speed (which governs short rate dynamics)",
+          "not the UFR itself",
+          "not a volatility parameter",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Typical EIOPA values around 0.05-0.20; must be strictly positive"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very small alpha means extremely slow convergence; very large alpha means near-immediate convergence"
+        },
+        "invalid_conditions": [
+          "alpha \u003c= 0 (convergence speed must be strictly positive)",
+          "alpha is NaN or infinite"
+        ]
+      },
+      "discount_factors": {
+        "precise_description": "Array of observed market discount factors P(0, t_i) corresponding to each maturity in the maturities array, derived from liquid market instruments (e.g., swap rates, government bonds) at the last liquid point and before. These are the target values that the Smith-Wilson calibration must exactly reproduce at the observed maturities.",
+        "canonical_names": [
+          "observed discount factors",
+          "market discount factors",
+          "zero-coupon bond prices"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the Smith-Wilson fitted discount factors (which are the output of applying the calibrated model)",
+          "not continuously compounded zero rates",
+          "not forward rates",
+          "not accrual factors"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Discount factors for positive rates and positive maturities are in (0, 1]"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1.5,
+          "note": "Values above 1 occur with negative interest rates; very small values for very long maturities or very high rates"
+        },
+        "invalid_conditions": [
+          "discount_factors \u003c= 0",
+          "length mismatch with maturities array",
+          "contains NaN or infinite values"
+        ]
+      },
+      "maturities": {
+        "precise_description": "Array of observed maturities (in years) corresponding to the liquid market instruments from which the discount factors are derived. These define the calibration nodes of the Smith-Wilson method — the points at which the fitted curve must exactly match the observed discount factors. Typically these extend up to the Last Liquid Point (LLP) as defined by EIOPA.",
+        "canonical_names": [
+          "calibration maturities",
+          "liquid point maturities",
+          "term structure nodes"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the extrapolation maturities (which are beyond the last liquid point)",
+          "not accrual fractions (day count fractions between payment dates)",
+          "not the convergence maturity"
+        ],
+        "valid_range": {
+          "min": 0.25,
+          "max": 50,
+          "note": "Typical liquid maturities from 1 to 20 or 30 years for EUR under Solvency II"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Very short or very long liquid points are unusual but possible"
+        },
+        "invalid_conditions": [
+          "maturities \u003c= 0",
+          "maturities not strictly increasing (would cause singular W matrix)",
+          "length mismatch with discount_factors"
+        ]
+      },
+      "ufr": {
+        "precise_description": "The Ultimate Forward Rate, the long-term equilibrium continuously compounded instantaneous forward rate to which the extrapolated curve converges. Under Solvency II, EIOPA sets the UFR based on long-term real rate expectations and inflation targets (e.g., 3.45% for EUR as of recent calibrations). In the implementation, it is used in continuous compounding form: exp(-ufr * t).",
+        "canonical_names": [
+          "Ultimate Forward Rate",
+          "UFR",
+          "long-term forward rate"
+        ],
+        "source_type": "institutional",
+        "economic_type": "rate",
+        "is_not": [
+          "not a spot rate or yield",
+          "not a par swap rate",
+          "not the convergence speed alpha",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 0.06,
+          "note": "EIOPA UFR typically in range 2.0%-4.5% expressed as decimal"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "Zero UFR is theoretically possible but economically unusual; values above 6% are extreme"
+        },
+        "invalid_conditions": [
+          "ufr is NaN or infinite",
+          "ufr \u003c 0 in most regulatory contexts"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Wilson kernel matrix W must be positive definite and invertible for np.linalg.solve to produce a unique solution. This requires maturities to be distinct and positive, and alpha \u003e 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "maturities",
+          "alpha"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The UFR is expressed as a continuously compounded rate, consistent with the exp(-ufr * t) discounting used in the Wilson function and the mu vector.",
+        "binding": "hard",
+        "variables_bound": [
+          "ufr"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This method is specifically designed for Solvency II risk-free rate curve construction. The discount_factors should be derived from risk-free instruments (e.g., swap rates adjusted for credit risk).",
+        "binding": "soft",
+        "variables_bound": [
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The lengths of maturities and discount_factors must be identical, as each discount factor corresponds to exactly one maturity node.",
+        "binding": "hard",
+        "variables_bound": [
+          "maturities",
+          "discount_factors"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If alpha is very large, the Wilson function approaches zero for off-diagonal elements, making W nearly diagonal and the extrapolation converges almost immediately to the UFR curve.",
+      "If alpha is very small, convergence to UFR is extremely slow, and the extrapolated curve may remain close to the last observed rate for very long maturities.",
+      "If discount_factors exactly equal exp(-ufr * maturities), the zeta vector will be all zeros, meaning the UFR curve already fits the data perfectly.",
+      "If maturities contain duplicate values, the W matrix becomes singular and np.linalg.solve will fail."
+    ]
+  },
+  {
+    "function_name": "par_swap_rate",
+    "function_context": "Computes the par swap rate (fixed rate) of a plain vanilla interest rate swap such that the swap has zero net present value at inception, using the standard formula K* = (1 - DF(T_n)) / Σ(αᵢ × DF(tᵢ)), where DF(T_n) is the discount factor at the final payment date and the denominator is the present value of the fixed-leg annuity.",
+    "params": {
+      "accrual_factors": {
+        "precise_description": "Array of day count fractions (year fractions) for each fixed-leg payment period of the swap, computed according to the applicable day count convention (e.g., 30/360, ACT/360, ACT/365). Each element αᵢ represents the fraction of a year for the i-th accrual period. These weight the discount factors in the annuity (PV01) calculation.",
+        "canonical_names": [
+          "accrual fractions",
+          "day count fractions",
+          "year fractions",
+          "alpha_i"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "time",
+        "is_not": [
+          "not discount factors (which are present values of $1)",
+          "not coupon rates",
+          "not the swap rate itself",
+          "not maturities in years from today"
+        ],
+        "valid_range": {
+          "min": 0.08,
+          "max": 2,
+          "note": "Typically near 0.25 (quarterly), 0.5 (semi-annual), or 1.0 (annual) depending on payment frequency and day count convention"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3,
+          "note": "Very short stub periods or long accrual periods are possible but unusual"
+        },
+        "invalid_conditions": [
+          "accrual_factors \u003c= 0",
+          "length mismatch with discount_factors",
+          "contains NaN"
+        ]
+      },
+      "discount_factors": {
+        "precise_description": "Array of discount factors DF(tᵢ) at each fixed-leg payment date of the swap, where the last element DF(T_n) is the discount factor at the final maturity. These are typically derived from the current risk-free (or OIS) yield curve. The numerator uses only the last element; the denominator uses all elements weighted by accrual factors.",
+        "canonical_names": [
+          "discount factors",
+          "zero-coupon bond prices",
+          "DF(t_i)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not accrual factors (day count fractions)",
+          "not forward rates",
+          "not swap rates",
+          "not the Smith-Wilson zeta coefficients"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "For positive interest rates, discount factors are in (0, 1)"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1.5,
+          "note": "Values above 1 possible with negative rates"
+        },
+        "invalid_conditions": [
+          "discount_factors \u003c= 0",
+          "last discount factor equals 1 exactly (would give par rate of 0, which may be valid but degenerate)",
+          "length mismatch with accrual_factors"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The denominator Σ(αᵢ × DF(tᵢ)) must be strictly positive, which is guaranteed when all accrual factors and discount factors are positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "accrual_factors",
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The formula assumes the swap starts at par (DF(0) = 1 implicitly), so the floating leg PV equals 1 - DF(T_n). This holds exactly when the floating leg resets at LIBOR/SOFR with no spread and discounting matches the floating index.",
+        "binding": "hard",
+        "variables_bound": [
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "accrual_factors and discount_factors must have the same length, with each pair (αᵢ, DF(tᵢ)) corresponding to the same payment date.",
+        "binding": "hard",
+        "variables_bound": [
+          "accrual_factors",
+          "discount_factors"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This formula applies to a standard plain vanilla interest rate swap with no amortization, no embedded options, and assumes single-curve pricing (same curve for discounting and forward rate projection).",
+        "binding": "soft",
+        "variables_bound": [
+          "accrual_factors",
+          "discount_factors"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If discount_factors[-1] approaches 1 (very short maturity or zero rates), the par swap rate approaches 0.",
+      "If discount_factors[-1] approaches 0 (very long maturity or very high rates), the par swap rate approaches 1 / Σ(αᵢ × DF(tᵢ)).",
+      "If all accrual_factors are equal (e.g., annual payments with ACT/ACT), the denominator simplifies to α × Σ DF(tᵢ).",
+      "A single-period swap (one element) gives K* = (1 - DF) / (α × DF)."
+    ]
+  },
+  {
+    "function_name": "hjm_drift_restriction",
+    "function_context": "Computes the no-arbitrage drift restriction for the Heath-Jarrow-Morton (HJM) framework under the risk-neutral measure, where the drift of the forward rate f(t,T) is uniquely determined by the volatility function as α(t,T) = σ(t,T) × ∫ₜᵀ σ(t,u) du, ensuring the absence of arbitrage in the term structure evolution.",
+    "params": {
+      "T": {
+        "precise_description": "The maturity date of the instantaneous forward rate f(t,T) for which the no-arbitrage drift is being computed. In the HJM framework, T is the delivery date of the forward contract, and the drift restriction applies to each specific maturity T. Measured in years from time zero.",
+        "canonical_names": [
+          "forward rate maturity",
+          "delivery date",
+          "T in f(t,T)"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the current time t (which is the observation/evaluation time)",
+          "not the time to expiry of an option",
+          "not a tenor length (it is an absolute time point)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Typical forward rate maturities from near-term to long-term"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Very long maturities possible for pension/insurance applications"
+        },
+        "invalid_conditions": [
+          "T \u003c t (maturity must be at or after current time)",
+          "T is NaN or infinite"
+        ]
+      },
+      "sigma_func": {
+        "precise_description": "A callable Python function σ(t, T) representing the instantaneous volatility of the forward rate f(t,T) in the HJM framework. It takes two arguments: the current time t and the forward rate maturity T, and returns a scalar volatility value. This is the single-factor volatility specification; the HJM drift restriction integrates this function over the maturity dimension from t to T.",
+        "canonical_names": [
+          "HJM volatility function",
+          "forward rate volatility",
+          "sigma(t,T)"
+        ],
+        "source_type": "assumed",
+        "economic_type": "volatility",
+        "is_not": [
+          "not a constant scalar volatility (it is a function of two time arguments)",
+          "not Black implied volatility of a swaption",
+          "not the volatility of the short rate",
+          "not a caplet normal volatility"
+        ],
+        "valid_range": {
+          "note": "Output of sigma_func should be finite; typical values 0.001 to 0.10 for interest rate forward rate volatilities"
+        },
+        "edge_range": {
+          "note": "Zero volatility function returns zero drift; negative volatility is mathematically valid but economically unusual"
+        },
+        "invalid_conditions": [
+          "sigma_func is not callable",
+          "sigma_func returns NaN or infinite values",
+          "sigma_func does not accept two positional arguments"
+        ]
+      },
+      "t": {
+        "precise_description": "The current time (observation time) at which the HJM drift restriction is evaluated. This is the lower bound of the integral ∫ₜᵀ σ(t,u) du and the first argument to the volatility function σ(t,T). Measured in years from time zero.",
+        "canonical_names": [
+          "current time",
+          "evaluation time",
+          "observation time"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the forward rate maturity T",
+          "not a time step dt",
+          "not the time to expiry of an option"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Current time from inception to near the maturity"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "t = 0 is the most common evaluation point"
+        },
+        "invalid_conditions": [
+          "t \u003e T (current time must not exceed forward rate maturity)",
+          "t \u003c 0",
+          "t is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The HJM drift restriction α(t,T) = σ(t,T) × ∫ₜᵀ σ(t,u) du holds under the risk-neutral measure for a single-factor model. This ensures that discounted zero-coupon bond prices are martingales, which is the fundamental no-arbitrage condition in the HJM framework (Heath, Jarrow, Morton 1992).",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma_func",
+          "t",
+          "T"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "T \u003e= t must hold; otherwise the integral bounds are reversed and the drift has no economic meaning for a forward rate whose maturity has already passed.",
+        "binding": "hard",
+        "variables_bound": [
+          "t",
+          "T"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This implementation assumes a single-factor HJM model. For multi-factor HJM, the drift restriction generalizes to α(t,T) = Σₖ σₖ(t,T) × ∫ₜᵀ σₖ(t,u) du, summing over all factors k.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma_func"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The volatility function σ(t,u) must be integrable over [t, T] for the numerical quadrature (scipy.integrate.quad) to converge.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma_func",
+          "t",
+          "T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = t, the integral is zero and the drift α(t,T) = 0, regardless of the volatility function.",
+      "If sigma_func returns a constant σ for all arguments, then α(t,T) = σ² × (T - t), which is the classic constant-volatility HJM drift.",
+      "If sigma_func returns 0 for all inputs, the drift is 0 and forward rates are deterministic.",
+      "Very large T - t with non-decaying volatility can produce very large drift values, potentially causing numerical issues in downstream dynamics."
+    ]
+  },
+  {
+    "function_name": "black_swaption_price",
+    "function_context": "Prices a European swaption using Black's 1976 model applied to interest rate swaptions, where the forward swap rate is assumed to follow a lognormal distribution under the annuity measure, giving Payer = A × [S·N(d₁) - K·N(d₂)] and Receiver = A × [K·N(-d₂) - S·N(-d₁)].",
+    "params": {
+      "option_type": {
+        "precise_description": "Specifies whether the swaption is a 'payer' swaption (the right to enter a swap paying fixed / receiving floating, economically equivalent to a call on the swap rate) or a 'receiver' swaption (the right to enter a swap receiving fixed / paying floating, economically equivalent to a put on the swap rate).",
+        "canonical_names": [
+          "swaption type",
+          "payer/receiver"
+        ],
+        "source_type": "contractual",
+        "economic_type": "indicator",
+        "is_not": [
+          "not 'call'/'put' in the equity option sense (though payer ≈ call on rates, receiver ≈ put on rates)",
+          "not the underlying swap direction after exercise"
+        ],
+        "valid_range": {
+          "note": "Must be exactly 'payer' or 'receiver'"
+        },
+        "edge_range": {
+          "note": "No edge range; discrete categorical"
+        },
+        "invalid_conditions": [
+          "Any string other than 'payer' or 'receiver'"
+        ]
+      },
+      "pv_annuity": {
+        "precise_description": "The present value of the fixed-leg annuity (also called the annuity factor or PVBP/PV01 of the underlying swap), computed as A = Σᵢ αᵢ × DF(tᵢ), where αᵢ are the accrual fractions and DF(tᵢ) are the discount factors at each fixed-leg payment date. This serves as the numéraire in Black's swaption formula under the annuity measure.",
+        "canonical_names": [
+          "annuity factor",
+          "PV of annuity",
+          "swap annuity",
+          "PVBP",
+          "level"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the discount factor at a single date",
+          "not the notional amount of the swap",
+          "not the DV01 (which is per basis point, not per unit rate)",
+          "not the par swap rate"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Depends on swap tenor and rate level; for a 10Y annual swap at moderate rates, roughly 7-9"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100,
+          "note": "Very short or very long swaps, or extreme rate environments"
+        },
+        "invalid_conditions": [
+          "pv_annuity \u003c= 0",
+          "pv_annuity is NaN or infinite"
+        ]
+      },
+      "strike_rate": {
+        "precise_description": "The fixed rate K at which the swaption holder has the right to enter the underlying swap upon exercise. Expressed as a decimal (e.g., 0.03 for 3%). This is the strike in Black's formula, analogous to the strike price in equity options.",
+        "canonical_names": [
+          "swaption strike",
+          "strike rate",
+          "exercise rate",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "rate",
+        "is_not": [
+          "not the forward swap rate S (which is the current market-implied fair rate)",
+          "not the par swap rate at inception",
+          "not a volatility"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.2,
+          "note": "Typical strike rates from near-zero to 20% in decimal"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 0.5,
+          "note": "Extreme strikes for deep ITM/OTM swaptions"
+        },
+        "invalid_conditions": [
+          "strike_rate \u003c= 0 (Black's model requires positive strike for log)",
+          "strike_rate is NaN or infinite"
+        ]
+      },
+      "swap_rate": {
+        "precise_description": "The current forward swap rate S, which is the at-the-money par rate of the underlying forward-starting swap. This is the 'spot' price in Black's formula under the annuity measure. Expressed as a decimal (e.g., 0.025 for 2.5%). Must be strictly positive for the lognormal Black model.",
+        "canonical_names": [
+          "forward swap rate",
+          "at-the-money forward rate",
+          "S",
+          "forward par rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the strike rate K",
+          "not a LIBOR forward rate for a single period",
+          "not the spot swap rate of a currently live swap",
+          "not a discount factor"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.2,
+          "note": "Typical forward swap rates in decimal"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 0.5,
+          "note": "Very high rate environments"
+        },
+        "invalid_conditions": [
+          "swap_rate \u003c= 0 (lognormal model requires positive rates)",
+          "swap_rate is NaN or infinite"
+        ]
+      },
+      "time_to_expiry": {
+        "precise_description": "Time in years from the valuation date to the swaption expiry (option exercise date), after which the holder may enter the underlying swap. This is the T in Black's formula used to scale the variance σ²T. Not to be confused with the tenor of the underlying swap.",
+        "canonical_names": [
+          "swaption expiry",
+          "option maturity",
+          "time to exercise",
+          "T_expiry"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the tenor/maturity of the underlying swap",
+          "not the total life of the swaption plus swap",
+          "not a day count fraction between swap payment dates"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 30,
+          "note": "Typical swaption expiries from 1 month to 30 years"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 50,
+          "note": "Very short-dated or very long-dated swaptions"
+        },
+        "invalid_conditions": [
+          "time_to_expiry \u003c= 0 (would cause division by zero in d1/d2)",
+          "time_to_expiry is NaN or infinite"
+        ]
+      },
+      "volatility": {
+        "precise_description": "The Black (lognormal) implied volatility of the forward swap rate, quoted as an annualized decimal (e.g., 0.20 for 20%). This is the σ in Black's 1976 formula, representing the relative (percentage) volatility of the swap rate under the annuity measure. Not to be confused with normal (Bachelier) volatility which is in absolute terms.",
+        "canonical_names": [
+          "Black volatility",
+          "lognormal swaption volatility",
+          "implied vol",
+          "σ_Black"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "volatility",
+        "is_not": [
+          "not normal (Bachelier) volatility (which is in absolute rate terms, e.g., 50 bps)",
+          "not the volatility of the short rate",
+          "not a local volatility",
+          "not a basis point volatility"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 2,
+          "note": "Typical Black swaption vols from 5% to 100%+ in low-rate environments"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Extremely low or high vols in unusual market conditions"
+        },
+        "invalid_conditions": [
+          "volatility \u003c= 0 (must be strictly positive for Black's formula)",
+          "volatility is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Black's model assumes the forward swap rate follows a lognormal (geometric Brownian motion) process under the annuity measure. This precludes negative swap rates, making the model inappropriate in negative rate environments without modification.",
+        "binding": "hard",
+        "variables_bound": [
+          "swap_rate",
+          "strike_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Both swap_rate and strike_rate must be strictly positive for the log(S/K) term in d1 to be defined.",
+        "binding": "hard",
+        "variables_bound": [
+          "swap_rate",
+          "strike_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The volatility is quoted on an annualized basis and scales with sqrt(time_to_expiry) in the formula, consistent with the standard Black-Scholes/Black convention.",
+        "binding": "hard",
+        "variables_bound": [
+          "volatility",
+          "time_to_expiry"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This prices European-style swaptions only. Bermudan or American swaptions require different methods (e.g., lattice models, Monte Carlo with early exercise).",
+        "binding": "hard",
+        "variables_bound": [
+          "option_type",
+          "time_to_expiry"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "As time_to_expiry → 0, the swaption price converges to the intrinsic value: max(S - K, 0) × A for payer, max(K - S, 0) × A for receiver.",
+      "As volatility → 0, the price converges to the discounted intrinsic value.",
+      "When swap_rate = strike_rate (ATM), d1 = 0.5 × σ × √T and d2 = -0.5 × σ × √T, and payer and receiver prices are equal (put-call parity for swaptions).",
+      "Very high volatility can produce swaption prices approaching pv_annuity × swap_rate for payer swaptions."
+    ]
+  },
+  {
+    "function_name": "bachelier_option_price",
+    "function_context": "Computes the price of a European option under the Bachelier (normal) model, where the underlying follows an arithmetic Brownian motion (normal distribution), giving Price = DF × [(F-K)·N(d) + σ√T·n(d)] for a call, which naturally handles negative underlying values such as negative interest rates.",
+    "params": {
+      "discount_factor": {
+        "precise_description": "The discount factor from the option expiry date back to the valuation date, used to present-value the expected payoff. Computed as DF = exp(-r × T) under continuous compounding or from the relevant risk-free yield curve. This is a single scalar, not an array of discount factors.",
+        "canonical_names": [
+          "discount factor",
+          "present value factor",
+          "DF",
+          "P(0,T)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward price F",
+          "not the strike price K",
+          "not an array of discount factors for multiple dates",
+          "not the PV annuity of a swap"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1,
+          "note": "For typical short-to-medium term options with positive rates"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1.5,
+          "note": "Values above 1 with negative rates; very small for long-dated options at high rates"
+        },
+        "invalid_conditions": [
+          "discount_factor \u003c= 0",
+          "discount_factor is NaN or infinite"
+        ]
+      },
+      "forward": {
+        "precise_description": "The forward price (or forward rate) F of the underlying asset at the option expiry date, under the Bachelier model. Unlike Black's model, the Bachelier model allows F to be negative (e.g., negative forward interest rates). This is the expected value of the underlying at expiry under the pricing measure.",
+        "canonical_names": [
+          "forward price",
+          "forward rate",
+          "F"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price (unless T=0)",
+          "not the strike price K",
+          "not the discount factor",
+          "not a volatility"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 1,
+          "note": "Can be negative for interest rate options in negative rate environments"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 10000,
+          "note": "Depends on the underlying; for rates typically -5% to +20%; for equities much larger"
+        },
+        "invalid_conditions": [
+          "forward is NaN or infinite"
+        ]
+      },
+      "option_type": {
+        "precise_description": "Specifies whether the option is a 'call' (right to buy / payoff max(F-K, 0)) or a 'put' (right to sell / payoff max(K-F, 0)). Determines the sign convention in the Bachelier pricing formula.",
+        "canonical_names": [
+          "option type",
+          "call/put indicator"
+        ],
+        "source_type": "contractual",
+        "economic_type": "indicator",
+        "is_not": [
+          "not 'payer'/'receiver' (swaption terminology)",
+          "not a binary/digital option type"
+        ],
+        "valid_range": {
+          "note": "Must be exactly 'call' or 'put'"
+        },
+        "edge_range": {
+          "note": "Discrete categorical"
+        },
+        "invalid_conditions": [
+          "Any string other than 'call' or 'put'"
+        ]
+      },
+      "strike": {
+        "precise_description": "The strike price K of the option, the level at which the option holder can buy (call) or sell (put) the underlying. In the Bachelier model, the strike can be negative (e.g., for interest rate caplets/floorlets on negative rates). Expressed in the same units as the forward price.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the forward price F",
+          "not a rate expressed differently from the forward",
+          "not the discount factor"
+        ],
+        "valid_range": {
+          "min": -0.05,
+          "max": 1,
+          "note": "Can be negative for interest rate derivatives"
+        },
+        "edge_range": {
+          "min": -0.1,
+          "max": 10000,
+          "note": "Depends on the underlying asset class"
+        },
+        "invalid_conditions": [
+          "strike is NaN or infinite"
+        ]
+      },
+      "time_to_maturity": {
+        "precise_description": "Time in years from the valuation date to the option expiry date T. Used to scale the normal volatility as σ√T. This is the option's remaining life, not the maturity of any underlying instrument.",
+        "canonical_names": [
+          "time to expiry",
+          "option maturity",
+          "T",
+          "time to expiration"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the tenor of an underlying swap or bond",
+          "not a day count fraction between coupon dates",
+          "not the time to settlement"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 30,
+          "note": "From very short-dated to long-dated options"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "T=0 triggers the intrinsic value branch in the implementation"
+        },
+        "invalid_conditions": [
+          "time_to_maturity \u003c 0",
+          "time_to_maturity is NaN or infinite"
+        ]
+      },
+      "volatility": {
+        "precise_description": "The normal (Bachelier) volatility σ, expressed in the same units as the underlying price/rate (e.g., in absolute rate terms such as 0.005 for 50 basis points per annum for interest rate options). This is fundamentally different from Black (lognormal) volatility, which is a relative/percentage measure. The Bachelier volatility scales as σ√T to give the standard deviation of the price change.",
+        "canonical_names": [
+          "normal volatility",
+          "Bachelier volatility",
+          "absolute volatility",
+          "basis point volatility"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "volatility",
+        "is_not": [
+          "not Black (lognormal) volatility (which is a percentage)",
+          "not the standard deviation of returns",
+          "not annualized percentage volatility",
+          "not implied volatility from Black-Scholes"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.05,
+          "note": "For interest rate options, typically 20-100 bps annualized (0.002 to 0.01)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "For equity options in price terms, can be much larger; zero volatility returns intrinsic value"
+        },
+        "invalid_conditions": [
+          "volatility \u003c 0",
+          "volatility is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "The Bachelier model assumes the underlying follows arithmetic Brownian motion (normal distribution), which allows negative values. This is the standard model for interest rate caplets/floorlets in negative rate environments, unlike Black's model which requires positive rates.",
+        "binding": "hard",
+        "variables_bound": [
+          "forward",
+          "strike",
+          "volatility"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "When σ√T = 0 (either zero volatility or zero time), the formula degenerates to the discounted intrinsic value, which is handled explicitly in the implementation.",
+        "binding": "hard",
+        "variables_bound": [
+          "volatility",
+          "time_to_maturity"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The volatility must be in the same units as (forward - strike). For interest rate options where forward and strike are in decimal rate form (e.g., 0.02), the normal vol should also be in decimal rate form (e.g., 0.005 for 50 bps).",
+        "binding": "hard",
+        "variables_bound": [
+          "volatility",
+          "forward",
+          "strike"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When time_to_maturity = 0 or volatility = 0, the function returns the discounted intrinsic value: DF × max(F-K, 0) for call, DF × max(K-F, 0) for put.",
+      "When forward = strike (ATM), the call and put prices are equal (both = DF × σ√T × n(0) = DF × σ√T / √(2π)), reflecting the symmetry of the normal distribution.",
+      "Put-call parity holds: Call - Put = DF × (F - K).",
+      "For deeply in-the-money options, the price approaches DF × |F - K| as the normal CDF term dominates."
+    ]
+  },
+  {
+    "function_name": "duration_neutral_hedge_ratio",
+    "function_context": "Computes the duration-neutral hedge ratio as the ratio of the DV01 of the asset (exposure) to the DV01 of the hedging instrument, determining the notional amount of the hedge needed to immunize the portfolio against parallel shifts in the yield curve.",
+    "params": {
+      "dv01_asset": {
+        "precise_description": "The dollar value of a basis point (DV01) of the asset or portfolio being hedged, representing the change in market value for a one basis point (0.01%) parallel shift in the yield curve. Typically expressed in currency units per basis point per unit notional (or for the total position). Also known as PVBP (price value of a basis point) or BPV (basis point value).",
+        "canonical_names": [
+          "DV01",
+          "dollar value of a basis point",
+          "PVBP",
+          "BPV",
+          "price value of a basis point"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not modified duration (which is a percentage sensitivity)",
+          "not the DV01 of the hedging instrument",
+          "not convexity",
+          "not the notional amount of the asset"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Depends on notional and duration; for a $100M 10Y bond, DV01 ≈ $80,000-$100,000"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 10000000,
+          "note": "Negative DV01 possible for short positions or inverse floaters"
+        },
+        "invalid_conditions": [
+          "dv01_asset is NaN or infinite"
+        ]
+      },
+      "dv01_hedge": {
+        "precise_description": "The dollar value of a basis point (DV01) of the hedging instrument (e.g., a Treasury bond, interest rate future, or swap), representing the change in market value of one unit of the hedge for a one basis point parallel shift. The hedge ratio h = DV01_asset / DV01_hedge gives the number of units of the hedging instrument needed.",
+        "canonical_names": [
+          "DV01 of hedge",
+          "hedge instrument DV01",
+          "PVBP of hedge"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not the DV01 of the asset being hedged",
+          "not the hedge ratio itself",
+          "not the notional of the hedging instrument",
+          "not modified duration of the hedge"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Must be non-zero for the ratio to be defined; depends on instrument and notional"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 10000000,
+          "note": "Negative DV01 for short positions; very small DV01 for short-dated instruments"
+        },
+        "invalid_conditions": [
+          "dv01_hedge = 0 (division by zero)",
+          "dv01_hedge is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "dv01_hedge must be non-zero to avoid division by zero. A zero DV01 hedge instrument provides no interest rate sensitivity and cannot hedge duration risk.",
+        "binding": "hard",
+        "variables_bound": [
+          "dv01_hedge"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This hedge ratio assumes parallel yield curve shifts only. It does not protect against non-parallel shifts (twist, butterfly), basis risk between the asset and hedge curves, or convexity effects for large rate moves.",
+        "binding": "soft",
+        "variables_bound": [
+          "dv01_asset",
+          "dv01_hedge"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Both DV01 values must be computed on a consistent basis — same bump size (1 bp), same curve, same sign convention (positive DV01 for long positions in fixed-rate instruments). If sign conventions differ, the hedge ratio sign must be interpreted accordingly.",
+        "binding": "hard",
+        "variables_bound": [
+          "dv01_asset",
+          "dv01_hedge"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If dv01_asset = 0, the hedge ratio is 0, meaning no hedge is needed (the asset has no interest rate sensitivity).",
+      "If dv01_hedge is very small (near zero), the hedge ratio becomes very large, indicating the hedging instrument is inefficient for this purpose.",
+      "If both DV01s have the same sign, the hedge ratio is positive, meaning a short position in the hedge offsets a long position in the asset (or vice versa). The sign interpretation depends on the trading convention.",
+      "If DV01s have opposite signs, the hedge ratio is negative, meaning both positions should be in the same direction."
+    ]
+  },
+  {
+    "function_name": "compounded_forward_rate",
+    "function_context": "Computes the simply-compounded forward rate F between two future dates t1 and t2 from the ratio of discount factors, using the relationship (1 + F × τ) = DF(t1) / DF(t2), which is the standard LIBOR-style forward rate used in swap and FRA pricing.",
+    "params": {
+      "df_t1": {
+        "precise_description": "The discount factor DF(t1) from the valuation date (time 0) to the start date t1 of the forward period. This is the price today of receiving $1 at time t1. In the forward rate formula, it appears in the numerator of the ratio DF(t1)/DF(t2).",
+        "canonical_names": [
+          "discount factor at t1",
+          "DF(t1)",
+          "P(0,t1)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the discount factor at the end of the forward period DF(t2)",
+          "not a forward rate",
+          "not an accrual factor",
+          "not a zero rate"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1,
+          "note": "For positive rates and moderate maturities"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1.5,
+          "note": "Values above 1 with negative rates; very small for long maturities at high rates"
+        },
+        "invalid_conditions": [
+          "df_t1 \u003c= 0",
+          "df_t1 is NaN or infinite"
+        ]
+      },
+      "df_t2": {
+        "precise_description": "The discount factor DF(t2) from the valuation date (time 0) to the end date t2 of the forward period, where t2 \u003e t1. This is the price today of receiving $1 at time t2. In the forward rate formula, it appears in the denominator of the ratio DF(t1)/DF(t2).",
+        "canonical_names": [
+          "discount factor at t2",
+          "DF(t2)",
+          "P(0,t2)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the discount factor at the start of the forward period DF(t1)",
+          "not the forward rate itself",
+          "not the discount factor from t1 to t2"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 1,
+          "note": "For positive rates; should be less than df_t1 for positive forward rates"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1.5,
+          "note": "Can exceed df_t1 if forward rates are negative"
+        },
+        "invalid_conditions": [
+          "df_t2 \u003c= 0 (division by zero or negative)",
+          "df_t2 is NaN or infinite"
+        ]
+      },
+      "tau": {
+        "precise_description": "The year fraction (accrual factor) between t1 and t2, computed according to the applicable day count convention (e.g., ACT/360, ACT/365, 30/360). This is the coverage period of the forward rate and determines the simple compounding basis. It is NOT the maturity t2 itself but the length of the forward period.",
+        "canonical_names": [
+          "year fraction",
+          "accrual factor",
+          "day count fraction",
+          "tau",
+          "δ"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "time",
+        "is_not": [
+          "not the maturity t1 or t2 (it is the difference t2 - t1 adjusted by day count convention)",
+          "not a discount factor",
+          "not the forward rate"
+        ],
+        "valid_range": {
+          "min": 0.08,
+          "max": 2,
+          "note": "Typically 0.25 (3M), 0.5 (6M), or 1.0 (12M) for standard LIBOR tenors"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 5,
+          "note": "Very short stub periods or multi-year forward periods"
+        },
+        "invalid_conditions": [
+          "tau \u003c= 0 (division by zero or negative period)",
+          "tau is NaN or infinite"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "tau must be strictly positive and df_t2 must be strictly positive to avoid division by zero. The formula F = (DF(t1)/DF(t2) - 1) / tau is undefined otherwise.",
+        "binding": "hard",
+        "variables_bound": [
+          "tau",
+          "df_t2"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This computes a simply-compounded (add-on) forward rate, which is the standard quoting convention for LIBOR, EURIBOR, and FRA rates. It is NOT a continuously compounded forward rate (which would use ln(DF(t1)/DF(t2)) / tau).",
+        "binding": "hard",
+        "variables_bound": [
+          "df_t1",
+          "df_t2",
+          "tau"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "For the forward rate to be economically meaningful, t2 \u003e t1 should hold, which typically means df_t2 \u003c df_t1 for positive rate environments (though negative forward rates are possible).",
+        "binding": "soft",
+        "variables_bound": [
+          "df_t1",
+          "df_t2"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If df_t1 = df_t2, the forward rate is exactly 0 (flat term structure over the forward period).",
+      "If df_t2 \u003e df_t1, the forward rate is negative (inverted term structure or negative rates).",
+      "As tau → 0, the forward rate diverges unless df_t1/df_t2 → 1 simultaneously, approaching the instantaneous forward rate.",
+      "If df_t2 is very small (near zero), the forward rate becomes very large."
+    ]
+  },
+  {
+    "function_name": "libor_market_model_lmm",
+    "function_context": "Simulates forward LIBOR rate paths using the LIBOR Market Model (LMM, also known as the Brace-Gatarek-Musiela or BGM model), evolving each forward rate under the terminal measure with log-normal dynamics dLᵢ/Lᵢ = μᵢ dt + σᵢ dW, where the drift μᵢ is determined by the no-arbitrage condition relating forward rates under the chosen numéraire.",
+    "params": {
+      "L0": {
+        "precise_description": "Array of initial forward LIBOR rates L_i(0) for each tenor i, observed at time 0. Each element represents the simply-compounded forward rate for the period [T_i, T_{i+1}]. These are the starting values for the Monte Carlo simulation. Expressed as decimals (e.g., 0.03 for 3%).",
+        "canonical_names": [
+          "initial forward LIBOR rates",
+          "L_i(0)",
+          "initial forward rates",
+          "spot forward curve"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not spot rates or zero rates",
+          "not discount factors",
+          "not swap rates",
+          "not volatilities"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 0.2,
+          "note": "Typical LIBOR rates from near-zero to 20%"
+        },
+        "edge_range": {
+          "min": -0.01,
+          "max": 0.5,
+          "note": "Negative rates possible in some markets; very high rates in emerging markets"
+        },
+        "invalid_conditions": [
+          "L0 contains NaN or infinite values",
+          "L0 is empty",
+          "L0 contains zero values (log-normal model requires positive rates)"
+        ]
+      },
+      "T_schedule": {
+        "precise_description": "Array of tenor reset dates (in years from time 0) defining the forward rate structure. T_schedule[i] is the reset/fixing date for the i-th forward rate L_i. The accrual period τ_j for rate j is computed as T_schedule[j] - T_schedule[j-1] (or T_schedule[0] for j=0). The number of steps for evolving rate i is determined by int(T_schedule[i] / dt).",
+        "canonical_names": [
+          "tenor schedule",
+          "reset dates",
+          "fixing dates",
+          "T_i"
+        ],
+        "source_type": "contractual",
+        "economic_type": "time",
+        "is_not": [
+          "not the time step dt",
+          "not accrual fractions (those are derived from differences in T_schedule)",
+          "not maturities of zero-coupon bonds"
+        ],
+        "valid_range": {
+          "min": 0.25,
+          "max": 30,
+          "note": "Typical quarterly or semi-annual reset dates from 0.25 to 30 years"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 50,
+          "note": "Very short or very long tenor schedules"
+        },
+        "invalid_conditions": [
+          "T_schedule is empty",
+          "T_schedule contains non-positive values",
+          "length mismatch with L0 or sigma",
+          "T_schedule is not increasing"
+        ]
+      },
+      "dt": {
+        "precise_description": "The discrete time step (in years) used for the Euler-Maruyama discretization of the log-normal SDE in the Monte Carlo simulation. Smaller dt gives more accurate discretization but increases computation time. The number of simulation steps for rate i is int(T_schedule[i] / dt).",
+        "canonical_names": [
+          "time step",
+          "simulation step size",
+          "Δt"
+        ],
+        "source_type": "assumed",
+        "economic_type": "time",
+        "is_not": [
+          "not the tenor spacing between reset dates",
+          "not the total simulation horizon",
+          "not a day count fraction"
+        ],
+        "valid_range": {
+          "min": 0.001,
+          "max": 0.25,
+          "note": "Typical values 0.01 (about 2.5 trading days) to 0.1"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1,
+          "note": "Very fine steps for accuracy; coarse steps for speed"
+        },
+        "invalid_conditions": [
+          "dt \u003c= 0",
+          "dt is NaN or infinite"
+        ]
+      },
+      "n_paths": {
+        "precise_description": "The number of Monte Carlo simulation paths to generate. Each path represents one possible evolution of the entire forward rate curve. More paths reduce Monte Carlo sampling error but increase computation time. The output array has shape (n_paths, n_tenors).",
+        "canonical_names": [
+          "number of paths",
+          "number of simulations",
+          "Monte Carlo paths"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "not the number of time steps",
+          "not the number of tenors",
+          "not the number of factors"
+        ],
+        "valid_range": {
+          "min": 100,
+          "max": 1000000,
+          "note": "Typical values 1,000 to 100,000 for pricing; more for risk"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000000,
+          "note": "Single path for debugging; millions for high-precision CVA calculations"
+        },
+        "invalid_conditions": [
+          "n_paths \u003c= 0",
+          "n_paths is not an integer"
+        ]
+      },
+      "sigma": {
+        "precise_description": "Array of instantaneous lognormal volatilities σ_i for each forward LIBOR rate L_i, assumed constant over time in this implementation. Each σ_i governs the percentage volatility of the i-th forward rate in the SDE dL_i/L_i = μ_i dt + σ_i dW. Expressed as annualized decimals (e.g., 0.20 for 20%).",
+        "canonical_names": [
+          "forward rate volatilities",
+          "LIBOR volatilities",
+          "σ_i",
+          "caplet volatilities"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "volatility",
+        "is_not": [
+          "not normal (Bachelier) volatilities",
+          "not swaption volatilities (though related via calibration)",
+          "not the volatility of the short rate",
+          "not a single scalar (it is an array, one per tenor)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1,
+          "note": "Typical LIBOR forward rate vols from 5% to 50%"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 3,
+          "note": "Very low vol in stable environments; very high in crisis"
+        },
+        "invalid_conditions": [
+          "sigma contains negative values",
+          "sigma contains NaN or infinite values",
+          "length mismatch with L0 and T_schedule"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The drift of each forward rate under the terminal (spot) measure is determined by the no-arbitrage condition: μ_i = σ_i × Σ_{j=i+1}^{n} [σ_j × τ_j × L_j / (1 + τ_j × L_j)]. This ensures consistency with the pricing of caps and swaptions in a no-arbitrage framework.",
+        "binding": "hard",
+        "variables_bound": [
+          "sigma",
+          "L0",
+          "T_schedule"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The LMM assumes log-normal dynamics for forward LIBOR rates, which precludes negative rates. For negative rate environments, a shifted/displaced diffusion or normal LMM variant would be needed.",
+        "binding": "hard",
+        "variables_bound": [
+          "L0"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "L0, sigma, and T_schedule must all have the same length n_tenors, as each element corresponds to one forward rate in the tenor structure.",
+        "binding": "hard",
+        "variables_bound": [
+          "L0",
+          "sigma",
+          "T_schedule"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The implementation uses Euler-Maruyama discretization of the log-normal SDE in the exponential form: L_i *= exp((drift - 0.5σ²dt) + σ dW), which is the exact solution for the geometric Brownian motion component but approximate for the state-dependent drift.",
+        "binding": "soft",
+        "variables_bound": [
+          "dt",
+          "sigma"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This is a single-factor LMM (all forward rates driven by the same Brownian motion dW). Multi-factor extensions would use correlated Brownian motions to capture decorrelation across tenors.",
+        "binding": "soft",
+        "variables_bound": [
+          "sigma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all sigma values are 0, forward rates remain at their initial values L0 (deterministic evolution with zero drift since drift depends on sigma).",
+      "If dt is very large relative to T_schedule values, some rates may have only 1 simulation step (enforced by max(n_steps, 1)), leading to coarse discretization.",
+      "If n_paths = 1, the output is a single realization with no statistical averaging capability.",
+      "Very large sigma values combined with large dt can cause the exponential term to produce extremely large or near-zero forward rates, potentially causing numerical overflow.",
+      "The random seed is not fixed, so results are non-reproducible across calls without external seed management."
+    ]
+  }
+]

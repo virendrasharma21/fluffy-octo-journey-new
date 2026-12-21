@@ -1,0 +1,479 @@
+[
+  {
+    "function_name": "true_range",
+    "function_context": "Computes the True Range (TR) for each bar as max(H-L, |H-C_{t-1}|, |L-C_{t-1}|), extending the simple daily range by incorporating overnight gaps from the previous close; this is the foundational building block for the Average True Range (ATR) and other volatility-based indicators developed by J. Welles Wilder.",
+    "params": {
+      "close": {
+        "precise_description": "Array of closing prices for each period. The previous period's close (C_{t-1}) is used to capture gap risk when the current high or low lies outside the prior close. This is the settlement or last-traded price at the end of each bar.",
+        "canonical_names": [
+          "Close",
+          "Closing Price",
+          "C_{t-1} (previous close)"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "Not the adjusted close (which accounts for dividends and splits)",
+          "Not the current bar's close used in the TR formula (the formula uses the previous bar's close)",
+          "Not the mid-price or VWAP",
+          "Not the settlement price in futures markets (though often identical)"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive; covers penny stocks to high-priced instruments"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Very low-priced OTC stocks or very high-priced indices"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "NaN or null values (will propagate NaN)",
+          "Zero values (price cannot be zero for a traded instrument)",
+          "Array length mismatch with high and low"
+        ]
+      },
+      "high": {
+        "precise_description": "Array of high prices for each period, representing the maximum traded price during each bar. In the True Range formula, H is the current bar's high, used in (H-L) and |H-C_{t-1}| calculations.",
+        "canonical_names": [
+          "High Price",
+          "Period High",
+          "H"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "Not the 52-week high or rolling high",
+          "Not the ask price or offer price",
+          "Not the open price",
+          "Not an intraday high of a sub-period"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive and \u003e= low for the same bar"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Extreme values during flash crashes or spikes"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "High \u003c Low for the same bar (data error)",
+          "NaN or null values",
+          "Array length mismatch with close and low"
+        ]
+      },
+      "low": {
+        "precise_description": "Array of low prices for each period, representing the minimum traded price during each bar. In the True Range formula, L is the current bar's low, used in (H-L) and |L-C_{t-1}| calculations.",
+        "canonical_names": [
+          "Low Price",
+          "Period Low",
+          "L"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "Not the 52-week low or rolling low",
+          "Not the bid price",
+          "Not the close price",
+          "Not a stop-loss level"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive and \u003c= high for the same bar"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Extreme values during flash crashes"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Low \u003e High for the same bar (data error)",
+          "NaN or null values",
+          "Array length mismatch with close and high"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "TR_t = max(H_t - L_t, |H_t - C_{t-1}|, |L_t - C_{t-1}|). The first element of the output is NaN because there is no previous close for the first bar.",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low",
+          "close"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "High \u003e= Low for every bar; if violated, the data is erroneous. Additionally, High \u003e= Close and Low \u003c= Close for the same bar under normal OHLC conventions.",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low",
+          "close"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All three arrays must have the same length. At least 2 data points are required to compute the first valid TR value (since the previous close is needed).",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low",
+          "close"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to any instrument with OHLC data (equities, futures, forex, crypto). Wilder originally developed TR for commodity futures where overnight gaps are common.",
+        "binding": "soft",
+        "variables_bound": [
+          "high",
+          "low",
+          "close"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "First element of the output array is NaN because no previous close exists for bar index 0.",
+      "If there is no gap (C_{t-1} is between H_t and L_t), TR reduces to H_t - L_t (the simple range).",
+      "If H_t = L_t = C_{t-1} (no movement and no gap), TR = 0.",
+      "If all prices are identical across all bars, all TR values (except the first NaN) are 0.",
+      "Very large gaps relative to the daily range will cause TR to be dominated by the gap component."
+    ]
+  },
+  {
+    "function_name": "weighted_moving_average_wma",
+    "function_context": "Computes the Weighted Moving Average (WMA) over a specified lookback period, where weights decrease linearly from the most recent observation (weight = period) to the oldest observation (weight = 1), making it more responsive to recent price changes than a Simple Moving Average (SMA).",
+    "params": {
+      "close": {
+        "precise_description": "Array of closing prices (or any price series) over which the linearly weighted moving average is computed. Each element represents the closing price at a specific time bar. The most recent value in the lookback window receives the highest weight.",
+        "canonical_names": [
+          "Close",
+          "Closing Price",
+          "Price Series"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "Not a volume series (though WMA can theoretically be applied to any series, this parameter is labeled as closing prices)",
+          "Not an already-smoothed series (applying WMA to a WMA creates a double-smoothed series)",
+          "Not the adjusted close unless explicitly pre-processed",
+          "Not a return series"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive for typical price data"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced indices"
+        },
+        "invalid_conditions": [
+          "All NaN values",
+          "Array shorter than the period parameter",
+          "Empty array"
+        ]
+      },
+      "period": {
+        "precise_description": "The lookback window length (number of bars) for the WMA calculation. Weights are assigned linearly: the most recent bar gets weight = period, the next gets period-1, down to weight = 1 for the oldest bar in the window. The denominator is sum(1..period) = period*(period+1)/2. Default is 10.",
+        "canonical_names": [
+          "WMA Period",
+          "Lookback Period",
+          "Window Length",
+          "timeperiod"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "Not the EMA smoothing factor or decay constant",
+          "Not the number of data points in the entire series",
+          "Not a time duration in calendar days (it is a count of bars)",
+          "Not the half-life of an exponential decay"
+        ],
+        "valid_range": {
+          "min": 2,
+          "max": 100000,
+          "note": "Minimum of 2 for a meaningful weighted average; TA-Lib requires period \u003e= 2"
+        },
+        "edge_range": {
+          "min": 2,
+          "max": 1000,
+          "note": "Periods beyond 200-300 are unusual in practice but technically valid"
+        },
+        "invalid_conditions": [
+          "Period \u003c 2 (TA-Lib will error)",
+          "Period \u003e length of close array (insufficient data)",
+          "Non-integer values",
+          "Zero or negative values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "WMA_t = sum_{i=0}^{n-1} (n-i) * P_{t-i} / sum_{i=1}^{n} i, where n = period. The weight sum denominator equals n*(n+1)/2.",
+        "binding": "hard",
+        "variables_bound": [
+          "close",
+          "period"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The first (period - 1) elements of the output are NaN because insufficient data exists to fill the lookback window.",
+        "binding": "hard",
+        "variables_bound": [
+          "close",
+          "period"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "The close array must have at least 'period' elements to produce at least one valid WMA value.",
+        "binding": "hard",
+        "variables_bound": [
+          "close",
+          "period"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "WMA is more responsive to recent price changes than SMA but less responsive than EMA with equivalent period. It does not have the exponential memory decay of EMA; it has a hard cutoff at the window boundary.",
+        "binding": "soft",
+        "variables_bound": [
+          "period"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If period = 2, only two bars are used with weights 2 and 1, making the WMA heavily biased toward the most recent bar (2/3 weight).",
+      "If all close values are identical, WMA equals that constant value for all valid output elements.",
+      "If period equals the length of the close array, only one valid WMA value is produced (the last element).",
+      "The first (period - 1) output values are NaN.",
+      "If close contains NaN values within the lookback window, the corresponding WMA output will be NaN."
+    ]
+  },
+  {
+    "function_name": "plus_directional_indicator_plusdi",
+    "function_context": "Computes the Plus Directional Indicator (+DI), defined as 100 × smoothed Plus Directional Movement (+DM) divided by the Average True Range (ATR), using Wilder's smoothing method over the specified lookback period; +DI measures the strength of upward price movement and is a component of the Directional Movement System (DMS) and Average Directional Index (ADX).",
+    "params": {
+      "close": {
+        "precise_description": "Array of closing prices for each period. Used internally to compute the True Range (TR) component of the ATR denominator in the +DI formula. The previous bar's close is needed to account for gap movements in the True Range calculation.",
+        "canonical_names": [
+          "Close",
+          "Closing Price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "Not used directly in the +DM numerator calculation (which uses only high and low)",
+          "Not the adjusted close",
+          "Not the typical price (H+L+C)/3",
+          "Not the mid-price"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be positive for traded instruments"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Penny stocks to high-priced indices"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "NaN values",
+          "Array length mismatch with high and low"
+        ]
+      },
+      "high": {
+        "precise_description": "Array of high prices for each period. Used to compute Plus Directional Movement (+DM): if (H_t - H_{t-1}) \u003e (L_{t-1} - L_t) and (H_t - H_{t-1}) \u003e 0, then +DM = H_t - H_{t-1}, else +DM = 0. Also used in the True Range calculation for the ATR denominator.",
+        "canonical_names": [
+          "High Price",
+          "Period High",
+          "H"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "Not the rolling or 52-week high",
+          "Not the upper Bollinger Band",
+          "Not the ask price",
+          "Not the open price"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be \u003e= low for the same bar"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Extreme values during volatile sessions"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "High \u003c Low for the same bar",
+          "NaN values",
+          "Array length mismatch with close and low"
+        ]
+      },
+      "low": {
+        "precise_description": "Array of low prices for each period. Used to compute Plus Directional Movement (+DM) by comparing (L_{t-1} - L_t) against (H_t - H_{t-1}) to determine whether upward or downward directional movement dominates. Also used in the True Range calculation for the ATR denominator.",
+        "canonical_names": [
+          "Low Price",
+          "Period Low",
+          "L"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "Not the rolling or 52-week low",
+          "Not the lower Bollinger Band",
+          "Not the bid price",
+          "Not a support level"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Must be \u003c= high for the same bar"
+        },
+        "edge_range": {
+          "min": 0.0001,
+          "max": 1000000,
+          "note": "Extreme values during flash crashes"
+        },
+        "invalid_conditions": [
+          "Negative values",
+          "Low \u003e High for the same bar",
+          "NaN values",
+          "Array length mismatch with close and high"
+        ]
+      },
+      "timeperiod": {
+        "precise_description": "The lookback period used for Wilder's smoothing of both the +DM numerator and the ATR denominator. Wilder's smoothing is equivalent to an exponential moving average with a smoothing factor of 1/timeperiod. The default of 14 follows Wilder's original specification in 'New Concepts in Technical Trading Systems' (1978).",
+        "canonical_names": [
+          "DI Period",
+          "Wilder Smoothing Period",
+          "Lookback Period",
+          "timeperiod"
+        ],
+        "source_type": "assumed",
+        "economic_type": "count",
+        "is_not": [
+          "Not the ADX smoothing period (which is a separate additional smoothing applied to DX)",
+          "Not a simple moving average period (Wilder's smoothing is exponential in nature)",
+          "Not a calendar day count (it is a bar count)",
+          "Not the True Range lookback (TR is computed bar-by-bar; the smoothing period applies to the averaging of TR into ATR)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000,
+          "note": "TA-Lib accepts timeperiod \u003e= 1; Wilder's default is 14"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "Very short periods (1-3) produce noisy signals; very long periods (\u003e50) produce heavily lagged signals"
+        },
+        "invalid_conditions": [
+          "Zero or negative values",
+          "Non-integer values",
+          "Period exceeding available data length minus the required warm-up"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "+DI_t = 100 × Smoothed_+DM_t / ATR_t, where Smoothed_+DM and ATR both use Wilder's smoothing: S_t = S_{t-1} - S_{t-1}/n + current_value, with n = timeperiod.",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low",
+          "close",
+          "timeperiod"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "+DM_t = max(H_t - H_{t-1}, 0) if (H_t - H_{t-1}) \u003e (L_{t-1} - L_t), else +DM_t = 0. This ensures only the dominant directional movement is counted.",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The output is bounded between 0 and 100 since it is expressed as a percentage. Values near 0 indicate negligible upward directional movement; values near 40+ indicate strong upward trends.",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low",
+          "close",
+          "timeperiod"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Requires at least (timeperiod + 1) bars of data to produce the first valid +DI value. The initial timeperiod bars are used for the first smoothed sum, plus one bar for the first directional movement calculation. Earlier output values are NaN.",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low",
+          "close",
+          "timeperiod"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "High \u003e= Low for every bar is assumed as a data integrity requirement. Close should be between High and Low for the same bar under standard OHLC conventions.",
+        "binding": "hard",
+        "variables_bound": [
+          "high",
+          "low",
+          "close"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applicable to any instrument with OHLC data. Originally designed by Wilder for commodity futures but widely used across equities, forex, and crypto.",
+        "binding": "soft",
+        "variables_bound": [
+          "high",
+          "low",
+          "close"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "+DI is typically used in conjunction with -DI (Minus Directional Indicator) to determine trend direction: +DI \u003e -DI suggests bullish trend, +DI \u003c -DI suggests bearish trend. Both should use the same timeperiod for consistency.",
+        "binding": "soft",
+        "variables_bound": [
+          "timeperiod"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "The first timeperiod output values (approximately) are NaN due to the warm-up period required for Wilder's smoothing.",
+      "If ATR is zero (all bars have identical H=L=C with no gaps), +DI is undefined (division by zero); TA-Lib typically outputs 0 or NaN in this case.",
+      "If prices are monotonically increasing with no downward movement, +DI approaches 100.",
+      "If prices are monotonically decreasing, +DM is consistently 0 and +DI approaches 0.",
+      "If all bars have identical high and low (no range), both +DM and TR are zero, leading to indeterminate 0/0; TA-Lib handles this gracefully.",
+      "With timeperiod = 1, no smoothing occurs and +DI reflects raw single-bar directional movement as a percentage of True Range."
+    ]
+  }
+]

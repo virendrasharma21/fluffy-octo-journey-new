@@ -1,0 +1,1061 @@
+[
+  {
+    "function_name": "m_squared_modigliani",
+    "function_context": "Computes the Modigliani-Modigliani (M²) risk-adjusted performance measure, which leverages the portfolio up or down to match the benchmark's total risk (standard deviation) and reports the resulting return, enabling direct comparison of risk-adjusted returns across portfolios on a return-unit basis.",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "Array of periodic returns for the benchmark or market portfolio. These returns are used solely to compute the benchmark's sample standard deviation (σ_m, with Bessel's correction ddof=1), which serves as the target risk level to which the portfolio is hypothetically levered. Must be the same frequency (e.g., daily, monthly) as the portfolio returns.",
+        "canonical_names": [
+          "benchmark returns",
+          "market returns",
+          "σ_m source returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the portfolio's own returns (those are the 'returns' parameter)",
+          "not annualized returns — these are per-period returns matching the portfolio return frequency",
+          "not excess returns (no risk-free rate has been subtracted)",
+          "not a single scalar benchmark return"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Per-period returns; for daily data typically within [-0.15, 0.15]"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme market moves or leveraged benchmarks"
+        },
+        "invalid_conditions": [
+          "Array of length 0",
+          "Array of length 1 (ddof=1 yields zero denominator in std)",
+          "All identical values (σ_m = 0, M² degenerates)"
+        ]
+      },
+      "returns": {
+        "precise_description": "Array of periodic returns for the portfolio being evaluated. The arithmetic mean of these returns minus the risk-free rate gives the excess return, and the sample standard deviation (ddof=1) gives σ_p. Together they form the Sharpe ratio, which is then scaled by σ_m to produce M².",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not benchmark returns (those are a separate parameter)",
+          "not excess returns (risk-free rate is subtracted internally)",
+          "not log returns unless the user explicitly provides them as such",
+          "not annualized returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Per-period simple returns"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Leveraged or highly volatile portfolios"
+        },
+        "invalid_conditions": [
+          "Array of length 0",
+          "Array of length 1 (ddof=1 causes division by zero in std)",
+          "All identical values (σ_p = 0, Sharpe set to 0)"
+        ]
+      },
+      "risk_free_rate": {
+        "precise_description": "The risk-free rate per period, matching the frequency of the returns and benchmark_returns arrays. It is subtracted from the portfolio's mean return to compute the excess return for the Sharpe ratio, and it is also added back as the intercept in the M² formula: M² = Sharpe × σ_m + R_f. This is not annualized unless the returns are annualized.",
+        "canonical_names": [
+          "risk-free rate",
+          "R_f",
+          "riskless rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not an annualized rate when returns are sub-annual (must match return frequency)",
+          "not the benchmark return",
+          "not a continuously compounded rate (used in simple arithmetic here)",
+          "not the hurdle rate or MAR"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.02,
+          "note": "Per-period rate; for monthly data typically 0 to 0.005"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.1,
+          "note": "Negative rate environments or high-inflation regimes with high-frequency data"
+        },
+        "invalid_conditions": [
+          "NaN or infinite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "All returns (portfolio, benchmark, risk-free) must be at the same periodicity (e.g., all daily or all monthly). No annualization is performed internally.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns",
+          "risk_free_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Sample standard deviation uses Bessel's correction (ddof=1), requiring at least 2 observations in both returns and benchmark_returns.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Sharpe ratio is computed as (mean(returns) - risk_free_rate) / std(returns, ddof=1), which is the ex-post single-period Sharpe ratio, not the annualized version. This differs from empyrical.sharpe_ratio which annualizes.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "risk_free_rate"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "M² = Sharpe × σ_m + R_f. The sum of component risk contributions of the M² measure equals the portfolio's risk-adjusted return at the benchmark's risk level.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns",
+          "risk_free_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If σ_p = 0 (all portfolio returns identical), Sharpe is set to 0.0, so M² = R_f regardless of benchmark volatility.",
+      "If σ_m = 0 (all benchmark returns identical), M² = R_f regardless of portfolio performance.",
+      "If risk_free_rate equals the mean portfolio return, Sharpe = 0 and M² = R_f.",
+      "With only 2 observations, std(ddof=1) is computed but highly unreliable."
+    ]
+  },
+  {
+    "function_name": "mean_variance_utility",
+    "function_context": "Computes the Markowitz mean-variance utility U = μ'w − (γ/2)w'Σw for a given portfolio, representing the investor's expected utility under quadratic utility or normally distributed returns, where the penalty for variance is scaled by the risk-aversion coefficient γ.",
+    "params": {
+      "cov_matrix": {
+        "precise_description": "The n×n variance-covariance matrix (Σ) of asset returns, where element (i,j) is the covariance between asset i and asset j. This matrix must be symmetric and ideally positive semi-definite. The quadratic form w'Σw yields the portfolio variance, which is penalized in the utility function. Units are return² (e.g., if returns are in decimal, covariances are in decimal²).",
+        "canonical_names": [
+          "covariance matrix",
+          "Σ",
+          "variance-covariance matrix",
+          "Sigma"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a correlation matrix (which has ones on the diagonal and values in [-1,1])",
+          "not a vector of variances (it is a full matrix)",
+          "not an annualized covariance matrix unless expected_returns are also annualized",
+          "not the inverse covariance matrix"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Individual covariance entries; diagonal elements (variances) must be ≥ 0"
+        },
+        "edge_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Leveraged or very volatile assets may have larger covariances"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Dimension mismatch with weights or expected_returns",
+          "Contains NaN or Inf"
+        ]
+      },
+      "expected_returns": {
+        "precise_description": "An n-element vector (μ) of expected returns for each asset, where n matches the dimension of the covariance matrix and the weights vector. The dot product μ'w gives the portfolio's expected return, which is the reward component of the utility function. Must be in the same periodicity and units as the covariance matrix.",
+        "canonical_names": [
+          "expected return vector",
+          "μ",
+          "mu",
+          "mean return vector"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not excess returns (no risk-free rate subtracted unless user does so externally)",
+          "not realized/historical returns (these are forward-looking expectations, though historical means may be used as proxies)",
+          "not a scalar expected return for the portfolio (it is per-asset)"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "Per-period expected returns in decimal form"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 5,
+          "note": "Extreme forecasts or high-frequency returns"
+        },
+        "invalid_conditions": [
+          "Length mismatch with weights or cov_matrix dimension",
+          "Contains NaN or Inf"
+        ]
+      },
+      "gamma": {
+        "precise_description": "The Arrow-Pratt coefficient of absolute risk aversion (γ) in the mean-variance utility framework. It scales the variance penalty: higher γ means the investor penalizes portfolio variance more heavily. At γ=0, the investor is risk-neutral and maximizes expected return only. The standard mean-variance utility is U = μ'w − (γ/2)w'Σw, as in Markowitz portfolio theory.",
+        "canonical_names": [
+          "risk aversion coefficient",
+          "gamma",
+          "γ",
+          "risk aversion parameter"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the relative risk aversion coefficient (which is γ × W for wealth W)",
+          "not a probability or weight",
+          "not the Sharpe ratio or any performance measure",
+          "not the gamma function from mathematics"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 20,
+          "note": "Typical institutional values range from 1 to 10; CFA texts often use 2-4"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Extremely risk-averse investors or stress-testing scenarios"
+        },
+        "invalid_conditions": [
+          "Negative values are economically unusual (would imply risk-seeking behavior, though mathematically valid)"
+        ]
+      },
+      "weights": {
+        "precise_description": "An n-element vector (w) of portfolio weights, where w_i represents the fraction of total portfolio value allocated to asset i. The weights are used to compute both the portfolio expected return (μ'w) and portfolio variance (w'Σw). Weights may sum to 1 (fully invested) or not (if cash is implicit), and may include negative values (short positions).",
+        "canonical_names": [
+          "portfolio weights",
+          "w",
+          "asset allocation weights"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not the number of shares or dollar amounts (these are fractional weights)",
+          "not risk contributions or risk budgets",
+          "not expected returns",
+          "not probabilities (though they may sum to 1)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Long-only portfolios have weights in [0,1]; short positions yield negative weights"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Leveraged portfolios with significant short positions"
+        },
+        "invalid_conditions": [
+          "Length mismatch with expected_returns or cov_matrix dimension",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The covariance matrix must be symmetric (Σ = Σ') and ideally positive semi-definite to ensure w'Σw ≥ 0 for all w, giving a meaningful variance penalty.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "The dimensions must be consistent: len(weights) = len(expected_returns) = cov_matrix.shape[0] = cov_matrix.shape[1].",
+        "binding": "hard",
+        "variables_bound": [
+          "weights",
+          "expected_returns",
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The expected_returns and cov_matrix must be in the same return frequency (e.g., both monthly or both annual). Mixing frequencies produces meaningless utility values.",
+        "binding": "hard",
+        "variables_bound": [
+          "expected_returns",
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This utility function assumes either quadratic utility or multivariate normal returns. Under fat-tailed distributions, mean-variance utility may not capture investor preferences accurately.",
+        "binding": "soft",
+        "variables_bound": [
+          "expected_returns",
+          "cov_matrix",
+          "gamma"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If gamma = 0, the function returns μ'w (pure expected return maximization, risk-neutral investor).",
+      "If all weights are zero, utility is 0.",
+      "If cov_matrix is the zero matrix, utility equals μ'w regardless of gamma.",
+      "If expected_returns are all zero, utility is −(γ/2)w'Σw, always non-positive for PSD Σ and γ \u003e 0.",
+      "Negative gamma values make the variance term additive (risk-seeking), which is mathematically valid but economically unusual."
+    ]
+  },
+  {
+    "function_name": "kelly_criterion",
+    "function_context": "Computes the Kelly criterion optimal fraction of capital to wager on a binary bet, f* = (bp − q)/b, which maximizes the expected logarithmic growth rate of wealth given a fixed win probability and payoff ratio.",
+    "params": {
+      "win_loss_ratio": {
+        "precise_description": "The ratio of the net profit on a winning bet to the net loss on a losing bet (b in the Kelly formula). For example, if you win $2 for every $1 risked, b = 2. This is the odds received on the wager, not the probability. In the original Kelly (1956) formulation, this is the 'odds' parameter representing the net gain per unit wagered on a win.",
+        "canonical_names": [
+          "odds",
+          "payoff ratio",
+          "b",
+          "win/loss ratio",
+          "reward-to-risk ratio"
+        ],
+        "source_type": "contractual",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the probability of winning (that is win_prob)",
+          "not the gross return (it is the net gain per unit lost)",
+          "not the Sharpe ratio or any risk-adjusted measure",
+          "not the ratio of number of wins to losses"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100,
+          "note": "Must be strictly positive; typical values 0.5 to 5 for financial applications"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000,
+          "note": "Extreme payoff ratios in options or lottery-like bets"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero in formula)",
+          "Negative values (payoff ratio must be positive)"
+        ]
+      },
+      "win_prob": {
+        "precise_description": "The probability of winning the bet (p in the Kelly formula). The complement q = 1 − p is the probability of losing. This is the true or estimated probability of a favorable outcome, not the implied probability from market odds. The Kelly fraction f* = (bp − q)/b can be negative if the bet has negative expected value.",
+        "canonical_names": [
+          "win probability",
+          "p",
+          "probability of success"
+        ],
+        "source_type": "assumed",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the implied probability from betting odds",
+          "not the confidence level or significance level",
+          "not the payoff ratio (that is win_loss_ratio)",
+          "not a conditional probability given some signal"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "A probability, must be in [0, 1]"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "p=0 means certain loss, p=1 means certain win"
+        },
+        "invalid_conditions": [
+          "Values outside [0, 1]",
+          "NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The Kelly fraction f* = (b*p - q)/b where q = 1-p. A positive f* indicates a favorable bet (positive expected value). A negative f* indicates the bet has negative expected value and should not be taken (or the opposite side should be bet).",
+        "binding": "hard",
+        "variables_bound": [
+          "win_prob",
+          "win_loss_ratio"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This formulation assumes a binary outcome (win or lose) with fixed payoff ratio. It does not apply directly to continuous return distributions; for Gaussian returns, the continuous Kelly fraction is μ/σ².",
+        "binding": "hard",
+        "variables_bound": [
+          "win_prob",
+          "win_loss_ratio"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "For the Kelly fraction to recommend a positive bet, the expected value must be positive: b*p \u003e q, equivalently p \u003e 1/(1+b).",
+        "binding": "soft",
+        "variables_bound": [
+          "win_prob",
+          "win_loss_ratio"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Kelly criterion maximizes expected log utility (geometric growth rate). In practice, fractional Kelly (e.g., half-Kelly) is often used to reduce variance of outcomes.",
+        "binding": "soft",
+        "variables_bound": [
+          "win_prob",
+          "win_loss_ratio"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If win_prob = 0, f* = -1/b (negative, indicating do not bet).",
+      "If win_prob = 1, f* = 1.0 (bet everything, certain win).",
+      "If win_prob = 1/(1+b), f* = 0 (break-even expected value, no bet recommended).",
+      "If win_loss_ratio approaches 0, f* approaches negative infinity (degenerate).",
+      "f* can exceed 1.0 for high win_prob and high win_loss_ratio, implying leverage."
+    ]
+  },
+  {
+    "function_name": "bayesian_shrinkage_return_forecast",
+    "function_context": "Computes a Bayesian shrinkage estimator for expected returns by taking a convex combination of a prior expected return and a sample (historical) expected return, weighted by a shrinkage parameter λ, following the James-Stein / empirical Bayes tradition of shrinking noisy sample estimates toward a structured prior.",
+    "params": {
+      "mu_prior": {
+        "precise_description": "The prior expected return (scalar or array), representing the investor's or model's belief about expected returns before observing the sample data. In a Bayesian framework, this could be the equilibrium return from CAPM (as in Black-Litterman), a grand mean across assets, or any structured prior. When λ=1, the output equals mu_prior entirely.",
+        "canonical_names": [
+          "prior mean",
+          "prior expected return",
+          "μ_prior",
+          "equilibrium return"
+        ],
+        "source_type": "assumed",
+        "economic_type": "rate",
+        "is_not": [
+          "not the sample/historical mean return (that is mu_sample)",
+          "not the risk-free rate (though it could be used as a prior in some contexts)",
+          "not the shrinkage weight (that is shrinkage_lambda)",
+          "not a posterior estimate (the output is the posterior/shrunk estimate)"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "Per-period expected returns in decimal; depends on asset class and frequency"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 5,
+          "note": "Extreme priors for high-volatility assets or high-frequency data"
+        },
+        "invalid_conditions": [
+          "Dimension mismatch with mu_sample",
+          "Contains NaN or Inf"
+        ]
+      },
+      "mu_sample": {
+        "precise_description": "The sample (historical) expected return (scalar or array), typically the arithmetic mean of observed returns. This is the maximum likelihood or frequentist estimate that is 'shrunk' toward the prior. When λ=0, the output equals mu_sample entirely. Must have the same shape as mu_prior.",
+        "canonical_names": [
+          "sample mean",
+          "historical mean return",
+          "μ_sample",
+          "MLE return estimate"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the prior expected return (that is mu_prior)",
+          "not the shrunk/posterior return (that is the output)",
+          "not a single observation but rather an estimated mean",
+          "not the median or geometric mean of returns"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 1,
+          "note": "Per-period sample mean returns"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 5,
+          "note": "Short sample periods or volatile assets"
+        },
+        "invalid_conditions": [
+          "Dimension mismatch with mu_prior",
+          "Contains NaN or Inf"
+        ]
+      },
+      "shrinkage_lambda": {
+        "precise_description": "The shrinkage intensity (λ), a scalar weight in [0, 1] applied to the prior. The shrunk forecast is λ × mu_prior + (1−λ) × mu_sample. At λ=0, no shrinkage occurs (pure sample estimate). At λ=1, full shrinkage to the prior. In Bayesian terms, λ reflects the relative precision of the prior versus the sample; in James-Stein shrinkage, it is derived from the data.",
+        "canonical_names": [
+          "shrinkage intensity",
+          "shrinkage coefficient",
+          "λ",
+          "lambda",
+          "shrinkage weight"
+        ],
+        "source_type": "assumed",
+        "economic_type": "weight",
+        "is_not": [
+          "not the prior return itself (that is mu_prior)",
+          "not a decay factor or half-life parameter",
+          "not the confidence in a view (as in Black-Litterman Ω)",
+          "not a regularization penalty (like ridge regression λ, though conceptually related)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Convex combination weight; must be in [0, 1]"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Boundary values are valid: 0 = no shrinkage, 1 = full shrinkage"
+        },
+        "invalid_conditions": [
+          "Values outside [0, 1] break the convex combination interpretation",
+          "NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The output is a convex combination: result = λ × mu_prior + (1−λ) × mu_sample. For λ ∈ [0,1], the result lies between mu_prior and mu_sample (element-wise for arrays).",
+        "binding": "hard",
+        "variables_bound": [
+          "shrinkage_lambda",
+          "mu_prior",
+          "mu_sample"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "mu_prior and mu_sample must have compatible shapes for element-wise operations (both scalars, or both arrays of the same length).",
+        "binding": "hard",
+        "variables_bound": [
+          "mu_prior",
+          "mu_sample"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In the Ledoit-Wolf or James-Stein framework, the optimal λ is derived from the data (e.g., based on the ratio of estimation error variance to cross-sectional variance of means). Here it is provided exogenously.",
+        "binding": "soft",
+        "variables_bound": [
+          "shrinkage_lambda"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The prior and sample returns should be in the same units and periodicity. Mixing annualized priors with monthly sample means produces nonsensical results.",
+        "binding": "hard",
+        "variables_bound": [
+          "mu_prior",
+          "mu_sample"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If shrinkage_lambda = 0, output equals mu_sample exactly (no shrinkage).",
+      "If shrinkage_lambda = 1, output equals mu_prior exactly (full shrinkage).",
+      "If mu_prior equals mu_sample, output equals both regardless of lambda.",
+      "Works element-wise for arrays, so different assets can have different priors and samples."
+    ]
+  },
+  {
+    "function_name": "information_ratio",
+    "function_context": "Computes the Information Ratio (IR) as the mean active return (portfolio return minus benchmark return) divided by the tracking error (sample standard deviation of active returns with Bessel's correction), measuring the consistency of a portfolio manager's ability to generate excess returns relative to a benchmark.",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "Array of periodic returns for the benchmark index against which the portfolio is evaluated. Subtracted element-wise from portfolio returns to compute active returns. Must be the same length and frequency as the portfolio returns array. Common benchmarks include the S\u0026P 500, Russell 2000, or a custom composite index.",
+        "canonical_names": [
+          "benchmark returns",
+          "index returns",
+          "passive returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the portfolio returns (those are the 'returns' parameter)",
+          "not the risk-free rate or a scalar value",
+          "not the tracking error itself",
+          "not excess returns over the risk-free rate"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Per-period returns; for monthly data typically [-0.25, 0.25]"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme market events"
+        },
+        "invalid_conditions": [
+          "Length mismatch with returns",
+          "Empty array",
+          "Single observation (ddof=1 causes division by zero in std of active returns)"
+        ]
+      },
+      "returns": {
+        "precise_description": "Array of periodic returns for the portfolio being evaluated. Subtracted by benchmark_returns element-wise to produce the active return series. The mean and standard deviation of this active return series form the numerator and denominator of the Information Ratio, respectively.",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "manager returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not benchmark returns",
+          "not active returns (active returns are computed internally as returns − benchmark_returns)",
+          "not excess returns over the risk-free rate",
+          "not annualized returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Per-period returns"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Leveraged or concentrated portfolios"
+        },
+        "invalid_conditions": [
+          "Length mismatch with benchmark_returns",
+          "Empty array",
+          "Single observation"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "IR = mean(active) / std(active, ddof=1). If tracking error is zero (portfolio perfectly replicates benchmark), division by zero occurs and the function will raise an error or return NaN/Inf.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The Information Ratio uses sample standard deviation (ddof=1, Bessel's correction) for tracking error, consistent with the Grinold and Kahn (2000) definition. At least 2 observations are required.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is a per-period (non-annualized) Information Ratio. To annualize, multiply by sqrt(periods_per_year). Grinold's Fundamental Law of Active Management relates IR to the information coefficient and breadth.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The IR is meaningful only when the portfolio is managed relative to the specified benchmark. Using an inappropriate benchmark invalidates the measure.",
+        "binding": "soft",
+        "variables_bound": [
+          "benchmark_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If returns exactly equal benchmark_returns in every period, active returns are all zero, std is zero, and division by zero occurs (NaN or Inf).",
+      "If active returns have zero mean but nonzero std, IR = 0.",
+      "With only 2 observations, the tracking error is computed from 2 active returns with ddof=1, yielding a highly unreliable estimate.",
+      "Negative IR indicates the portfolio underperformed the benchmark on a risk-adjusted basis."
+    ]
+  },
+  {
+    "function_name": "sharpe_ratio",
+    "function_context": "Computes the annualized Sharpe Ratio using the empyrical library, measuring the portfolio's excess return per unit of total risk (standard deviation), as originally defined by William Sharpe (1966) and widely used in CFA curriculum and institutional performance evaluation.",
+    "params": {
+      "returns": {
+        "precise_description": "Array or pandas Series of periodic (e.g., daily, monthly) simple portfolio returns. These are passed to empyrical.sharpe_ratio, which internally computes the mean excess return over the risk-free rate and divides by the standard deviation of returns, then annualizes the result (by default assuming 252 trading days for daily data, 12 for monthly, etc., based on the inferred frequency).",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "R_p"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not excess returns (the risk-free rate is subtracted internally by empyrical)",
+          "not annualized returns (empyrical handles annualization internally)",
+          "not log returns (empyrical expects simple/arithmetic returns)",
+          "not benchmark returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Per-period simple returns"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Leveraged or highly volatile strategies"
+        },
+        "invalid_conditions": [
+          "Empty series",
+          "All NaN values",
+          "Single observation"
+        ]
+      },
+      "risk_free_rate": {
+        "precise_description": "The risk-free rate per period, matching the frequency of the returns series. Empyrical subtracts this from each period's return to compute excess returns before calculating the Sharpe ratio. Default is 0. Note: empyrical expects this as a per-period rate, not annualized, and handles annualization of the final ratio internally.",
+        "canonical_names": [
+          "risk-free rate",
+          "R_f",
+          "riskless rate per period"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not an annualized rate (must match the periodicity of returns)",
+          "not the benchmark return",
+          "not the hurdle rate or MAR used in the Sortino ratio",
+          "not a continuously compounded rate"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.02,
+          "note": "Per-period; for daily data, typically near 0 to 0.0002"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.1,
+          "note": "Negative rate environments or very high-frequency data"
+        },
+        "invalid_conditions": [
+          "NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "empyrical.sharpe_ratio annualizes the result by default. For daily returns it multiplies by sqrt(252), for monthly by sqrt(12). The annualization factor depends on the inferred frequency of the returns index or defaults to daily.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The risk_free_rate parameter in empyrical is subtracted per-period from each return observation before computing the ratio. It is not an annualized rate.",
+        "binding": "hard",
+        "variables_bound": [
+          "risk_free_rate",
+          "returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "If the standard deviation of returns is zero (constant returns), the Sharpe ratio is undefined (empyrical returns NaN).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The Sharpe ratio assumes returns are approximately normally distributed or that investors have mean-variance preferences. Under heavy tails or skewness, the Sharpe ratio may be misleading (Lo, 2002).",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are identical, standard deviation is zero and empyrical returns NaN.",
+      "If risk_free_rate equals the mean return, the Sharpe ratio is 0.",
+      "If returns have very few observations, the annualization may be unreliable.",
+      "Negative Sharpe ratios indicate the portfolio underperformed the risk-free rate.",
+      "This function feeds into m_squared_modigliani, but note that m_squared_modigliani computes its own non-annualized Sharpe internally rather than calling this function."
+    ]
+  },
+  {
+    "function_name": "component_risk_contribution",
+    "function_context": "Computes the component risk contribution (CRC) for each asset in a portfolio, defined as CRC_i = w_i × MRC_i where MRC_i = (Σw)_i / σ_p is the marginal risk contribution, such that the sum of all CRC_i equals the total portfolio volatility σ_p (Euler decomposition of portfolio risk).",
+    "params": {
+      "cov_matrix": {
+        "precise_description": "The n×n variance-covariance matrix (Σ) of asset returns. Used to compute the portfolio variance (w'Σw), portfolio volatility (σ_p = √(w'Σw)), and the marginal risk contribution vector (Σw / σ_p). Must be symmetric and positive semi-definite for meaningful risk decomposition. Elements are in return² units matching the periodicity of the returns used to estimate them.",
+        "canonical_names": [
+          "covariance matrix",
+          "Σ",
+          "variance-covariance matrix"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not a correlation matrix",
+          "not the inverse covariance matrix",
+          "not a diagonal matrix of variances only (off-diagonal covariances matter)",
+          "not annualized unless weights and interpretation are also annualized"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Individual entries; diagonal must be ≥ 0"
+        },
+        "edge_range": {
+          "min": -10,
+          "max": 10,
+          "note": "Highly volatile or leveraged assets"
+        },
+        "invalid_conditions": [
+          "Non-square matrix",
+          "Dimension mismatch with weights",
+          "Not positive semi-definite (can yield imaginary portfolio vol)",
+          "Contains NaN or Inf"
+        ]
+      },
+      "weights": {
+        "precise_description": "An n-element vector of portfolio weights (w), where w_i is the fraction of portfolio value in asset i. The component risk contribution CRC_i = w_i × (Σw)_i / σ_p. By Euler's theorem for homogeneous functions, Σ_i CRC_i = σ_p. Weights may be negative (short positions) and need not sum to 1.",
+        "canonical_names": [
+          "portfolio weights",
+          "w",
+          "asset weights"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "weight",
+        "is_not": [
+          "not risk budget targets (CRC is the actual risk contribution, not the target)",
+          "not dollar amounts or number of shares",
+          "not expected returns",
+          "not marginal risk contributions (MRC = (Σw)/σ_p; CRC = w × MRC)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Long-only portfolios in [0,1]; short positions negative"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Leveraged portfolios"
+        },
+        "invalid_conditions": [
+          "Length mismatch with cov_matrix dimension",
+          "All-zero weights (portfolio variance = 0, division by zero in σ_p)",
+          "Contains NaN or Inf"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The sum of all component risk contributions equals the total portfolio volatility: Σ_i CRC_i = σ_p. This is the Euler decomposition property for the homogeneous-of-degree-one portfolio volatility function.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights",
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Portfolio variance w'Σw must be strictly positive (σ_p \u003e 0) to avoid division by zero. This requires non-zero weights and a non-degenerate covariance matrix.",
+        "binding": "hard",
+        "variables_bound": [
+          "weights",
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The covariance matrix should be positive semi-definite. If not, w'Σw could be negative, making √(w'Σw) undefined.",
+        "binding": "hard",
+        "variables_bound": [
+          "cov_matrix"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "In risk budgeting (e.g., risk parity), the target is to equalize CRC_i across assets. This function computes the actual CRC, not the target allocation.",
+        "binding": "soft",
+        "variables_bound": [
+          "weights",
+          "cov_matrix"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all weights are zero, portfolio variance is zero, leading to division by zero in σ_p.",
+      "If the covariance matrix is singular but weights are in the null space, portfolio variance is zero, causing division by zero.",
+      "Negative CRC_i values are possible when an asset has a negative weight or when its covariance with the portfolio is negative (hedging asset).",
+      "For a single-asset portfolio (n=1), CRC equals the asset's volatility × |w| (the full portfolio vol).",
+      "If cov_matrix is not PSD, np.sqrt of a negative number will produce NaN."
+    ]
+  },
+  {
+    "function_name": "treynor_ratio",
+    "function_context": "Computes the Treynor Ratio as the portfolio's mean excess return (over the risk-free rate) divided by its beta relative to the benchmark, measuring reward per unit of systematic (market) risk, appropriate for evaluating well-diversified portfolios where unsystematic risk has been eliminated.",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "Array of periodic returns for the benchmark (market) portfolio, used to estimate the portfolio's beta via the formula β = Cov(R_p, R_m) / Var(R_m). The covariance is computed using np.cov (which uses ddof=1 by default for the covariance matrix), and the variance uses np.var with ddof=1. Must be the same length and frequency as the portfolio returns.",
+        "canonical_names": [
+          "market returns",
+          "benchmark returns",
+          "R_m"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "array",
+        "is_not": [
+          "not the portfolio returns (those are the 'returns' parameter)",
+          "not the risk-free rate",
+          "not excess market returns (no risk-free subtraction for beta computation here)",
+          "not a single scalar market return"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Per-period returns"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme market events"
+        },
+        "invalid_conditions": [
+          "Length mismatch with returns",
+          "Empty array",
+          "All identical values (Var = 0, beta undefined)",
+          "Single observation"
+        ]
+      },
+      "returns": {
+        "precise_description": "Array of periodic returns for the portfolio being evaluated. The arithmetic mean of these returns minus the risk-free rate forms the numerator of the Treynor ratio. These returns are also used (jointly with benchmark_returns) to compute the portfolio's beta in the denominator.",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "R_p"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not benchmark returns",
+          "not excess returns (risk-free rate is subtracted internally for the numerator only)",
+          "not annualized returns",
+          "not alpha or residual returns"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Per-period returns"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Leveraged or concentrated portfolios"
+        },
+        "invalid_conditions": [
+          "Length mismatch with benchmark_returns",
+          "Empty array",
+          "Single observation"
+        ]
+      },
+      "risk_free_rate": {
+        "precise_description": "The risk-free rate per period, subtracted from the portfolio's mean return to compute the excess return in the numerator: (E[R_p] − R_f) / β_p. Must match the periodicity of the returns arrays. Note: in this implementation, the risk-free rate is NOT subtracted from returns before computing beta (i.e., beta is computed on raw returns, not excess returns), which is a common simplification.",
+        "canonical_names": [
+          "risk-free rate",
+          "R_f",
+          "riskless rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not an annualized rate (must match return frequency)",
+          "not the benchmark return",
+          "not the MAR or hurdle rate",
+          "not used in the beta computation in this implementation"
+        ],
+        "valid_range": {
+          "min": -0.01,
+          "max": 0.02,
+          "note": "Per-period rate"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.1,
+          "note": "Negative rate environments or high-frequency data"
+        },
+        "invalid_conditions": [
+          "NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Beta is computed as np.cov(returns, benchmark_returns)[0,1] / np.var(benchmark_returns, ddof=1). Note np.cov uses ddof=1 by default, so the covariance and variance both use N-1 normalization, making beta equivalent to the OLS slope of R_p on R_m.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Beta must be non-zero for the Treynor ratio to be defined. If beta = 0 (portfolio uncorrelated with benchmark), division by zero occurs.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Unlike the theoretically correct CAPM formulation where beta should be estimated from excess returns (R_p − R_f regressed on R_m − R_f), this implementation computes beta from raw returns. The difference is typically negligible when R_f is small and constant.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns",
+          "risk_free_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The Treynor ratio is most appropriate for well-diversified portfolios where unsystematic risk is negligible. For undiversified portfolios, the Sharpe ratio (which uses total risk) is more appropriate.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This implementation does not annualize the result. The Treynor ratio is in the same units as the per-period returns divided by beta (dimensionless).",
+        "binding": "hard",
+        "variables_bound": [
+          "returns",
+          "benchmark_returns",
+          "risk_free_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If benchmark returns have zero variance (all identical), beta is undefined (division by zero), and the function will raise an error or return Inf/NaN.",
+      "If beta is negative (inversely correlated portfolio), the Treynor ratio can be misleading — a negative excess return divided by negative beta yields a positive ratio.",
+      "If the portfolio's mean return equals the risk-free rate, the Treynor ratio is 0 regardless of beta.",
+      "With only 2 observations, beta is computed from a 2-point regression, which is unreliable.",
+      "If beta is very close to zero, the Treynor ratio can be extremely large in magnitude."
+    ]
+  }
+]

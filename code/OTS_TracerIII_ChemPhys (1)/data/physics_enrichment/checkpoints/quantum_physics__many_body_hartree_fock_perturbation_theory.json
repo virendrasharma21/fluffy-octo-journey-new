@@ -1,0 +1,918 @@
+[
+  {
+    "function_name": "hartree_fock_energy_atom",
+    "function_context": "Computes the total restricted-Hartree-Fock electronic ground-state energy of a many-electron atom as sum_i epsilon_i minus the double-counted two-body energy (1/2)(J_coulomb - K_exchange), reconstructing J for the closed-shell hydrogenic 1s^2 case by nested radial Hartree quadrature when J/K are not supplied.",
+    "params": {
+      "E_orbitals": {
+        "precise_description": "Array of converged occupied orbital (Fock) eigenvalues epsilon_i in joules, one per occupied spin-orbital, from SCF Fock-matrix diagonalization. Each epsilon_i = h_ii + sum_j (J_ij - K_ij) already embeds the full mean-field electron-electron interaction, so their bare numpy sum double-counts the two-body energy.",
+        "canonical_names": [
+          "orbital energies epsilon_i",
+          "Fock eigenvalues"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the total HF energy (this is the per-orbital eigenvalue array)",
+          "not one-electron core integrals h_ii (epsilon_i already includes J-K mean field)",
+          "not the ionization potentials directly (those are -epsilon_i by Koopmans)",
+          "not the perturbation-theory energy shifts"
+        ],
+        "valid_range": {
+          "min": -1e-14,
+          "max": 0,
+          "note": "bound occupied orbitals have negative energy in joules; magnitude scales with Z^2"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-18,
+          "note": "deeply bound core orbitals of high-Z atoms can be very negative; loosely bound valence near zero"
+        },
+        "invalid_conditions": [
+          "empty array",
+          "non-finite values",
+          "positive eigenvalues for genuinely bound occupied orbitals are physically suspect"
+        ]
+      },
+      "J_coulomb": {
+        "precise_description": "Total spin-summed direct Coulomb (Hartree) two-electron repulsion energy in joules, sum_ij J_ij, entering the double-counting correction. Strictly positive electrostatic self-repulsion of the occupied charge clouds. If None, reconstructed for the closed-shell hydrogenic 1s^2 case as 2*J11 via nested radial quadrature (equals analytic (5/8) Zo e^2/(4 pi eps0 a0)).",
+        "canonical_names": [
+          "Coulomb energy sum_ij J_ij",
+          "Hartree energy"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not a single J_ij integral (this is the full spin-summed double sum)",
+          "not the exchange energy K (that is the antisymmetry term)",
+          "not the net J-K pair energy",
+          "not the orbital eigenvalue contribution"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-15,
+          "note": "non-negative electrostatic repulsion; ~5.4e-18 J (~34 eV) for He 1s^2"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e-13,
+          "note": "large for high-Z contracted orbitals"
+        },
+        "invalid_conditions": [
+          "negative value (Coulomb self-repulsion cannot be negative)"
+        ]
+      },
+      "K_exchange": {
+        "precise_description": "Total spin-summed exchange (Fock) energy in joules, sum_ij K_ij, entering the correction. Arises solely from Slater-determinant antisymmetry (Fermi hole), nonzero only between parallel-spin electrons; vanishes for every antiparallel pair, hence zero for a closed-shell singlet like He 1s^2. If None it is set to 0.",
+        "canonical_names": [
+          "exchange energy sum_ij K_ij",
+          "Fock exchange"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the two-electron integral identity K_1s1s = J_1s1s (that is not the spin-summed exchange energy)",
+          "not the direct Coulomb J",
+          "not nonzero for opposite-spin pairs",
+          "not a single K_ij element"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-15,
+          "note": "non-negative; zero for closed-shell singlets"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e-13,
+          "note": "grows with number of parallel-spin pairs in open-shell systems"
+        },
+        "invalid_conditions": [
+          "negative value (exchange energy lowers total energy but the integral magnitude is non-negative)"
+        ]
+      },
+      "Z": {
+        "precise_description": "Nuclear charge (proton number, dimensionless integer) setting the electron-nucleus Coulomb attraction strength -Z e^2/(4 pi eps0 r). Used as the default effective charge Zo for the model 1s orbitals when orbital_Z is not given, fixing the analytic self-Coulomb scale.",
+        "canonical_names": [
+          "atomic number Z",
+          "nuclear charge"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the effective screened charge orbital_Z (this is the bare nuclear charge)",
+          "not the electron count N",
+          "not a length or energy",
+          "not the ionic charge"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 118,
+          "note": "physical proton numbers of known elements"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 137,
+          "note": "near Z~137 relativistic effects break the nonrelativistic model"
+        },
+        "invalid_conditions": [
+          "Z \u003c= 0",
+          "non-integer for a real nucleus"
+        ]
+      },
+      "orbital_Z": {
+        "precise_description": "Effective (screened) nuclear charge Zo seen by the model hydrogenic 1s orbitals (dimensionless), used to build rho(r) = (Zo^3/pi a0^3) exp(-2 Zo r/a0) and the integration length scale a0/Zo. Defaults to Z (unscreened); the variational He value Zo = Z - 5/16 models inter-electron screening.",
+        "canonical_names": [
+          "effective nuclear charge Z_eff",
+          "Slater screening charge Zo"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the bare nuclear charge Z (this is screened/effective)",
+          "not an integer in general (e.g. 27/16 for He)",
+          "not the orbital quantum number",
+          "not a length scale itself"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 118,
+          "note": "positive effective charge; less than Z due to screening"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 137,
+          "note": "weakly bound or highly screened orbitals"
+        },
+        "invalid_conditions": [
+          "orbital_Z \u003c= 0 (unbound, density not normalizable)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Single Slater-determinant mean-field (SCF) ansatz; neglects electron correlation E_corr = E_exact - E_HF.",
+        "binding": "soft",
+        "variables_bound": [
+          "E_orbitals",
+          "J_coulomb",
+          "K_exchange"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as a mean-field Hartree-Fock energy that omits correlation (a variational upper bound)? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Closed-shell singlet branch (auto J reconstruction) assumes He-like 1s^2 with antiparallel spins so K_exchange = 0.",
+        "binding": "conditional_activation",
+        "variables_bound": [
+          "J_coulomb",
+          "K_exchange",
+          "orbital_Z"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "When J/K were not supplied, did the answer assume a closed-shell hydrogenic 1s^2 (He-like) system? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Model 1s density rho is normalized to unity over all space; quadrature limit 60*a0/Zo approximates infinity.",
+        "binding": "hard",
+        "variables_bound": [
+          "orbital_Z",
+          "Z"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "(orbital_Z if orbital_Z is not None else Z) \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "When J_coulomb and K_exchange both supplied, the radial quadrature branch is skipped entirely.",
+      "orbital_Z -\u003e 0 makes rho non-normalizable and the integration limit diverges.",
+      "Empty E_orbitals yields np.sum = 0 leaving only -(1/2)(J-K).",
+      "Very high Z makes the nonrelativistic HF model increasingly inaccurate.",
+      "If K_exchange erroneously set equal to J for the He case, the correction would wrongly vanish."
+    ]
+  },
+  {
+    "function_name": "slater_determinant_energy",
+    "function_context": "Evaluates the Hartree-Fock total electronic energy of a single Slater determinant as sum_i epsilon_i over occupied orbitals minus (1/2) of the occupied-occupied block sum of (J_ij - K_ij), correcting the two-electron double counting.",
+    "params": {
+      "J_matrix": {
+        "precise_description": "Two-dimensional Coulomb-integral matrix J_ij = (phi_i phi_i | phi_j phi_j) in joules, the classical electrostatic repulsion between orbital charge densities |phi_i|^2 and |phi_j|^2. Symmetric and non-negative with diagonal J_ii being the orbital self-repulsion that cancels against K_ii. Only the leading N_electrons-by-N_electrons occupied block is summed.",
+        "canonical_names": [
+          "Coulomb integral matrix J_ij",
+          "(ii|jj)"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the exchange matrix K (different two-electron integral pattern)",
+          "not a scalar total Coulomb energy (this is the full matrix)",
+          "not the Fock matrix",
+          "not the density matrix"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-15,
+          "note": "each element non-negative; magnitudes of atomic/molecular two-electron integrals"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e-13,
+          "note": "tightly contracted core-core integrals"
+        },
+        "invalid_conditions": [
+          "negative elements",
+          "non-symmetric matrix",
+          "wrong dimension smaller than N_electrons"
+        ]
+      },
+      "K_matrix": {
+        "precise_description": "Two-dimensional exchange-integral matrix K_ij = (phi_i phi_j | phi_j phi_i) in joules, the quantum exchange interaction from wavefunction antisymmetry that lowers parallel-spin pair energy (Fermi hole). Symmetric and non-negative with K_ii = J_ii; in spin-orbital form acts only between same-spin pairs. Only the leading occupied block enters.",
+        "canonical_names": [
+          "exchange integral matrix K_ij",
+          "(ij|ji)"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the Coulomb matrix J (off-diagonal pattern differs)",
+          "not nonzero for opposite-spin pairs in spin-orbital form",
+          "not the total exchange energy scalar",
+          "not the Fock matrix"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e-15,
+          "note": "each element non-negative; K_ij \u003c= J_ij"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e-13,
+          "note": "large for strongly overlapping same-spin orbitals"
+        },
+        "invalid_conditions": [
+          "negative elements",
+          "non-symmetric matrix",
+          "K_ii != J_ii (violates self-term cancellation)"
+        ]
+      },
+      "N_electrons": {
+        "precise_description": "Number of occupied orbitals/electrons (integer) defining the slice of orbital_energies and the occupied-occupied block of J/K that is summed; equals the count of single-particle states forming the Slater determinant.",
+        "canonical_names": [
+          "number of electrons N",
+          "occupied orbital count"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the nuclear charge Z",
+          "not the total number of basis functions (this is the occupied count)",
+          "not an energy",
+          "not the matrix dimension necessarily (it slices the leading block)"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 1000,
+          "note": "positive integer not exceeding the array/matrix dimensions"
+        },
+        "edge_range": {
+          "min": 1,
+          "max": 10000,
+          "note": "large molecular systems"
+        },
+        "invalid_conditions": [
+          "N_electrons \u003c= 0",
+          "N_electrons exceeding matrix/array size",
+          "non-integer"
+        ]
+      },
+      "orbital_energies": {
+        "precise_description": "One-dimensional array of canonical occupied-orbital (Fock eigen-)energies epsilon_i in joules; each epsilon_i = h_ii + sum_j (J_ij - K_ij) already embeds orbital i's full mean-field interaction. Only the first N_electrons entries are summed.",
+        "canonical_names": [
+          "orbital energies epsilon_i",
+          "Fock eigenvalues"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the core one-electron integrals h_ii (epsilon includes J-K)",
+          "not the total HF energy",
+          "not ionization potentials directly",
+          "not virtual orbital energies (occupied subset used)"
+        ],
+        "valid_range": {
+          "min": -1e-14,
+          "max": 1e-17,
+          "note": "occupied bound orbitals typically negative in joules"
+        },
+        "edge_range": {
+          "min": -1e-12,
+          "max": 1e-17,
+          "note": "deep core orbitals very negative"
+        },
+        "invalid_conditions": [
+          "array shorter than N_electrons",
+          "non-finite values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Mean-field single-determinant HF; result is a variational upper bound to the exact nonrelativistic electronic energy and omits correlation.",
+        "binding": "soft",
+        "variables_bound": [
+          "orbital_energies",
+          "J_matrix",
+          "K_matrix"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the energy as a variational HF upper bound omitting correlation? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "J and K matrices are symmetric (J_ij=J_ji, K_ij=K_ji) and satisfy diagonal cancellation K_ii=J_ii.",
+        "binding": "hard",
+        "variables_bound": [
+          "J_matrix",
+          "K_matrix"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the supplied J and K matrices symmetric with K_ii = J_ii on the diagonal? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "N_electrons must not exceed the dimensions of orbital_energies, J_matrix, and K_matrix.",
+        "binding": "hard",
+        "variables_bound": [
+          "N_electrons",
+          "orbital_energies",
+          "J_matrix",
+          "K_matrix"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "N_electrons \u003c= len(orbital_energies)"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Result is the electronic energy only; nuclear-nuclear repulsion V_NN must be added separately for the total molecular energy.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer note that nuclear repulsion is not included in this electronic energy? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "N_electrons = 0 gives empty slices and energy 0.",
+      "Closed-shell singlet: K block contributes only between same-spin pairs.",
+      "If J=K block-wise (e.g. all-diagonal), the correction term vanishes.",
+      "Slicing with N_electrons larger than array size raises indexing/shape errors or silently truncates."
+    ]
+  },
+  {
+    "function_name": "koopman_ionization_energy",
+    "function_context": "Returns the first vertical ionization potential of a closed-shell system via Koopmans' theorem as the negative of the HOMO orbital energy, IP = -epsilon_homo.",
+    "params": {
+      "epsilon_homo": {
+        "precise_description": "The canonical Hartree-Fock (or Kohn-Sham) energy eigenvalue of the highest occupied molecular orbital in joules, i.e. the diagonal Fock matrix element \u003cphi_HOMO|F|phi_HOMO\u003e including its averaged Coulomb-minus-exchange interaction with all other occupied electrons. Bound electron has epsilon_homo \u003c 0.",
+        "canonical_names": [
+          "HOMO energy epsilon_HOMO",
+          "frontier orbital eigenvalue"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the ionization potential itself (IP = -epsilon_homo)",
+          "not the LUMO energy",
+          "not the total electronic energy",
+          "not the adiabatic ionization energy (this gives the vertical, frozen-orbital value)",
+          "not a Delta-SCF ionization energy"
+        ],
+        "valid_range": {
+          "min": -1e-17,
+          "max": 0,
+          "note": "bound HOMO is negative in joules so IP \u003e 0"
+        },
+        "edge_range": {
+          "min": -1e-15,
+          "max": 1e-19,
+          "note": "deeply bound systems very negative; near-zero for weakly bound anions"
+        },
+        "invalid_conditions": [
+          "positive epsilon_homo for a stable system would imply negative IP (unbound HOMO)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Frozen-orbital (no-relaxation) approximation neglecting orbital relaxation of the cation and differential correlation; valid for closed-shell HF ground states.",
+        "binding": "soft",
+        "variables_bound": [
+          "epsilon_homo"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat IP as a frozen-orbital Koopmans estimate that neglects relaxation and correlation? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Sign convention requires epsilon_homo \u003c 0 so that IP \u003e 0 (energy supplied to remove the electron to vacuum at rest).",
+        "binding": "hard",
+        "variables_bound": [
+          "epsilon_homo"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "epsilon_homo \u003c 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Result is a vertical (Franck-Condon, fixed-geometry) ionization potential, not the adiabatic IP.",
+        "binding": "soft",
+        "variables_bound": [
+          "epsilon_homo"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer interpret the result as a vertical (fixed-geometry) ionization potential? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "epsilon_homo = 0 yields IP = 0 (ionization threshold).",
+      "Positive epsilon_homo yields negative IP, signalling an unbound/unstable HOMO.",
+      "For exact-functional DFT IP = -epsilon_homo holds rigorously; approximate functionals give errors from self-interaction."
+    ]
+  },
+  {
+    "function_name": "first_order_energy_correction",
+    "function_context": "Computes the first-order non-degenerate Rayleigh-Schroedinger energy correction E_n^(1) = \u003cn|V|n\u003e by quadrature of the real density |psi_n(x)|^2 V(x) over the 1D domain.",
+    "params": {
+      "V_func": {
+        "precise_description": "Perturbation potential V(x) (the lambda*V piece of H = H0 + lambda*V) in joules, a callable mapping real position x to a real float. Should be Hermitian (real local potential) so the correction is real; its scale carries the smallness parameter lambda.",
+        "canonical_names": [
+          "perturbation potential V(x)",
+          "perturbing operator"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the unperturbed Hamiltonian H0",
+          "not the full Hamiltonian",
+          "not an energy scalar (this is a position-dependent callable returning energy)",
+          "not the wavefunction"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "energy-valued at each x; magnitude small vs level spacings for perturbative validity"
+        },
+        "edge_range": {
+          "min": -1e-13,
+          "max": 1e-13,
+          "note": "stronger fields where perturbation series may begin to diverge"
+        },
+        "invalid_conditions": [
+          "complex (non-Hermitian) V producing complex energy correction",
+          "divergent V over the integration domain"
+        ]
+      },
+      "psi_n": {
+        "precise_description": "Normalized unperturbed eigenfunction psi_n(x) of H0, a callable mapping real position x to a possibly-complex probability amplitude. Must satisfy integral |psi_n|^2 dx = 1 over x_bounds; carries units of length^(-1/2) in 1D so |psi_n|^2 dx is dimensionless probability.",
+        "canonical_names": [
+          "unperturbed eigenfunction psi_n",
+          "zeroth-order eigenstate"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not the perturbed wavefunction",
+          "not a probability density |psi_n|^2 (this is the amplitude)",
+          "not an eigenvalue",
+          "not the admixed state psi_m"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "amplitude values in m^-1/2; normalized over x_bounds"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "sharply peaked states for tightly confined systems"
+        },
+        "invalid_conditions": [
+          "unnormalized over x_bounds",
+          "support extending beyond x_bounds"
+        ]
+      },
+      "x_bounds": {
+        "precise_description": "Tuple (a, b) of real numbers giving the lower and upper limits of the 1D integration domain in the same length units as psi_n's argument; must enclose the support of psi_n and match the normalization interval.",
+        "canonical_names": [
+          "integration limits (a, b)",
+          "spatial domain"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a single position",
+          "not an energy",
+          "not the well width (these are the integration endpoints)",
+          "not momentum bounds"
+        ],
+        "valid_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "atomic/molecular length scales in meters; a \u003c b"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "wide intervals approximating (-inf, inf) for extended states"
+        },
+        "invalid_conditions": [
+          "a \u003e= b",
+          "interval not enclosing psi_n's support"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Non-degenerate level n: degenerate levels require diagonalization of V within the degenerate subspace.",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_n",
+          "V_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the target level n is non-degenerate? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Perturbation small: |V_mn| \u003c\u003c |E_n^(0) - E_m^(0)| so the asymptotic series converges.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the perturbation is small compared to unperturbed level spacings? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "psi_n is normalized to unity over x_bounds so the correction inherits correct normalization.",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_n",
+          "x_bounds"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is psi_n normalized to unity over the integration interval? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "V is Hermitian (real local potential) so the energy correction is real.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the perturbation potential Hermitian/real so the correction is real? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "If V is zero everywhere the correction is zero.",
+      "Wavefunction support beyond x_bounds undercounts the integral.",
+      "Sharply peaked integrands can cause quadrature inaccuracy despite limit=200.",
+      "Degenerate level n makes the first-order result ambiguous (requires subspace diagonalization)."
+    ]
+  },
+  {
+    "function_name": "second_order_energy_correction",
+    "function_context": "Computes the non-degenerate second-order Rayleigh-Schroedinger energy correction E_n^(2) = sum_{m!=n} |V_mn|^2/(E_n - E_m) by quadrature of off-diagonal matrix elements over a supplied truncated eigenbasis.",
+    "params": {
+      "E_list": {
+        "precise_description": "Array of unperturbed eigenenergies E_m, indexed in the same order as psi_list, that enter the energy denominators (E_n - E_m). Units set the units of the returned correction; well-separated entries (no near-degeneracy with E_n) are required.",
+        "canonical_names": [
+          "unperturbed eigenenergies E_m^(0)",
+          "zeroth-order spectrum"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not perturbed energies (these are zeroth-order)",
+          "not orbital energies of an SCF",
+          "not the corrections themselves",
+          "not the matrix elements V_mn"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "energy spectrum in joules; entries well separated near E_n"
+        },
+        "edge_range": {
+          "min": -1e-13,
+          "max": 1e-13,
+          "note": "dense spectra approaching near-degeneracy"
+        },
+        "invalid_conditions": [
+          "E[m] == E[n] for m != n (vanishing denominator, breakdown of non-degenerate theory)"
+        ]
+      },
+      "V_func": {
+        "precise_description": "The perturbation operator V(x) as a position-dependent callable (multiplicative part of H = H0 + V), e.g. V(x) = q*Efield*x for the linear Stark perturbation. Must be in the same energy units as E_list and accept the same x as psi_list.",
+        "canonical_names": [
+          "perturbation potential V(x)",
+          "perturbing operator"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not the unperturbed Hamiltonian H0",
+          "not a scalar coupling (this is a callable returning energy)",
+          "not the wavefunction",
+          "not the energy denominator"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "energy-valued at each x; small vs level spacings for convergence"
+        },
+        "edge_range": {
+          "min": -1e-13,
+          "max": 1e-13,
+          "note": "stronger couplings near series divergence"
+        },
+        "invalid_conditions": [
+          "divergent V over the integration domain"
+        ]
+      },
+      "n": {
+        "precise_description": "Integer index into psi_list / E_list selecting the target state whose second-order shift E_n^(2) is computed; the m = n term is excluded from the sum.",
+        "canonical_names": [
+          "target state index n"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not an energy",
+          "not the admixed-state index m (this is the reference)",
+          "not a quantum number value (it is a list position)",
+          "not the number of states"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000,
+          "note": "valid index into psi_list (0 \u003c= n \u003c len(psi_list))"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "large basis truncations"
+        },
+        "invalid_conditions": [
+          "n out of range of psi_list/E_list",
+          "non-integer"
+        ]
+      },
+      "psi_list": {
+        "precise_description": "Ordered list of unperturbed eigenfunctions psi_m(x) of H0 as Python callables (real or complex). Assumed orthonormal and truncated-complete; matrix elements \u003cm|V|n\u003e are formed by integrating conj(psi_m) V psi_n. Each accepts a scalar position x consistent with x_bounds.",
+        "canonical_names": [
+          "unperturbed eigenfunction basis {psi_m}",
+          "zeroth-order eigenstates"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not perturbed wavefunctions",
+          "not a single state (this is the full basis list)",
+          "not probability densities (these are amplitudes)",
+          "not the energy list"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "amplitude values in m^-1/2; each normalized over x_bounds"
+        },
+        "edge_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "sharply peaked high-energy states"
+        },
+        "invalid_conditions": [
+          "non-orthonormal basis",
+          "fewer entries than implied by n",
+          "support beyond x_bounds"
+        ]
+      },
+      "x_bounds": {
+        "precise_description": "Tuple (x_min, x_max) giving spatial integration limits for every matrix-element integral \u003cm|V|n\u003e; must enclose the support of the relevant wavefunctions in the same length units as psi_list arguments and V_func.",
+        "canonical_names": [
+          "integration limits (a, b)",
+          "spatial domain"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not a single position",
+          "not an energy",
+          "not the well width per se",
+          "not momentum bounds"
+        ],
+        "valid_range": {
+          "min": -0.000001,
+          "max": 0.000001,
+          "note": "length scale enclosing wavefunction support; x_min \u003c x_max"
+        },
+        "edge_range": {
+          "min": -1000,
+          "max": 1000,
+          "note": "wide intervals for extended states"
+        },
+        "invalid_conditions": [
+          "x_min \u003e= x_max",
+          "interval not enclosing the basis support"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Non-degenerate level n: no E_m equals E_n; near-degeneracy requires degenerate/quasi-degenerate (Brillouin-Wigner or matrix) perturbation theory.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_list",
+          "n"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume no near-degeneracy between E_n and other E_m? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Perturbation small relative to level spacings, lambda*|V_mn| \u003c\u003c |E_n - E_m|, for the asymptotic series to converge.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_func",
+          "E_list"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the perturbation is small compared to level spacings? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Basis {psi_m} is orthonormal and (truncated-)complete with matching indexing of E_list.",
+        "binding": "hard",
+        "variables_bound": [
+          "psi_list",
+          "E_list"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are the unperturbed eigenfunctions orthonormal and indexed consistently with E_list? yes/no"
+      },
+      {
+        "type": "conservation_law",
+        "constraint": "For the ground state every denominator (E_0 - E_m) \u003c 0, so E_0^(2) \u003c= 0 (ground state pushed down).",
+        "binding": "soft",
+        "variables_bound": [
+          "E_list",
+          "n"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer note the ground-state second-order correction is non-positive? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "m = n term excluded to avoid division by zero.",
+      "Near-degenerate E_m -\u003e E_n causes a small denominator and a diverging contribution (theory breakdown).",
+      "Zero coupling V_mn gives zero contribution from that state.",
+      "Basis truncation underestimates the magnitude of the true infinite sum.",
+      "Quadrature errors accumulate over many matrix-element integrals."
+    ]
+  },
+  {
+    "function_name": "first_order_wavefunction_correction",
+    "function_context": "Returns the single first-order admixture coefficient c_m^(1) = V_mn/(E_n - E_m) of unperturbed state m mixed into the corrected ket of state n in non-degenerate perturbation theory.",
+    "params": {
+      "E_m": {
+        "precise_description": "Unperturbed (zeroth-order) energy E_m^(0) of the admixed intermediate state m in joules, appearing subtracted in the denominator so the gap is E_n - E_m. Must differ from E_n (non-degeneracy); a near-vanishing gap inflates the coefficient and signals breakdown.",
+        "canonical_names": [
+          "admixed-state energy E_m^(0)"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the reference state energy E_n",
+          "not the perturbed energy",
+          "not the matrix element V_mn",
+          "not the second-order correction"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "energy in joules; distinct from E_n"
+        },
+        "edge_range": {
+          "min": -1e-13,
+          "max": 1e-13,
+          "note": "near-degenerate to E_n raises the coefficient"
+        },
+        "invalid_conditions": [
+          "E_m == E_n (zero denominator)"
+        ]
+      },
+      "E_n": {
+        "precise_description": "Unperturbed (zeroth-order) energy E_n^(0) of the reference state n whose eigenvector is being corrected, serving as the reference level in the energy denominator. This is the H0 eigenvalue, not the perturbed energy.",
+        "canonical_names": [
+          "reference-state energy E_n^(0)"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the admixed-state energy E_m",
+          "not the perturbed energy E_n",
+          "not the matrix element",
+          "not the energy correction"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "energy in joules; distinct from E_m"
+        },
+        "edge_range": {
+          "min": -1e-13,
+          "max": 1e-13,
+          "note": "near-degenerate to E_m"
+        },
+        "invalid_conditions": [
+          "E_n == E_m (zero denominator)"
+        ]
+      },
+      "V_mn": {
+        "precise_description": "Off-diagonal coupling matrix element V_mn = \u003cm|V|n\u003e of the perturbing operator between unperturbed states m (bra) and n (ket) in joules, the strength with which V couples n to m. May be complex (yielding a complex coefficient); the diagonal V_nn does not enter the first-order ket.",
+        "canonical_names": [
+          "coupling matrix element V_mn",
+          "\u003cm|V|n\u003e"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the diagonal V_nn (excluded by intermediate normalization)",
+          "not an energy denominator",
+          "not the resulting coefficient",
+          "not the full perturbation operator"
+        ],
+        "valid_range": {
+          "min": -1e-15,
+          "max": 1e-15,
+          "note": "energy in joules; magnitude small vs |E_n - E_m| for validity"
+        },
+        "edge_range": {
+          "min": -1e-13,
+          "max": 1e-13,
+          "note": "strong coupling approaching breakdown"
+        },
+        "invalid_conditions": [
+          "non-finite value"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Non-degeneracy: E_n != E_m so the denominator is nonzero.",
+        "binding": "hard",
+        "variables_bound": [
+          "E_n",
+          "E_m"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "E_n != E_m"
+      },
+      {
+        "type": "regime",
+        "constraint": "Coupling small vs level spacing: |V_mn/(E_n - E_m)| \u003c\u003c 1 for the perturbative expansion to be reliable.",
+        "binding": "soft",
+        "variables_bound": [
+          "V_mn",
+          "E_n",
+          "E_m"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "abs(V_mn) \u003c abs(E_n - E_m)"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Intermediate normalization \u003cn^(0)|n^(1)\u003e = 0 excludes the m = n term.",
+        "binding": "hard",
+        "variables_bound": [
+          "V_mn"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer exclude the diagonal (m=n) term from the first-order ket? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "E_n -\u003e E_m makes the coefficient diverge (near level crossings, need degenerate perturbation theory).",
+      "V_mn = 0 gives zero admixture.",
+      "Complex V_mn yields a complex coefficient.",
+      "|coefficient| approaching or exceeding 1 indicates the perturbative expansion is unreliable."
+    ]
+  }
+]

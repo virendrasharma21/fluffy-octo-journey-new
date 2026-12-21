@@ -1,0 +1,543 @@
+[
+  {
+    "function_name": "bcs_energy_gap_zero_T",
+    "function_context": "Solves the self-consistent T=0 BCS gap equation arcsinh(hbar*omega_D/Delta) = 1/N0V numerically to return the zero-temperature superconducting energy gap Delta(0) in joules.",
+    "params": {
+      "N0V": {
+        "precise_description": "Dimensionless BCS coupling constant N(0)*V_pair, the product of the single-spin density of states at the Fermi level N(0) and the attractive Cooper pairing interaction strength V. It controls the exponential pairing scale Delta(0) ~ 2*hbar*omega_D*exp(-1/N0V) in the weak-coupling limit. Must be strictly positive.",
+        "canonical_names": [
+          "BCS coupling constant N0V",
+          "lambda = N(0)V",
+          "dimensionless pairing strength"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the McMillan electron-phonon coupling lambda (which includes mass renormalization (1+lambda) terms)",
+          "not the bare pairing potential V alone (this is N(0)*V product)",
+          "not the density of states N(0) alone",
+          "not the Coulomb pseudopotential mu_star",
+          "not an energy (it is dimensionless)"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 0.5,
+          "note": "typical conventional weak-coupling superconductors ~0.1-0.4"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 2,
+          "note": "intermediate/strong coupling where BCS universal ratios begin to fail"
+        },
+        "invalid_conditions": [
+          "N0V \u003c= 0 (no attractive pairing, no gap)",
+          "N0V = 0 yields infinite 1/N0V and zero gap"
+        ]
+      },
+      "hbar_omega_D": {
+        "precise_description": "Debye energy cutoff hbar*omega_D in joules (reduced Planck constant times Debye angular frequency), setting the energy half-width of the thin shell about the Fermi surface within which the attractive phonon-mediated interaction acts and the upper limit of the gap integral. Numerically equals k_B*Theta_D. It is the prefactor scale: Delta(0) is proportional to it.",
+        "canonical_names": [
+          "Debye energy hbar*omega_D",
+          "phonon cutoff energy",
+          "k_B*Theta_D"
+        ],
+        "source_type": "measured",
+        "economic_type": "energy",
+        "is_not": [
+          "not the energy gap Delta itself (this is the cutoff, much larger than Delta)",
+          "not the Debye temperature Theta_D in kelvin (this is the energy hbar*omega_D = k_B*Theta_D)",
+          "not the Fermi energy E_F (which is much larger)",
+          "not a frequency (this is energy = hbar times frequency)"
+        ],
+        "valid_range": {
+          "min": 1e-22,
+          "max": 1e-19,
+          "note": "joules; Theta_D ~ 100-500 K gives ~1.4e-21 to 7e-21 J"
+        },
+        "edge_range": {
+          "min": 1e-23,
+          "max": 1e-18,
+          "note": "very low or very high Debye temperature materials"
+        },
+        "invalid_conditions": [
+          "hbar_omega_D \u003c= 0 (unphysical cutoff)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Weak-coupling BCS regime with constant density of states N(0) across the Debye shell and isotropic s-wave pairing.",
+        "binding": "soft",
+        "variables_bound": [
+          "N0V",
+          "hbar_omega_D"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume weak-coupling, constant-DOS, s-wave BCS pairing (N0V \u003c\u003c 1)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Coupling must be positive (attractive interaction) for a finite gap to exist.",
+        "binding": "hard",
+        "variables_bound": [
+          "N0V"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "N0V \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "The cutoff energy must be far larger than the resulting gap (hbar_omega_D \u003e\u003e Delta) for the standard BCS reduction to hold.",
+        "binding": "soft",
+        "variables_bound": [
+          "hbar_omega_D",
+          "N0V"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the Debye cutoff much larger than the resulting gap (hbar_omega_D \u003e\u003e Delta)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "As N0V -\u003e 0+, 1/N0V -\u003e infinity so Delta(0) -\u003e 0 exponentially (essential singularity).",
+      "As N0V -\u003e infinity, sinh(1/N0V) -\u003e ~1/N0V so Delta(0) -\u003e N0V*hbar_omega_D (strong-coupling, formula loses validity).",
+      "hbar_omega_D -\u003e 0 drives Delta(0) -\u003e 0 linearly.",
+      "N0V \u003c= 0 would prevent bracketing and break the root finder."
+    ]
+  },
+  {
+    "function_name": "bcs_gap_temperature",
+    "function_context": "Numerically root-finds the finite-temperature self-consistent BCS gap equation with thermal factor tanh(E/2k_B*T) to return the temperature-dependent superconducting gap Delta(T) in joules, returning 0 for T\u003e=Tc.",
+    "params": {
+      "N0V": {
+        "precise_description": "Dimensionless BCS coupling constant N(0)*V, the product of single-spin Fermi-level density of states and the attractive pairing potential, controlling Cooper-pairing strength. If None, a representative weak-coupling value 0.3 is used. Positive (attractive) by convention.",
+        "canonical_names": [
+          "BCS coupling constant N0V",
+          "lambda = N(0)V"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the McMillan lambda with mass-renormalization terms",
+          "not the Coulomb pseudopotential mu_star",
+          "not the bare V or N(0) separately",
+          "not an energy"
+        ],
+        "valid_range": {
+          "min": 0.05,
+          "max": 0.5,
+          "note": "weak-coupling regime; default 0.3"
+        },
+        "edge_range": {
+          "min": 0.5,
+          "max": 2,
+          "note": "intermediate/strong coupling, universal ratios degrade"
+        },
+        "invalid_conditions": [
+          "N0V \u003c= 0 when supplied (no pairing)"
+        ]
+      },
+      "T": {
+        "precise_description": "Absolute temperature in kelvin at which the gap is evaluated; it sets the thermal smearing factor tanh(E/2k_B*T) in the gap-equation integrand. Larger T reduces the self-consistent Delta; T=0 yields the maximal gap Delta(0) and T\u003e=Tc yields zero.",
+        "canonical_names": [
+          "temperature T",
+          "absolute temperature"
+        ],
+        "source_type": "defined",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the critical temperature Tc (this is the evaluation temperature)",
+          "not the Debye temperature Theta_D",
+          "not a kinetic energy or period",
+          "not the gap temperature Delta/k_B"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "kelvin; must be below Tc for a finite gap"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 200,
+          "note": "high-Tc materials, though BCS weak-coupling assumptions weaken"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 (negative absolute temperature)",
+          "T \u003e= Tc returns 0 (normal state)"
+        ]
+      },
+      "Tc": {
+        "precise_description": "Superconducting critical (transition) temperature in kelvin at which the gap closes continuously. It fixes the overall gap energy scale via Delta(0)=1.764*k_B*Tc and, when the cutoff is not supplied, reconstructs hbar*omega_D from the weak-coupling relation. Must be positive.",
+        "canonical_names": [
+          "critical temperature Tc",
+          "superconducting transition temperature"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the evaluation temperature T",
+          "not the Debye temperature Theta_D",
+          "not the gap energy",
+          "not a Fermi temperature"
+        ],
+        "valid_range": {
+          "min": 0.5,
+          "max": 30,
+          "note": "kelvin; conventional superconductors"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 200,
+          "note": "ultra-low-Tc to high-Tc materials"
+        },
+        "invalid_conditions": [
+          "Tc \u003c= 0 (no superconducting transition)"
+        ]
+      },
+      "hbar_omega_D": {
+        "precise_description": "Debye energy cutoff hbar*omega_D in joules defining the energy shell about the Fermi level over which the BCS attraction acts and regularizing the otherwise log-divergent pairing integral. If None, it is reconstructed from Tc and N0V via hbar*omega_D = k_B*Tc*(pi/(2 e^gamma))*exp(1/N0V) so that the input Tc is reproduced.",
+        "canonical_names": [
+          "Debye energy hbar*omega_D",
+          "phonon cutoff energy"
+        ],
+        "source_type": "measured",
+        "economic_type": "energy",
+        "is_not": [
+          "not the gap Delta",
+          "not the Debye temperature in kelvin (this is the energy)",
+          "not the Fermi energy",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 1e-22,
+          "max": 1e-19,
+          "note": "joules; corresponds to Theta_D ~ 100-500 K"
+        },
+        "edge_range": {
+          "min": 1e-23,
+          "max": 1e-18,
+          "note": "unusual Debye scales"
+        },
+        "invalid_conditions": [
+          "hbar_omega_D \u003c= 0 when supplied"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Weak-coupling, isotropic s-wave, single-band mean-field BCS with constant DOS across the symmetric Debye shell.",
+        "binding": "soft",
+        "variables_bound": [
+          "N0V",
+          "hbar_omega_D"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume weak-coupling mean-field s-wave BCS with constant DOS? yes/no"
+      },
+      {
+        "type": "boundary_condition",
+        "constraint": "Delta(T) closes continuously (second-order transition) at T=Tc; gap is zero for T\u003e=Tc.",
+        "binding": "hard",
+        "variables_bound": [
+          "T",
+          "Tc"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003c Tc"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Temperature must be non-negative (absolute temperature).",
+        "binding": "hard",
+        "variables_bound": [
+          "T"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "T \u003e= 0"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Critical temperature must be positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "Tc"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Tc \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "T -\u003e 0 gives the maximal saturated gap Delta(0) ~ 1.764*k_B*Tc.",
+      "T -\u003e Tc^- gives Delta -\u003e 0 like sqrt(1 - T/Tc) (mean-field second-order closing).",
+      "T \u003e= Tc returns exactly 0.0 (normal state).",
+      "If gap equation shows no sign change in the bracket, returns 0.0 (gap closed).",
+      "If hbar_omega_D and N0V both None, defaults reconstruct a consistent cutoff from Tc."
+    ]
+  },
+  {
+    "function_name": "pippard_coherence_length",
+    "function_context": "Computes the zero-temperature Pippard/BCS coherence length xi_0 = hbar*v_F/(pi*Delta_0) in metres for a clean-limit s-wave superconductor.",
+    "params": {
+      "Delta_0": {
+        "precise_description": "BCS zero-temperature superconducting energy gap Delta(0) in joules (half the spectroscopic gap 2*Delta(0); related to Tc by Delta(0)~1.764*k_B*Tc). It appears in the denominator so stronger pairing / higher Tc shortens xi_0. Must be positive.",
+        "canonical_names": [
+          "zero-temperature gap Delta(0)",
+          "BCS energy gap"
+        ],
+        "source_type": "derived",
+        "economic_type": "energy",
+        "is_not": [
+          "not the temperature-dependent gap Delta(T)",
+          "not the full spectroscopic gap 2*Delta(0)",
+          "not the Debye energy hbar*omega_D",
+          "not the Fermi energy",
+          "not a temperature (this is energy in joules)"
+        ],
+        "valid_range": {
+          "min": 1e-24,
+          "max": 1e-20,
+          "note": "joules; Delta(0) ~ 1.764*k_B*Tc for Tc ~ 1-50 K"
+        },
+        "edge_range": {
+          "min": 1e-25,
+          "max": 1e-19,
+          "note": "very low-Tc or strong-coupling/high-Tc gaps"
+        },
+        "invalid_conditions": [
+          "Delta_0 \u003c= 0 (vanishing gap drives xi_0 to infinity, normal state)"
+        ]
+      },
+      "v_F": {
+        "precise_description": "Fermi velocity in m/s, the speed of electrons at the Fermi surface (v_F = hbar*k_F/m for free electrons, typically ~1e5 to ~1e6 m/s). Enters the numerator linearly so larger v_F yields a longer coherence length. Must be positive.",
+        "canonical_names": [
+          "Fermi velocity v_F",
+          "Fermi-surface electron speed"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the speed of light c",
+          "not the group/phase velocity of phonons (sound speed)",
+          "not the electron drift velocity",
+          "not the Fermi wavevector k_F or Fermi energy E_F"
+        ],
+        "valid_range": {
+          "min": 10000,
+          "max": 3000000,
+          "note": "m/s; typical metallic Fermi velocities"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 10000000,
+          "note": "narrow-band or relativistic-like (Dirac) materials"
+        },
+        "invalid_conditions": [
+          "v_F \u003c= 0 (unphysical)",
+          "v_F \u003e c (exceeds speed of light)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Clean-limit (mean free path \u003e\u003e xi_0), zero-temperature, weak-coupling s-wave BCS with isotropic gap and sharp Fermi surface.",
+        "binding": "soft",
+        "variables_bound": [
+          "Delta_0",
+          "v_F"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume the clean-limit, zero-temperature, isotropic s-wave BCS regime? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Both gap and Fermi velocity must be strictly positive for a finite, physical coherence length.",
+        "binding": "hard",
+        "variables_bound": [
+          "Delta_0",
+          "v_F"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "Delta_0 \u003e 0 and v_F \u003e 0"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "v_F must not exceed the speed of light (non-relativistic electron dispersion).",
+        "binding": "hard",
+        "variables_bound": [
+          "v_F"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "v_F \u003c 299792458.0"
+      }
+    ],
+    "edge_case_behavior": [
+      "Delta_0 -\u003e 0 drives xi_0 -\u003e infinity (normal state, no pairing length scale).",
+      "v_F -\u003e 0 gives xi_0 -\u003e 0 (localized, non-itinerant carriers).",
+      "Very large v_F or small gap (high purity, low Tc) gives micrometre-scale xi_0 (Type I tendency)."
+    ]
+  },
+  {
+    "function_name": "mcmillan_tc",
+    "function_context": "Evaluates the McMillan (1968) closed-form strong-coupling estimate of the superconducting critical temperature Tc = (theta_D/1.45)*exp[-1.04(1+lambda)/(lambda - mu_star(1+0.62*lambda))] in kelvin.",
+    "params": {
+      "lambda_ep": {
+        "precise_description": "Dimensionless electron-phonon (mass-enhancement) coupling constant lambda = 2*integral alpha^2 F(omega)/omega d omega = N(0)\u003cI^2\u003e/(M\u003comega^2\u003e), the dominant pairing strength. Appears in the numerator (1+lambda mass renormalization) and denominator; larger lambda raises Tc with saturating returns. Must be positive.",
+        "canonical_names": [
+          "electron-phonon coupling lambda",
+          "mass-enhancement constant lambda_ep"
+        ],
+        "source_type": "derived",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the BCS coupling N0V (different normalization; lambda includes mass-renormalization conventions)",
+          "not the Coulomb pseudopotential mu_star",
+          "not the penetration depth or wavelength lambda_L",
+          "not an energy or temperature"
+        ],
+        "valid_range": {
+          "min": 0.1,
+          "max": 1.5,
+          "note": "weak (~0.3) to strong (~1) coupling conventional superconductors"
+        },
+        "edge_range": {
+          "min": 1.5,
+          "max": 3.5,
+          "note": "very strong coupling (hydrides); McMillan saturation error grows"
+        },
+        "invalid_conditions": [
+          "lambda_ep \u003c= 0 (no attractive coupling)",
+          "lambda_ep - mu_star*(1+0.62*lambda_ep) \u003c= 0 (denominator non-positive, no superconductivity / formula divergence)"
+        ]
+      },
+      "mu_star": {
+        "precise_description": "Dimensionless Morel-Anderson Coulomb pseudopotential mu_star = mu/(1+mu*ln(E_F/omega_ph)), the retardation-screened effective Coulomb repulsion opposing phonon attraction; default 0.13, typical 0.10-0.15. It subtracts from lambda in the exponent denominator, lowering Tc.",
+        "canonical_names": [
+          "Coulomb pseudopotential mu_star",
+          "Morel-Anderson mu*"
+        ],
+        "source_type": "defined",
+        "economic_type": "dimensionless",
+        "is_not": [
+          "not the electron-phonon coupling lambda",
+          "not the bare Coulomb repulsion mu (this is the retardation-screened mu_star \u003c mu)",
+          "not a magnetic moment",
+          "not a chemical potential or reduced mass"
+        ],
+        "valid_range": {
+          "min": 0.08,
+          "max": 0.18,
+          "note": "physically realistic retardation-screened range"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "idealized mu_star=0 weak-coupling limit to anomalously high repulsion"
+        },
+        "invalid_conditions": [
+          "mu_star \u003c 0 (unphysical repulsion sign)",
+          "mu_star \u003e= lambda/(1+0.62*lambda) (quenches superconductivity, non-positive denominator)"
+        ]
+      },
+      "theta_D": {
+        "precise_description": "Debye temperature Theta_D in kelvin (k_B*Theta_D = hbar*omega_D, the acoustic-phonon spectrum cutoff). Here it serves as McMillan's proxy for the logarithmic phonon moment \u003comega_log\u003e, entering only via the prefactor theta_D/1.45 that sets the magnitude of Tc. Scales as M^-1/2 (isotope effect). Must be positive.",
+        "canonical_names": [
+          "Debye temperature Theta_D",
+          "phonon temperature scale"
+        ],
+        "source_type": "measured",
+        "economic_type": "temperature",
+        "is_not": [
+          "not the critical temperature Tc (this is the phonon cutoff temperature, much larger)",
+          "not the Debye energy hbar*omega_D in joules (this is in kelvin)",
+          "not the evaluation temperature T",
+          "not omega_log directly (it is a surrogate for it)"
+        ],
+        "valid_range": {
+          "min": 50,
+          "max": 1000,
+          "note": "kelvin; typical metallic Debye temperatures"
+        },
+        "edge_range": {
+          "min": 10,
+          "max": 2500,
+          "note": "heavy elements (low) to hydrides/diamond (very high)"
+        },
+        "invalid_conditions": [
+          "theta_D \u003c= 0 (unphysical)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Conventional phonon-mediated, single-band, isotropic s-wave superconductor with intermediate electron-phonon coupling (McMillan fit valid up to lambda ~ 1.5).",
+        "binding": "soft",
+        "variables_bound": [
+          "lambda_ep",
+          "mu_star",
+          "theta_D"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume conventional phonon-mediated single-band s-wave superconductivity with lambda \u003c~ 1.5? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Net effective coupling must be positive: lambda - mu_star*(1+0.62*lambda) \u003e 0, else the exponent diverges and Tc is undefined/zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "lambda_ep",
+          "mu_star"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "lambda_ep - mu_star*(1 + 0.62*lambda_ep) \u003e 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "All scale parameters positive: lambda_ep \u003e 0, mu_star \u003e= 0, theta_D \u003e 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "lambda_ep",
+          "mu_star",
+          "theta_D"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "lambda_ep \u003e 0 and mu_star \u003e= 0 and theta_D \u003e 0"
+      }
+    ],
+    "edge_case_behavior": [
+      "As the denominator lambda - mu_star(1+0.62*lambda) -\u003e 0+, exponent -\u003e -infinity so Tc -\u003e 0; if denominator \u003c= 0, exponent flips sign giving spurious/diverging Tc (unphysical, superconductivity quenched).",
+      "lambda_ep -\u003e infinity gives exponent -\u003e -1.04*0.62/0.62... saturation (McMillan spurious saturation, motivating Allen-Dynes correction).",
+      "mu_star = 0 and small lambda recovers BCS-like Tc ~ (theta_D/1.45)*exp(-1/lambda).",
+      "theta_D = 0 gives Tc = 0."
+    ]
+  },
+  {
+    "function_name": "bcs_specific_heat_jump",
+    "function_context": "Returns the universal dimensionless BCS weak-coupling electronic specific-heat jump ratio Delta(C)/(gamma*Tc) = 12/(7*zeta(3)) ≈ 1.43 at the superconducting transition.",
+    "params": {},
+    "implicit_constraints": [
+      {
+        "type": "regime",
+        "constraint": "Valid only for conventional weak-coupling, isotropic s-wave, single-band BCS superconductors at a second-order mean-field transition; strong-coupling, nodal, or multiband pairing shift the ratio away from 1.43.",
+        "binding": "soft",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat 1.43 as the weak-coupling s-wave BCS baseline (not applicable to strong-coupling/unconventional pairing)? yes/no"
+      },
+      {
+        "type": "dimensional",
+        "constraint": "The returned ratio is a pure dimensionless number Delta(C)/(gamma*Tc); it carries no units.",
+        "binding": "hard",
+        "variables_bound": [],
+        "verification": "llm_judge",
+        "judge_rubric": "Was the result treated as a dimensionless ratio rather than an absolute specific heat? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Constant output 1.43 regardless of material, gap magnitude, density of states, or Tc.",
+      "No singular limits since it takes no arguments; deviations in real data (e.g. ~2.5-3 for Pb/Hg, \u003c1.43 for nodal/d-wave) are diagnostic but not produced by this function."
+    ]
+  }
+]

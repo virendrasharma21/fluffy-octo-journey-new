@@ -1,0 +1,114 @@
+{
+ "batch_id": 9,
+ "domain": "Computational Physics",
+ "functions": [
+  {
+   "name": "comp_ewald_real_fn",
+   "severity": 4,
+   "classification": "GENERALIZE",
+   "calculus_kind": "integral",
+   "problem": "Returns only the real-space (short-range) term of the Ewald summation, dropping the entire reciprocal-space lattice sum (a Fourier-series integral over k-vectors) and the self-energy correction. The interesting physics of Ewald is the splitting of the conditionally-convergent 1/r Coulomb lattice sum into an absolutely-convergent real-space part PLUS an absolutely-convergent reciprocal-space part; returning a single erfc-screened pair term deletes the lattice sum entirely and is a degenerate special case (one pair, no periodicity).",
+   "proposed_math": "E_total = E_real + E_recip + E_self, with E_real = (1/2) sum_{i,j,n} q_i q_j erfc(alpha|r_ij + n L|)/(4 pi eps0 |r_ij + n L|); E_recip = (1/(2 eps0 V)) sum_{k != 0} (exp(-k^2/(4 alpha^2))/k^2) |S(k)|^2 with structure factor S(k) = sum_j q_j exp(i k . r_j) and k = 2pi/L * m, m in Z^3; E_self = -(alpha/(4 pi^1.5 eps0)) sum_j q_j^2. The reciprocal sum is the truncated evaluation of an integral/Fourier representation of the periodic Green's function.",
+   "proposed_signature": "def comp_ewald_total_fn(charges: np.ndarray, positions: np.ndarray, L: float, alpha: float, n_real: int = 2, k_max: int = 6) -> float",
+   "computation_strategy": "Triple nested numpy loops over periodic images n in [-n_real..n_real]^3 for E_real (scipy.special.erfc); numpy.einsum / explicit sum over reciprocal lattice vectors k = (2pi/L) m, m in [-k_max..k_max]^3 (excluding 0) for E_recip using complex structure factor S(k); closed-form self term. Sum the three.",
+   "proposed_check": "Two unit charges (+1e, -1e) in a cubic box L=1 nm, alpha=3/L, n_real=2, k_max=8: total energy should be independent of alpha (vary alpha by +/-30%, energy stable to <1%) and should converge to the Madelung-like result; for a single NaCl-type 2-ion test the per-ion Madelung constant approx -1.7476 when normalized.",
+   "old_source": "def comp_ewald_real_fn(qi, qj, r, alpha):\n    \"\"\"\n    domain: ['Computational Physics']\n    subdomain: ['Molecular Dynamics']\n    function: \"V_real = (qi*qj/(4pi*eps*r))*erfc(alpha*r)\"\n    y_as_x: []\n    :param qi: \"Charge i\"\n    :param qj: \"Charge j\"\n    :param r: \"Distance\"\n    :param alpha: \"Ewald parameter\"\n    :return: \"Real-space energy J\"\n    \"\"\"\n    from scipy.special import erfc as _erfc\n    return qi*qj/(4*np.pi*epsilon_0*r)*_erfc(alpha*r)"
+  },
+  {
+   "name": "pbe_exchange_correlation",
+   "severity": 4,
+   "classification": "GENERALIZE",
+   "calculus_kind": "derivative",
+   "problem": "Named PBE GGA but the body returns only the LDA (Dirac) exchange and ignores the supplied density gradients entirely (the docstring admits 'Returns LDA part for simplicity'). This deletes the entire gradient-dependent physics that defines a GGA; the supplied grad_n_up/grad_n_down are dead parameters.",
+   "proposed_math": "E_x^PBE = integral n eps_x^LDA(n) F_x(s) d3r with enhancement F_x(s) = 1 + kappa - kappa/(1 + mu s^2/kappa), reduced gradient s = |grad n| / (2 (3 pi^2)^(1/3) n^(4/3)), kappa=0.804, mu=0.21951. (PBE correlation adds H(t,...) similarly.) The point is the explicit dependence on grad n.",
+   "proposed_signature": "def pbe_exchange_energy_density(n: float, grad_n: float) -> float",
+   "computation_strategy": "Compute eps_x^LDA = -(3/4)(3/pi)^(1/3) e^2/(4 pi eps0) n^(1/3); compute s from grad_n; evaluate F_x(s) closed form; return n*eps_x^LDA*F_x(s). (Keep gradient as a live input; for a field version accept n(r) callable and use numpy.gradient to form grad_n.)",
+   "proposed_check": "grad_n=0 -> F_x=1 -> exactly the LDA value (smooth reduction to the current output). Large s -> F_x -> 1+kappa=1.804 saturation. Uniform electron gas n=1e29 m^-3, grad_n=0 reproduces Dirac exchange.",
+   "old_source": "def pbe_exchange_correlation(n_up, n_down, grad_n_up, grad_n_down):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Density Functional Theory', 'GGA']\n    function: \"PBE GGA exchange: enhanced version of LDA with gradient corrections. Returns LDA part for simplicity.\"\n    y_as_x: []\n    :param n_up: \"Spin-up density in m^-3\"\n    :param n_down: \"Spin-down density in m^-3\"\n    :param grad_n_up: \"Gradient of spin-up density in m^-4\"\n    :param grad_n_down: \"Gradient of spin-down density in m^-4\"\n    :return: \"Exchange-correlation energy density (LDA part) in J/m^3\"\n    '''\n    n_total = n_up + n_down\n    # LDA exchange part (Dirac)\n    eps_x = -(3.0/4) * (3 * n_total / np.pi)**(1.0/3) * e_charge**2 / (4 * np.pi * epsilon_0)\n    return eps_x * n_total"
+  },
+  {
+   "name": "hartree_energy_dft",
+   "severity": 4,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "The Hartree energy is fundamentally a 6-dimensional double integral E_H = (e^2/8 pi eps0) integral integral n(r) n(r') / |r-r'| d^3r d^3r'. The function discards the integral entirely and returns e^2 * n_avg * V / (4 pi eps0), i.e. it pretends n is a single uniform density and collapses the self-energy double integral to an algebraic product. This deletes the central, hard computation of DFT (the Coulomb self-interaction over a real density profile) and is dimensionally an electrostatic energy scaling, not the Hartree functional. Both r1 and r2 are accepted but ignored.",
+   "proposed_math": "E_H[n] = (e^2 / (8 pi eps0)) * \\iint n(r) n(r') / |r - r'| d^3r d^3r'. Equivalently E_H = (1/2) \\int n(r) V_H(r) d^3r with V_H(r) = (e^2/4 pi eps0) \\int n(r')/|r-r'| d^3r' (solve nabla^2 V_H = -e^2 n/eps0).",
+   "proposed_signature": "def hartree_energy_dft(n_density_func, bounds, n_grid=24): where n_density_func is a callable n(x,y,z) (electrons/m^3), bounds=((xlo,xhi),(ylo,yhi),(zlo,zhi)) in metres; returns E_H in joules.",
+   "computation_strategy": "Build a 3D grid over bounds; evaluate n on the grid; compute the double sum E_H = (e^2/(8 pi eps0)) * sum_ij n_i n_j /|r_i-r_j| * dV^2 with the i=j self term regularized (e.g. point-self-energy of a cube cell ~ 2.38/(dV^(1/3))). Numerically this is scipy.integrate via nested tplquad on the smoothed kernel, or the discretized double Riemann sum with numpy.einsum over the inverse-distance matrix; cross-check by solving the Poisson equation for V_H (FFT Poisson solver) and integrating (1/2)*n*V_H.",
+   "proposed_check": "For a normalized Gaussian density n(r) = N (alpha/pi)^{3/2} exp(-alpha r^2) with N electrons, the analytic Hartree energy is E_H = (N^2 e^2/(4 pi eps0)) * sqrt(alpha/(2 pi)); set N=2, alpha=1e20 m^-2 and verify the grid double-integral matches this closed form to <1%. A uniformly charged sphere of total charge Q=Ne and radius R gives E_H = (3/5)*(Q^2/(4 pi eps0 R))*(1/2) as a second cross-check.",
+   "old_source": "def hartree_energy_dft(n_density, r1, r2, V_cell):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Density Functional Theory']\n    function: \"Hartree energy: E_H = (1/2)*e^2/(4*pi*eps)*integral integral n(r)*n(r')/|r-r'| dr dr'\"\n    y_as_x: ['kohn_sham_exchange_lda']\n    :param n_density: \"Average electron density in m^-3\"\n    :param r1: \"Context\"\n    :param r2: \"Context\"\n    :param V_cell: \"Cell volume in m^3\"\n    :return: \"Hartree energy scaling per electron (approximate)\"\n    '''\n    return e_charge**2 * n_density * V_cell / (4 * np.pi * epsilon_0)"
+  },
+  {
+   "name": "chebyshev_spectral_derivative",
+   "severity": 3,
+   "classification": "BOTH",
+   "calculus_kind": "derivative",
+   "problem": "Docstring promises the Chebyshev differentiation matrix (a global spectral derivative), but the body computes a 2-point central difference and zeros the endpoints. This deletes the spectral (exponentially accurate) derivative it claims to compute.",
+   "proposed_math": "u'(x_j) = sum_k (D_N)_{jk} u(x_k) on Chebyshev-Gauss-Lobatto nodes x_j=cos(pi j/N), with (D_N)_{jk}=c_j(-1)^{j+k}/(c_k(x_j-x_k)) off-diagonal, (D_N)_{jj}=-x_j/(2(1-x_j^2)) interior, and corner entries +-(2N^2+1)/6.",
+   "proposed_signature": "def chebyshev_spectral_derivative(u, N): u sampled at the N+1 Chebyshev-Gauss-Lobatto nodes, returning the spectral derivative array.",
+   "computation_strategy": "numpy: build the CGL nodes and the full (N+1)x(N+1) Chebyshev differentiation matrix D_N, then du = D_N @ u (numpy.matmul).",
+   "proposed_check": "u=exp(x) on CGL nodes with N=16 -> du matches exp(x) to ~1e-12 (spectral accuracy); u=x^2 -> du=2x exactly (cross-check).",
+   "old_source": "def chebyshev_spectral_derivative(u, N):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Numerical Methods', 'Spectral Methods']\n    function: \"Chebyshev differentiation matrix: D_N maps function values at Chebyshev points to derivative values\"\n    y_as_x: ['spectral_poisson_solver_1d']\n    :param u: \"Function values at Chebyshev points\"\n    :param N: \"Number of points\"\n    :return: \"Derivative values (uses Chebyshev differentiation matrix)\"\n    '''\n    # Simplified: central difference at Chebyshev points\n    du = np.zeros_like(u)\n    du[1:-1] = (u[2:] - u[:-2]) / 2\n    return du"
+  },
+  {
+   "name": "topological_charge_lattice",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "integral",
+   "problem": "Takes F_tilde_F (the already-summed integrand) as input and only divides by 32 pi^2. The topological charge Q=(1/32 pi^2) integral epsilon^{mu nu rho sigma} F_{mu nu} F_{rho sigma} d^4x is fundamentally a 4D integral/sum of a tensor contraction of the field-strength; supplying the contracted-and-summed scalar dodges both the contraction and the integration.",
+   "proposed_math": "Q = (1/32 pi^2) integral epsilon^{mu nu rho sigma} F_{mu nu}^a F_{rho sigma}^a d^4x; on a lattice Q = (1/32 pi^2) sum_x a^4 epsilon^{mu nu rho sigma} tr(F_{mu nu}(x) F_{rho sigma}(x)).",
+   "proposed_signature": "def topological_charge(F: np.ndarray, a_lattice: float) -> float  # F shape (Nx,Ny,Nz,Nt,4,4,Nc,Nc)",
+   "computation_strategy": "numpy.einsum to contract the Levi-Civita with two field-strength tensors and the color trace, summed over all sites times a^4/(32 pi^2).",
+   "proposed_check": "Single BPST instanton field on the lattice -> Q -> 1 (integer) as a->0; trivial (zero) field -> Q=0; anti-instanton -> Q=-1.",
+   "old_source": "def topological_charge_lattice(F_tilde_F):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Lattice Methods', 'Topology']\n    function: \"Topological charge: Q = (1/(32*pi^2))*integral F_tilde*F d^4x. Lattice: sum of plaquette contributions.\"\n    y_as_x: []\n    :param F_tilde_F: \"Sum of F_tilde*F over lattice\"\n    :return: \"Topological charge (integer in continuum)\"\n    '''\n    return F_tilde_F / (32 * np.pi**2)"
+  },
+  {
+   "name": "hellmann_feynman_force",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Takes dE_dR as an INPUT and merely negates it (F = -dE_dR). The entire physics -- differentiating the total electronic energy with respect to a nuclear coordinate -- is dodged by accepting the derivative pre-computed.",
+   "proposed_math": "F = -dE/dR, where E(R) is the total electronic energy as a function of nuclear position. (Hellmann-Feynman: F = -<psi| dH/dR |psi>, the expectation of the explicit Hamiltonian derivative.)",
+   "proposed_signature": "def hellmann_feynman_force(E_of_R: Callable[[float], float], R0: float, h: float = 1e-6) -> float",
+   "computation_strategy": "Numerically differentiate: central difference (E_of_R(R0+h) - E_of_R(R0-h))/(2h) (or scipy.misc.derivative / sympy.diff if E is symbolic), then negate. Accepts the energy as a callable so the derivative is actually computed.",
+   "proposed_check": "Harmonic E(R) = (1/2) k (R-R_e)^2 -> F = -k (R-R_e); at R=R_e force = 0. Morse E(R)=D_e(1-exp(-a(R-R_e)))^2 -> compare numeric derivative to analytic 2 D_e a (1-e^{-a x}) e^{-a x}.",
+   "old_source": "def hellmann_feynman_force(dE_dR):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Density Functional Theory', 'Forces']\n    function: \"Hellmann-Feynman theorem: F = -dE/dR where E is total electronic energy\"\n    y_as_x: []\n    :param dE_dR: \"Energy derivative with respect to nuclear coordinate in J/m\"\n    :return: \"Force on nucleus in newtons\"\n    '''\n    return -dE_dR"
+  },
+  {
+   "name": "thomas_fermi_kinetic_energy",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "integral",
+   "problem": "The docstring states T_TF = C_TF * integral n(r)^(5/3) d^3r but the body does C_TF * sum(n^(5/3)) * volume, treating 'volume' as a single uniform element. This dodges the spatial integral over a real density field: it cannot handle a non-uniform n(r) on a grid (no dV weighting, no coordinate quadrature). It reduces a 3D functional integral to a scalar multiply.",
+   "proposed_math": "T_TF[n] = C_TF * integral_{R^3} n(r)^(5/3) d^3r, C_TF = (3/10)*(3*pi^2)^(2/3)*hbar^2/m_e. For a callable density: triple integral over the support region.",
+   "proposed_signature": "def thomas_fermi_kinetic_energy(n_func, bounds, grid=None):  # n_func: callable n(x,y,z) in m^-3; bounds: ((x0,x1),(y0,y1),(z0,z1)); integrate n^(5/3) over the box",
+   "computation_strategy": "scipy.integrate.tplquad (or nquad) of n_func(x,y,z)**(5/3) over the 3D box, times C_TF; for a hydrogenic test density use a spherically symmetric form and 4*pi*integral_0^inf n(r)^(5/3) r^2 dr via scipy.integrate.quad.",
+   "proposed_check": "Uniform n0 over a box of volume V -> T = C_TF*n0^(5/3)*V (reproduces current behaviour as the uniform special case). Hydrogen-atom density n(r)=(1/pi a0^3)exp(-2r/a0) -> finite numeric value approx 2.87 hartree (Thomas-Fermi overestimate of true 0.5 hartree; demonstrates the integral is non-trivial).",
+   "old_source": "def thomas_fermi_kinetic_energy(n_density_func, volume):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Density Functional Theory']\n    function: \"Thomas-Fermi kinetic energy: T_TF = C_TF * integral n(r)^(5/3) dr where C_TF = (3/10)*(3*pi^2)^(2/3)*hbar^2/m_e\"\n    y_as_x: []\n    :param n_density_func: \"Array of electron density values in m^-3\"\n    :param volume: \"Integration volume element dr (total volume if uniform density)\"\n    :return: \"Kinetic energy in joules\"\n    '''\n    C_TF = (3.0 / 10) * (3 * np.pi**2)**(2.0/3) * hbar**2 / m_e\n    return C_TF * np.sum(n_density_func**(5.0/3)) * volume"
+  },
+  {
+   "name": "comp_bdf2_step",
+   "severity": 2,
+   "classification": "COMPUTE",
+   "calculus_kind": "ode_pde",
+   "problem": "Takes f_np1 (the RHS evaluated at the unknown future state) as an INPUT, reducing the implicit BDF2 method to a trivial linear combination. The defining feature of BDF2 is the implicit solve for y_{n+1} (root-find/Newton), which integrates a stiff ODE. Supplying f_np1 dodges exactly the hard part. Borderline since BDF2 is a definitional stencil, but as written it performs no integration.",
+   "proposed_math": "BDF2 implicit: y_{n+1} = (4 y_n - y_{n-1})/3 + (2 dt/3) f(t_{n+1}, y_{n+1}); solve the implicit equation G(y_{n+1}) = y_{n+1} - (4 y_n - y_{n-1})/3 - (2 dt/3) f(t_{n+1}, y_{n+1}) = 0 for y_{n+1}.",
+   "proposed_signature": "def bdf2_step(f, y_n: float, y_nm1: float, t_np1: float, dt: float) -> float: # f is the ODE RHS callable; solve implicitly",
+   "computation_strategy": "scipy.optimize.fsolve (or brentq/Newton) on G(y)=y-(4 y_n - y_nm1)/3-(2 dt/3) f(t_np1,y)=0. For systems use scipy.integrate.solve_ivp(method='BDF'). Cross-check against the analytic ODE solution.",
+   "proposed_check": "Stiff test y'=-15 y, y(0)=1, dt=0.1, exact y(0.1)=e^{-1.5}=0.2231. One implicit BDF2 step (with a BDF1/implicit-Euler bootstrap for y_n) yields ~0.22-0.23, stable, whereas explicit Euler (1-1.5) would diverge.",
+   "old_source": "def comp_bdf2_step(y_n, y_nm1, f_np1, dt):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Numerical Methods', 'Stiff ODEs']\n    function: \"BDF2: y_{n+1} = (4*y_n-y_{n-1})/3 + (2*dt/3)*f(t_{n+1},y_{n+1})\"\n    y_as_x: ['implicit_euler_step']\n    :param y_n: \"State at time n\"\n    :param y_nm1: \"State at time n-1\"\n    :param f_np1: \"RHS at time n+1 (from implicit solve)\"\n    :param dt: \"Time step\"\n    :return: \"State at n+1\"\n    '''\n    return (4*y_n - y_nm1)/3 + (2*dt/3)*f_np1"
+  },
+  {
+   "name": "hohenberg_kohn_functional",
+   "severity": 2,
+   "classification": "COMPUTE",
+   "calculus_kind": "integral",
+   "problem": "Takes the external-potential energy term integral v_ext(r) n(r) d3r as a pre-computed INPUT and only adds it to F_HK. The honest computation evaluates that 3D integral from a supplied potential and density field.",
+   "proposed_math": "E[n] = F_HK[n] + integral v_ext(r) n(r) d^3r. Compute the integral over space from callables v_ext(r), n(r).",
+   "proposed_signature": "def hohenberg_kohn_functional(F_HK, v_ext_func, n_func, bounds): # v_ext_func, n_func: callables r->value; bounds: integration domain",
+   "computation_strategy": "scipy.integrate.tplquad (or quad in spherical symmetry with 4 pi r^2 weight) of v_ext_func*n_func over the domain; add F_HK; return float.",
+   "proposed_check": "Hydrogen: v_ext=-e^2/(4 pi eps0 r), n=|psi_1s|^2 -> integral = -<1/r> potential energy = -1 Hartree (atomic units); add F_HK to get E. Uniform test reproduces old additive value F_HK=5, integral=-8 -> -3.",
+   "old_source": "def hohenberg_kohn_functional(F_HK, integral_vext_n):\n    '''\n    domain: ['Computational Physics']\n    subdomain: ['Density Functional Theory', 'Hohenberg-Kohn Theorems']\n    function: \"Total ground-state energy as a density functional, E[n] = F_HK[n] + integral(v_ext(r) * n(r) d^3r), where F_HK is the universal (kinetic + electron-electron) functional.\"\n    y_as_x: []\n    :param F_HK: \"Universal Hohenberg-Kohn functional value F_HK[n] (energy, e.g. Hartree)\"\n    :param integral_vext_n: \"External-potential energy integral, int v_ext * n d^3r (same energy units as F_HK)\"\n    :return: \"Total ground-state energy E[n] (same energy units as the inputs)\"\n    '''\n    return float(F_HK + integral_vext_n)\n    # check: F_HK=5, integral=-8 -> 5+(-8)=-3 (additive). OK."
+  }
+ ]
+}

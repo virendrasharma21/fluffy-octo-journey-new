@@ -1,0 +1,1195 @@
+[
+  {
+    "function_name": "momentum_conservation_cylindrical",
+    "function_context": "Computes the three conjugate (canonical) momenta p_rho, p_phi(=L_z), p_z and their Euler-Lagrange time-derivatives dL/dq for a single particle in cylindrical coordinates, flagging which momenta are conserved (cyclic coordinates) for a given potential V(rho,phi,z).",
+    "params": {
+      "h": {
+        "precise_description": "Initial finite-difference step length, expressed in the units of the coordinate being differentiated (m for rho/z, rad for phi), passed as the starting scale to the adaptive scipy.differentiate.derivative routine used to estimate the potential gradients dV/dq. It is only a seed value; the routine refines it for an error-controlled estimate.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial_step"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a physical length of the system (this is a numerical differentiation step)",
+          "not the time step of an integrator",
+          "not a tolerance on the result",
+          "not the coordinate value itself"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.1,
+          "note": "small positive step relative to the coordinate scale"
+        },
+        "edge_range": {
+          "min": 1e-14,
+          "max": 1,
+          "note": "very small risks round-off, very large risks truncation error"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "non-finite h"
+        ]
+      },
+      "m": {
+        "precise_description": "Mass of the single particle in kg, the inertial weight multiplying every kinetic and momentum term: p_rho=m*rho_dot, p_phi=m*rho^2*phi_dot, p_z=m*z_dot, and the centrifugal term m*rho*phi_dot^2. Must be strictly positive.",
+        "canonical_names": [
+          "particle mass m"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not a moment of inertia (that arises as the m*rho^2 weighting)",
+          "not a reduced mass",
+          "not total system mass (single particle)",
+          "not mass density"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "any positive mass in kg"
+        },
+        "edge_range": {
+          "min": 1e-31,
+          "max": 1e+35,
+          "note": "electron-scale to stellar-scale"
+        },
+        "invalid_conditions": [
+          "m \u003c= 0",
+          "non-finite m"
+        ]
+      },
+      "phi": {
+        "precise_description": "Azimuthal angle phi in radians measured about the z axis (right-handed, increasing counterclockwise); the coordinate whose conjugate momentum is L_z. It is the point at which dV/dphi is sampled to test axisymmetry, and does not itself enter the kinetic terms.",
+        "canonical_names": [
+          "azimuthal angle phi"
+        ],
+        "source_type": "measured",
+        "economic_type": "angle",
+        "is_not": [
+          "not the polar angle theta (this is azimuthal about z)",
+          "not the angular velocity phi_dot",
+          "not a phase angle",
+          "not the spherical-coordinate phi (this is cylindrical, though the symbol coincides)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 6.283185307179586,
+          "note": "0 to 2*pi radians (periodic)"
+        },
+        "edge_range": {
+          "min": -6.283185307179586,
+          "max": 12.566370614359172,
+          "note": "any real value, interpreted mod 2*pi"
+        },
+        "invalid_conditions": [
+          "non-finite phi"
+        ]
+      },
+      "phi_dot": {
+        "precise_description": "Azimuthal angular velocity d(phi)/dt in rad/s, the generalized velocity conjugate to phi. It sets p_phi = m*rho^2*phi_dot = L_z and enters the centrifugal time-derivative term m*rho*phi_dot^2 quadratically (sign-independent for the centrifugal term but sets the orbital sense of L_z).",
+        "canonical_names": [
+          "azimuthal angular velocity phi_dot",
+          "d phi/dt"
+        ],
+        "source_type": "measured",
+        "economic_type": "angular_velocity",
+        "is_not": [
+          "not the angle phi itself",
+          "not a linear velocity",
+          "not angular momentum L_z (that is m*rho^2*phi_dot)",
+          "not angular acceleration"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any real angular rate in rad/s"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "extreme rates while staying non-relativistic at the given rho"
+        },
+        "invalid_conditions": [
+          "non-finite phi_dot",
+          "rho*phi_dot \u003e= c (relativistic regime)"
+        ]
+      },
+      "potential": {
+        "precise_description": "Optional callable V(rho, phi, z) returning the potential energy in joules at the given cylindrical point; default None denotes a free particle (V=0). Its partial derivatives dV/drho, dV/dphi, dV/dz are the generalized forces/torques whose vanishing makes each coordinate cyclic (phi-independence =\u003e L_z conserved, z-independence =\u003e p_z conserved).",
+        "canonical_names": [
+          "potential energy V(rho,phi,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not a force (its gradient is the force)",
+          "not a potential per unit charge (this is total energy in J)",
+          "not the Lagrangian or kinetic energy",
+          "not the effective potential V_eff"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real-valued energy field in J; only its gradient matters"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "steep or deep potentials"
+        },
+        "invalid_conditions": [
+          "callable returning non-finite or non-scalar values",
+          "wrong argument signature (must accept 3 args)"
+        ]
+      },
+      "rho": {
+        "precise_description": "Cylindrical radial coordinate rho in metres, the perpendicular distance from the z symmetry axis (rho \u003e= 0). It enters quadratically in p_phi = m*rho^2*phi_dot (the moment-of-inertia weighting making p_phi=L_z) and linearly in the centrifugal term m*rho*phi_dot^2; it is the point at which dV/drho is evaluated.",
+        "canonical_names": [
+          "cylindrical radius rho",
+          "radial distance from axis"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the spherical radius r (this is distance from the z axis, not from origin)",
+          "not a density (despite the symbol rho)",
+          "not radial velocity rho_dot",
+          "not the areal radius"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "non-negative distance from axis in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "rho=0 is the axis (azimuthal term degenerate)"
+        },
+        "invalid_conditions": [
+          "rho \u003c 0",
+          "non-finite rho"
+        ]
+      },
+      "rho_dot": {
+        "precise_description": "Radial velocity d(rho)/dt in m/s, the generalized velocity conjugate to rho, giving p_rho = m*rho_dot. Positive means moving outward from the axis.",
+        "canonical_names": [
+          "radial velocity rho_dot",
+          "d rho/dt"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the azimuthal velocity rho*phi_dot",
+          "not the total speed",
+          "not the radial acceleration",
+          "not the coordinate rho"
+        ],
+        "valid_range": {
+          "min": -299792458,
+          "max": 299792458,
+          "note": "non-relativistic |rho_dot| \u003c\u003c c in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "approaching c breaks the Newtonian assumption"
+        },
+        "invalid_conditions": [
+          "|rho_dot| \u003e= c",
+          "non-finite rho_dot"
+        ]
+      },
+      "tol": {
+        "precise_description": "Absolute threshold on |dp_q/dt| (in SI: N for rho and z, N*m for phi) below which the corresponding conjugate momentum is reported as conserved; it absorbs finite-difference and round-off noise so symmetric potentials register dV/dq as effectively zero.",
+        "canonical_names": [
+          "conservation tolerance tol"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a physical force scale",
+          "not the finite-difference step h",
+          "not a relative tolerance (it is absolute)",
+          "not a tolerance on the momentum value"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 0.001,
+          "note": "small positive threshold in N or N*m"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1,
+          "note": "too tight misses true symmetries, too loose mislabels non-conserved as conserved"
+        },
+        "invalid_conditions": [
+          "tol \u003c 0",
+          "non-finite tol"
+        ]
+      },
+      "z": {
+        "precise_description": "Axial coordinate z in metres along the cylinder symmetry axis; the coordinate whose conjugate momentum is the axial linear momentum p_z = m*z_dot. It is the point at which dV/dz is evaluated; z-independent V means axial translation symmetry and conserved p_z.",
+        "canonical_names": [
+          "axial coordinate z"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the radial rho",
+          "not axial velocity z_dot",
+          "not a height above ground unless V defines it so",
+          "not the z-component of angular momentum"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real axial position in metres"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "far along the axis"
+        },
+        "invalid_conditions": [
+          "non-finite z"
+        ]
+      },
+      "z_dot": {
+        "precise_description": "Axial velocity d(z)/dt in m/s, the generalized velocity conjugate to z, giving p_z = m*z_dot. Positive means moving along +z.",
+        "canonical_names": [
+          "axial velocity z_dot",
+          "d z/dt"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not radial velocity rho_dot",
+          "not the total speed",
+          "not axial acceleration",
+          "not the coordinate z"
+        ],
+        "valid_range": {
+          "min": -299792458,
+          "max": 299792458,
+          "note": "non-relativistic |z_dot| \u003c\u003c c in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "approaching c breaks Newtonian assumption"
+        },
+        "invalid_conditions": [
+          "|z_dot| \u003e= c",
+          "non-finite z_dot"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Speeds must be non-relativistic so that the Newtonian Lagrangian L=T-V with T=(1/2)m(rho_dot^2+rho^2 phi_dot^2+z_dot^2) holds.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_dot",
+          "phi_dot",
+          "z_dot",
+          "rho"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are all velocity magnitudes (including the azimuthal rho*phi_dot) well below the speed of light so Newtonian mechanics applies? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "rho must be non-negative (cylindrical radial coordinate).",
+        "binding": "hard",
+        "variables_bound": [
+          "rho"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "rho \u003e= 0"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mass must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "m"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "m \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "The system is a single point particle governed by a velocity-independent scalar potential V(rho,phi,z); no velocity-dependent (e.g. magnetic vector) potential or constraint forces are included, so canonical momenta equal the kinetic forms given.",
+        "binding": "soft",
+        "variables_bound": [
+          "potential"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the analysis assume an ordinary velocity-independent scalar potential (no magnetic/gauge vector potential modifying the conjugate momentum)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "rho=0: the azimuthal momentum p_phi=0 and the centrifugal term vanishes; the radial dV/drho is still sampled across the axis which may be ill-defined for some potentials.",
+      "phi_dot=0: centrifugal term in dp_rho/dt vanishes, so p_rho conserved iff dV/drho=0.",
+      "potential=None (free particle): all dV/dq=0, so p_z and p_phi are conserved and p_rho conserved iff m*rho*phi_dot^2=0.",
+      "Large h or noisy V: finite-difference dV/dq picks up noise possibly exceeding tol, spuriously marking conserved momenta as non-conserved."
+    ]
+  },
+  {
+    "function_name": "momentum_conservation_spherical",
+    "function_context": "Computes the three conjugate momenta p_r, p_theta, p_phi(=L_z) and their Euler-Lagrange time-derivatives dL/dq for a single particle in spherical coordinates, flagging which are conserved (cyclic) for a given potential V(r,theta,phi).",
+    "params": {
+      "h": {
+        "precise_description": "Initial finite-difference step (in coordinate units: m for r, rad for theta/phi) passed as initial_step to the adaptive scipy.differentiate.derivative used to estimate dV/dq, with a fixed-step fallback. It affects only the dV/dq accuracy, not the exact kinetic terms.",
+        "canonical_names": [
+          "finite-difference step h",
+          "initial_step"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a physical length scale of the system",
+          "not a time step",
+          "not a result tolerance",
+          "not a coordinate value"
+        ],
+        "valid_range": {
+          "min": 1e-12,
+          "max": 0.1,
+          "note": "small positive seed step"
+        },
+        "edge_range": {
+          "min": 1e-14,
+          "max": 1,
+          "note": "extreme values trade round-off vs truncation"
+        },
+        "invalid_conditions": [
+          "h \u003c= 0",
+          "non-finite h"
+        ]
+      },
+      "m": {
+        "precise_description": "Mass of the particle in kg; sets the scale of all conjugate momenta (each linear in m: p_r=m*r_dot, p_theta=m*r^2*theta_dot, p_phi=m*r^2*sin^2(theta)*phi_dot) and the kinetic centrifugal/Coriolis source terms. Must be positive.",
+        "canonical_names": [
+          "particle mass m"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not a moment of inertia",
+          "not a reduced mass",
+          "not mass density",
+          "not total system mass"
+        ],
+        "valid_range": {
+          "min": 1e-30,
+          "max": 1e+30,
+          "note": "any positive mass in kg"
+        },
+        "edge_range": {
+          "min": 1e-31,
+          "max": 1e+35,
+          "note": "subatomic to astrophysical"
+        },
+        "invalid_conditions": [
+          "m \u003c= 0",
+          "non-finite m"
+        ]
+      },
+      "phi": {
+        "precise_description": "Azimuthal angle phi in radians about the z axis. It does not enter the spherical kinetic energy (phi is cyclic in T), so it influences dp_phi/dt only through the potential gradient dV/dphi; it is the point at which axial symmetry is tested.",
+        "canonical_names": [
+          "azimuthal angle phi"
+        ],
+        "source_type": "measured",
+        "economic_type": "angle",
+        "is_not": [
+          "not the polar angle theta",
+          "not the azimuthal velocity phi_dot",
+          "not a cylindrical phi from a different coordinate frame",
+          "not L_z"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 6.283185307179586,
+          "note": "0 to 2*pi radians (periodic)"
+        },
+        "edge_range": {
+          "min": -6.283185307179586,
+          "max": 12.566370614359172,
+          "note": "any real, mod 2*pi"
+        },
+        "invalid_conditions": [
+          "non-finite phi"
+        ]
+      },
+      "phi_dot": {
+        "precise_description": "Azimuthal angular velocity d(phi)/dt in rad/s; defines p_phi = m*r^2*sin^2(theta)*phi_dot = L_z and enters the radial and polar centrifugal/Coriolis source terms quadratically.",
+        "canonical_names": [
+          "azimuthal angular velocity phi_dot"
+        ],
+        "source_type": "measured",
+        "economic_type": "angular_velocity",
+        "is_not": [
+          "not the angle phi",
+          "not theta_dot",
+          "not L_z itself",
+          "not a linear velocity"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any real angular rate in rad/s"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "extreme rates"
+        },
+        "invalid_conditions": [
+          "non-finite phi_dot",
+          "resulting tangential speed \u003e= c"
+        ]
+      },
+      "potential": {
+        "precise_description": "Optional callable V(r, theta, phi) returning potential energy in joules; default None denotes a free particle (V=0). Its partial derivatives dV/dr, dV/dtheta, dV/dphi supply the generalized forces/torques that break conservation; azimuthal dependence breaks L_z conservation.",
+        "canonical_names": [
+          "potential energy V(r,theta,phi)"
+        ],
+        "source_type": "defined",
+        "economic_type": "energy",
+        "is_not": [
+          "not a force (its gradient is force)",
+          "not a potential per unit charge",
+          "not the Lagrangian",
+          "not the effective radial potential"
+        ],
+        "valid_range": {
+          "min": -1e+30,
+          "max": 1e+30,
+          "note": "any real-valued energy field in J"
+        },
+        "edge_range": {
+          "min": -1e+40,
+          "max": 1e+40,
+          "note": "steep/deep potentials"
+        },
+        "invalid_conditions": [
+          "non-finite or non-scalar return",
+          "wrong argument signature (must accept 3 args)"
+        ]
+      },
+      "r": {
+        "precise_description": "Radial spherical coordinate r in metres (r \u003e= 0), the distance from the origin. Enters quadratically (factor r^2) in p_theta and p_phi and linearly in the centrifugal radial source m*r*(theta_dot^2+sin^2(theta)*phi_dot^2); it is the point at which dV/dr is evaluated.",
+        "canonical_names": [
+          "spherical radius r",
+          "radial distance from origin"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not the cylindrical radius rho (this is distance from origin, not from the axis)",
+          "not radial velocity r_dot",
+          "not the areal radius",
+          "not a rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "non-negative distance from origin in metres"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+40,
+          "note": "r=0 is the origin (angular terms degenerate)"
+        },
+        "invalid_conditions": [
+          "r \u003c 0",
+          "non-finite r"
+        ]
+      },
+      "r_dot": {
+        "precise_description": "Radial velocity d(r)/dt in m/s; defines the radial conjugate momentum p_r = m*r_dot. Positive means moving outward from the origin.",
+        "canonical_names": [
+          "radial velocity r_dot",
+          "d r/dt"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the total speed",
+          "not radial acceleration",
+          "not the coordinate r",
+          "not the tangential velocity"
+        ],
+        "valid_range": {
+          "min": -299792458,
+          "max": 299792458,
+          "note": "non-relativistic |r_dot| \u003c\u003c c in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "approaching c breaks Newtonian assumption"
+        },
+        "invalid_conditions": [
+          "|r_dot| \u003e= c",
+          "non-finite r_dot"
+        ]
+      },
+      "theta": {
+        "precise_description": "Polar angle theta in radians measured from the +z axis (0 \u003c= theta \u003c= pi). It appears as sin^2(theta) in p_phi and as sin(theta)*cos(theta) in the polar Coriolis-like source term, vanishing at the equator theta=pi/2.",
+        "canonical_names": [
+          "polar angle theta",
+          "colatitude"
+        ],
+        "source_type": "measured",
+        "economic_type": "angle",
+        "is_not": [
+          "not the azimuthal phi",
+          "not the polar angular velocity theta_dot",
+          "not the latitude (this is measured from +z, i.e. colatitude)",
+          "not an Euler angle"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 3.141592653589793,
+          "note": "0 to pi radians"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 3.141592653589793,
+          "note": "0 and pi are the poles (sin theta -\u003e 0)"
+        },
+        "invalid_conditions": [
+          "theta \u003c 0",
+          "theta \u003e pi",
+          "non-finite theta"
+        ]
+      },
+      "theta_dot": {
+        "precise_description": "Polar angular velocity d(theta)/dt in rad/s; defines p_theta = m*r^2*theta_dot, the polar angular momentum.",
+        "canonical_names": [
+          "polar angular velocity theta_dot"
+        ],
+        "source_type": "measured",
+        "economic_type": "angular_velocity",
+        "is_not": [
+          "not the angle theta",
+          "not phi_dot",
+          "not p_theta itself",
+          "not a linear velocity"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any real angular rate in rad/s"
+        },
+        "edge_range": {
+          "min": -1000000000000000,
+          "max": 1000000000000000,
+          "note": "extreme rates"
+        },
+        "invalid_conditions": [
+          "non-finite theta_dot",
+          "resulting tangential speed \u003e= c"
+        ]
+      },
+      "tol": {
+        "precise_description": "Absolute SI threshold on |dp_q/dt| below which that conjugate momentum is reported as conserved (N for r, N*m for theta and phi); absorbs floating-point and finite-difference round-off so a numerically exact zero is flagged conserved.",
+        "canonical_names": [
+          "conservation tolerance tol"
+        ],
+        "source_type": "defined",
+        "economic_type": "other",
+        "is_not": [
+          "not a physical force scale",
+          "not the step h",
+          "not a relative tolerance",
+          "not a tolerance on the momentum value"
+        ],
+        "valid_range": {
+          "min": 1e-15,
+          "max": 0.001,
+          "note": "small positive absolute threshold"
+        },
+        "edge_range": {
+          "min": 1e-18,
+          "max": 1,
+          "note": "too tight/loose mislabels conservation"
+        },
+        "invalid_conditions": [
+          "tol \u003c 0",
+          "non-finite tol"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Non-relativistic regime: the spherical Newtonian kinetic energy T=(1/2)m(r_dot^2+r^2 theta_dot^2+r^2 sin^2(theta) phi_dot^2) is assumed valid.",
+        "binding": "hard",
+        "variables_bound": [
+          "r_dot",
+          "theta_dot",
+          "phi_dot",
+          "r",
+          "theta"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Are all velocity components (including tangential r*theta_dot and r*sin(theta)*phi_dot) far below c so Newtonian mechanics applies? yes/no"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Polar angle restricted to [0, pi] and radius non-negative.",
+        "binding": "hard",
+        "variables_bound": [
+          "theta",
+          "r"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "r \u003e= 0 and 0 \u003c= theta \u003c= 3.141592653589793"
+      },
+      {
+        "type": "precondition",
+        "constraint": "Mass strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "m"
+        ],
+        "verification": "formula",
+        "condition_evaluable": "m \u003e 0"
+      },
+      {
+        "type": "regime",
+        "constraint": "Single point particle in a velocity-independent scalar potential V(r,theta,phi); no magnetic vector potential or constraints altering the canonical momenta.",
+        "binding": "soft",
+        "variables_bound": [
+          "potential"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the analysis assume an ordinary scalar potential with no velocity-dependent/gauge term modifying conjugate momenta? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "theta=0 or pi (poles): sin(theta)=0 so p_phi=0 and the polar Coriolis term vanishes; coordinate singularity makes phi ill-defined.",
+      "theta=pi/2 (equator): sin*cos=0 so dp_theta/dt=-dV/dtheta and p_theta conserved for theta-independent V.",
+      "r=0: angular momenta p_theta, p_phi vanish and centrifugal radial source vanishes.",
+      "potential=None: all dV/dq=0, so p_phi=L_z conserved; p_r and p_theta conserved only if their kinetic source terms also vanish.",
+      "Noisy V with large h: finite-difference noise can exceed tol and spuriously mark momenta non-conserved."
+    ]
+  },
+  {
+    "function_name": "kinematic_equations_velocity",
+    "function_context": "Computes the final velocity v = v0 + a*t of one-dimensional motion under constant acceleration (the velocity-time SUVAT relation).",
+    "params": {
+      "a": {
+        "precise_description": "Constant (time-independent) acceleration along the motion axis in m/s^2, the fixed rate of change of velocity dv/dt held constant in magnitude and direction. It is a signed scalar (positive increases velocity along the +axis, negative decelerates or represents gravity as a=-g) and is the slope of the velocity-time line.",
+        "canonical_names": [
+          "acceleration a"
+        ],
+        "source_type": "measured",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not the gravitational acceleration g specifically (it is the general net acceleration)",
+          "not a jerk (da/dt is assumed zero)",
+          "not a force (F=m*a)",
+          "not an average acceleration over varying motion (it is constant)"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any signed constant acceleration in m/s^2"
+        },
+        "edge_range": {
+          "min": -100000000000000000000,
+          "max": 100000000000000000000,
+          "note": "extreme accelerations (e.g. particle accelerators)"
+        },
+        "invalid_conditions": [
+          "non-finite a",
+          "time-varying a violates the constant-acceleration assumption"
+        ]
+      },
+      "t": {
+        "precise_description": "Elapsed time since the start of motion (t=0 at velocity v0), in seconds, over which the constant acceleration acts. It is the independent time variable in the linear relation; larger t produces a proportionally larger velocity change a*t.",
+        "canonical_names": [
+          "elapsed time t"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not a period or time constant",
+          "not an absolute clock time (it is the interval since t=0)",
+          "not the time of flight unless specified",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000,
+          "note": "non-negative elapsed time in seconds"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 100000000000000000,
+          "note": "negative t extrapolates backward while the constant-a assumption holds"
+        },
+        "invalid_conditions": [
+          "non-finite t"
+        ]
+      },
+      "v0": {
+        "precise_description": "Initial velocity at t=0 along the chosen positive axis, in m/s, the value of the motion's velocity at the start of the constant-acceleration interval. It is the additive baseline term and equals the y-intercept of the velocity-time line; signed (positive in the reference direction, negative against it).",
+        "canonical_names": [
+          "initial velocity v0",
+          "u"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the final velocity v (the return value)",
+          "not a speed (it is signed)",
+          "not an acceleration",
+          "not the average velocity"
+        ],
+        "valid_range": {
+          "min": -299792458,
+          "max": 299792458,
+          "note": "non-relativistic signed velocity |v0| \u003c\u003c c in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "near-c values violate Galilean kinematics"
+        },
+        "invalid_conditions": [
+          "|v0| \u003e= c",
+          "non-finite v0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Acceleration is constant in magnitude and direction over the entire interval [0, t] (no jerk).",
+        "binding": "hard",
+        "variables_bound": [
+          "a",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume acceleration is strictly constant over the whole time interval? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic, rectilinear single-axis Galilean motion (velocities add linearly, v \u003c\u003c c).",
+        "binding": "hard",
+        "variables_bound": [
+          "v0",
+          "a",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer remain in the non-relativistic Newtonian regime (resulting speed \u003c\u003c c)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "a=0: reduces to uniform motion, v=v0 for all t.",
+      "t=0: returns v0 exactly.",
+      "a*t equal and opposite to v0: returns v=0 (instantaneous rest, e.g. apex of a vertical throw).",
+      "Very large t or a: returned v may approach or exceed c, where the formula is no longer physical."
+    ]
+  },
+  {
+    "function_name": "kinematic_displacement_basic",
+    "function_context": "Computes the one-dimensional displacement x = v0*t + (1/2)*a*t^2 of a particle under constant acceleration (the displacement-time SUVAT relation).",
+    "params": {
+      "a": {
+        "precise_description": "Constant (time-independent) acceleration along the motion axis in m/s^2, equal to net force over mass (a=F_net/m). It produces the quadratic term (1/2)*a*t^2 and is the constant slope of the velocity-time graph; signed (positive speeds up in +x, negative for braking or a=-g with +x up).",
+        "canonical_names": [
+          "acceleration a"
+        ],
+        "source_type": "measured",
+        "economic_type": "acceleration",
+        "is_not": [
+          "not specifically g (it is the general net acceleration)",
+          "not a force",
+          "not a jerk",
+          "not an average acceleration of varying motion"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "any signed constant acceleration in m/s^2"
+        },
+        "edge_range": {
+          "min": -100000000000000000000,
+          "max": 100000000000000000000,
+          "note": "extreme accelerations"
+        },
+        "invalid_conditions": [
+          "non-finite a",
+          "time-varying a violates assumption"
+        ]
+      },
+      "t": {
+        "precise_description": "Elapsed time since the initial instant in seconds (t \u003e= 0 normally). It is the independent variable; displacement grows linearly through v0*t and quadratically through (1/2)*a*t^2, so the dependence is parabolic for nonzero a.",
+        "canonical_names": [
+          "elapsed time t"
+        ],
+        "source_type": "measured",
+        "economic_type": "time",
+        "is_not": [
+          "not a period or time constant",
+          "not absolute clock time",
+          "not time of flight unless specified",
+          "not a frequency"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000,
+          "note": "non-negative elapsed time in seconds"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 100000000000000000,
+          "note": "negative t extrapolates backward while constant-a holds"
+        },
+        "invalid_conditions": [
+          "non-finite t"
+        ]
+      },
+      "v0": {
+        "precise_description": "Initial velocity at t=0 along the motion axis in m/s. It sets the linear (rectangle) contribution v0*t to the displacement and fixes the slope of the position curve at t=0; signed per the chosen positive axis. For motion from rest set v0=0.",
+        "canonical_names": [
+          "initial velocity v0",
+          "u"
+        ],
+        "source_type": "measured",
+        "economic_type": "velocity",
+        "is_not": [
+          "not the final velocity v",
+          "not a speed (it is signed)",
+          "not an acceleration",
+          "not the average velocity"
+        ],
+        "valid_range": {
+          "min": -299792458,
+          "max": 299792458,
+          "note": "non-relativistic signed velocity |v0| \u003c\u003c c in m/s"
+        },
+        "edge_range": {
+          "min": -300000000,
+          "max": 300000000,
+          "note": "near-c values violate Galilean kinematics"
+        },
+        "invalid_conditions": [
+          "|v0| \u003e= c",
+          "non-finite v0"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "domain_of_validity",
+        "constraint": "Acceleration is constant over the entire interval (integral of v=v0+a*t with constant a).",
+        "binding": "hard",
+        "variables_bound": [
+          "a",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer assume acceleration is constant over the whole interval? yes/no"
+      },
+      {
+        "type": "regime",
+        "constraint": "Non-relativistic rectilinear single-axis Galilean motion; result is a relative displacement (final minus initial), not an absolute coordinate unless x0=0.",
+        "binding": "hard",
+        "variables_bound": [
+          "v0",
+          "a",
+          "t"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the answer treat the result as a displacement (change in position) in the non-relativistic regime? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "a=0: reduces to uniform motion x=v0*t.",
+      "v0=0: reduces to pure accelerated motion x=(1/2)*a*t^2 (release from rest).",
+      "t=0: displacement is exactly 0.",
+      "Displacement magnitude equals distance traveled only if velocity does not reverse during the interval (no sign change of v=v0+a*t)."
+    ]
+  },
+  {
+    "function_name": "inertia_tensor",
+    "function_context": "Computes the 3x3 symmetric mass moment-of-inertia tensor of a continuous rigid body about a chosen origin by adaptive triple numerical integration of rho(r)*(delta_ij|r|^2 - r_i r_j) over a rectangular bounding box.",
+    "params": {
+      "rho_func": {
+        "precise_description": "Mass density field as a callable rho(x,y,z) returning the local density in kg/m^3 at the integration point; it must return zero outside the actual body so an indicator/piecewise density carves the true shape from the rectangular box. It is the weight of the integral and the sole source of all six tensor components; its volume integral equals the total mass M.",
+        "canonical_names": [
+          "mass density field rho(x,y,z)"
+        ],
+        "source_type": "defined",
+        "economic_type": "density",
+        "is_not": [
+          "not a total mass (it is a density field)",
+          "not a charge density",
+          "not a number density",
+          "not a constant scalar (it is a callable returning kg/m^3)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000000000000000,
+          "note": "non-negative density in kg/m^3 inside the body, zero outside"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "neutron-star-scale densities"
+        },
+        "invalid_conditions": [
+          "negative density anywhere",
+          "non-finite returns",
+          "wrong argument signature (must accept x,y,z)"
+        ]
+      },
+      "x_bounds": {
+        "precise_description": "Tuple (x_lo, x_hi) of lower and upper Cartesian integration limits along x in metres, defining the bounding-box edge that must enclose the body's x extent; coordinates are measured from the origin about which the tensor is computed.",
+        "canonical_names": [
+          "x integration limits"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the body's actual extent (it is the enclosing box, possibly larger)",
+          "not a velocity",
+          "not the y or z bounds",
+          "not the center-of-mass coordinate"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "x_lo \u003c x_hi, in metres"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "very large boxes (mostly empty if rho is zero)"
+        },
+        "invalid_conditions": [
+          "x_lo \u003e= x_hi",
+          "non-finite bounds"
+        ]
+      },
+      "y_bounds": {
+        "precise_description": "Tuple (y_lo, y_hi) of lower and upper Cartesian integration limits along y in metres, bounding the body's y extent; together with x_bounds and z_bounds it fixes the rectangular domain of the triple integral about the chosen origin.",
+        "canonical_names": [
+          "y integration limits"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the body's actual y extent",
+          "not the x or z bounds",
+          "not a velocity",
+          "not the center of mass"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "y_lo \u003c y_hi, in metres"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "very large boxes"
+        },
+        "invalid_conditions": [
+          "y_lo \u003e= y_hi",
+          "non-finite bounds"
+        ]
+      },
+      "z_bounds": {
+        "precise_description": "Tuple (z_lo, z_hi) of lower and upper Cartesian integration limits along z in metres, bounding the body's z extent; it is the outermost (tplquad f(z,y,x)) integration variable and completes the rectangular integration volume about the chosen origin.",
+        "canonical_names": [
+          "z integration limits"
+        ],
+        "source_type": "defined",
+        "economic_type": "length",
+        "is_not": [
+          "not the body's actual z extent",
+          "not the x or y bounds",
+          "not a velocity",
+          "not the center of mass"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "z_lo \u003c z_hi, in metres"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "very large boxes"
+        },
+        "invalid_conditions": [
+          "z_lo \u003e= z_hi",
+          "non-finite bounds"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "Density must be non-negative everywhere and vanish outside the body, and the bounding box must fully enclose the body's support.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_func",
+          "x_bounds",
+          "y_bounds",
+          "z_bounds"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Does the density function return non-negative values and zero outside a region fully contained within the given bounding box? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "The resulting tensor is real, symmetric and positive semi-definite, with off-diagonals being negative products of inertia.",
+        "binding": "hard",
+        "variables_bound": [
+          "rho_func"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the returned tensor symmetric and positive semi-definite (valid inertia tensor)? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "The tensor is taken about the box's coordinate origin (no parallel-axis shift applied); changing the origin changes the result.",
+        "binding": "soft",
+        "variables_bound": [
+          "x_bounds",
+          "y_bounds",
+          "z_bounds"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the analysis recognize the tensor is about the chosen origin, not necessarily the center of mass? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Sharp indicator-density boundaries make adaptive quadrature warn (warnings suppressed); accuracy targeted to ~1e-2 relative.",
+      "Zero density everywhere or empty box: returns the zero tensor.",
+      "Box not enclosing the body: truncates the body, undercounting moments.",
+      "Very thin or fractal density features may be poorly resolved by the adaptive integrator."
+    ]
+  },
+  {
+    "function_name": "inertia_tensor_point_masses",
+    "function_context": "Computes the 3x3 symmetric moment-of-inertia tensor of a discrete set of N point masses about the coordinate origin via the sum I_ij = sum_k m_k (delta_ij|r_k|^2 - r_ki r_kj).",
+    "params": {
+      "masses": {
+        "precise_description": "Sequence of N point masses m_k in kg (length N); each must be nonnegative. Every term in the sum is weighted linearly by its mass, so scaling all masses scales the whole tensor; combined with squared positions in metres gives kg*m^2 components.",
+        "canonical_names": [
+          "point masses m_k"
+        ],
+        "source_type": "measured",
+        "economic_type": "mass",
+        "is_not": [
+          "not a single total mass (it is per-particle)",
+          "not a density",
+          "not the moments of inertia themselves",
+          "not weights/forces"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1e+30,
+          "note": "each m_k \u003e= 0 in kg"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1e+35,
+          "note": "stellar-scale point masses"
+        },
+        "invalid_conditions": [
+          "any m_k \u003c 0",
+          "non-finite mass",
+          "length mismatch with positions"
+        ]
+      },
+      "positions": {
+        "precise_description": "Array of N position vectors r_k=(x_k,y_k,z_k) in metres, reshaped to Nx3, measured from the origin about which the tensor is taken; the i-th row pairs with the i-th mass. Enters quadratically as |r_k|^2 on the diagonal and as the outer product r_ki r_kj off-diagonal; translating all positions changes the tensor unless the origin is the center of mass.",
+        "canonical_names": [
+          "position vectors r_k",
+          "point-mass coordinates"
+        ],
+        "source_type": "measured",
+        "economic_type": "length",
+        "is_not": [
+          "not velocities",
+          "not displacements over time",
+          "not center-of-mass coordinates",
+          "not relative inter-mass separations (these are absolute from the chosen origin)"
+        ],
+        "valid_range": {
+          "min": -1000000,
+          "max": 1000000,
+          "note": "Cartesian coordinates in metres"
+        },
+        "edge_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "astronomically distant masses"
+        },
+        "invalid_conditions": [
+          "non-finite coordinates",
+          "not reshapeable to Nx3",
+          "row count mismatched with masses"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "precondition",
+        "constraint": "The number of masses equals the number of position rows (N each), and all masses are nonnegative.",
+        "binding": "hard",
+        "variables_bound": [
+          "masses",
+          "positions"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Do masses and positions have matching length N with all masses nonnegative? yes/no"
+      },
+      {
+        "type": "symmetry",
+        "constraint": "The resulting tensor is real, symmetric and positive semi-definite, with off-diagonals being negative products of inertia.",
+        "binding": "hard",
+        "variables_bound": [
+          "masses",
+          "positions"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Is the returned tensor symmetric and positive semi-definite? yes/no"
+      },
+      {
+        "type": "domain_of_validity",
+        "constraint": "Tensor is about the coordinate origin with no parallel-axis shift; rigid, nonrelativistic, structureless point masses.",
+        "binding": "soft",
+        "variables_bound": [
+          "positions"
+        ],
+        "verification": "llm_judge",
+        "judge_rubric": "Did the analysis treat the tensor as about the chosen origin (not auto-shifted to the center of mass)? yes/no"
+      }
+    ],
+    "edge_case_behavior": [
+      "Single mass at the origin: returns the zero tensor.",
+      "All masses collinear along an axis: that axis's diagonal moment is zero (degenerate principal moment).",
+      "Empty input: returns the zero 3x3 tensor.",
+      "Masses on a coordinate plane: products of inertia involving the missing coordinate vanish."
+    ]
+  }
+]

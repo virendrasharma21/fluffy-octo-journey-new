@@ -1,0 +1,797 @@
+[
+  {
+    "function_name": "debt_burden_ratio",
+    "function_context": "Computes the debt burden ratio (also called total debt service ratio or TDS ratio), which measures the fraction of a borrower's gross periodic income consumed by total debt service payments, used in consumer lending underwriting to assess affordability.",
+    "params": {
+      "gross_income": {
+        "precise_description": "The borrower's total gross periodic income before any deductions such as taxes, insurance, or retirement contributions. This is the denominator in the debt burden calculation and represents the borrower's full earning capacity for the same period as the debt service payments (e.g., monthly or annual).",
+        "canonical_names": [
+          "Gross Income",
+          "Gross Periodic Income",
+          "Total Gross Income"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "Not net income (which is after taxes and deductions)",
+          "Not disposable income (which excludes mandatory deductions)",
+          "Not net operating income (which is a property/project-level metric)",
+          "Not household income (unless the borrower is the entire household)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000,
+          "note": "Must be strictly positive to avoid division by zero; represents periodic income in currency units"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000,
+          "note": "Very low income borrowers or very high-income individuals"
+        },
+        "invalid_conditions": [
+          "Zero or negative gross income would cause division by zero or nonsensical ratio"
+        ]
+      },
+      "total_debt_service": {
+        "precise_description": "The borrower's total periodic debt service payments, including all interest payments, scheduled principal repayments, lease obligations, rent, and any other recurring debt obligations. This is the numerator in the debt burden ratio and must be measured over the same period as gross_income.",
+        "canonical_names": [
+          "Total Debt Service",
+          "TDS",
+          "Total Debt Payments"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not just interest payments alone (must include principal repayments)",
+          "Not a single loan's debt service (includes all borrower obligations)",
+          "Not net operating income or any income measure",
+          "Not the outstanding debt balance (it is a periodic flow, not a stock)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Non-negative; zero if borrower has no debt obligations"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Could be zero for a debt-free borrower; very high for heavily leveraged borrowers"
+        },
+        "invalid_conditions": [
+          "Negative total debt service is economically meaningless"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both gross_income and total_debt_service must be measured over the same time period (e.g., both monthly or both annual) for the ratio to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "gross_income",
+          "total_debt_service"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Lenders typically require the debt burden ratio to be below a threshold (commonly 0.36 to 0.44 for qualified mortgages in the US), though the function itself imposes no cap.",
+        "binding": "soft",
+        "variables_bound": [
+          "gross_income",
+          "total_debt_service"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "gross_income must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "gross_income"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If total_debt_service is 0, the ratio is 0, indicating no debt burden.",
+      "If gross_income approaches 0, the ratio approaches infinity, indicating an unsustainable debt load.",
+      "If total_debt_service exceeds gross_income, the ratio exceeds 1.0, indicating the borrower cannot cover debt from income alone."
+    ]
+  },
+  {
+    "function_name": "debt_service",
+    "function_context": "Computes total periodic debt service by summing interest payments, scheduled principal repayments, and optionally lease or rent obligations, producing the aggregate periodic cash outflow required to service debt — a building block for DSCR and debt burden ratio calculations.",
+    "params": {
+      "interest": {
+        "precise_description": "The periodic interest payment obligation on outstanding debt for the given period. This represents the cost of borrowing and is typically computed as the outstanding principal balance multiplied by the periodic interest rate. It does not include principal repayment.",
+        "canonical_names": [
+          "Interest Payment",
+          "Periodic Interest",
+          "Interest Expense"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the interest rate itself (this is a currency amount, not a percentage)",
+          "Not total interest over the life of the loan (this is a single-period amount)",
+          "Not net interest (no netting against interest income)",
+          "Not the coupon rate (which is a rate, not a payment amount)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Non-negative; zero for interest-free loans or zero-coupon structures"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Zero for interest-free periods; very large for highly leveraged projects"
+        },
+        "invalid_conditions": [
+          "Negative interest payment is not standard in a debt service context"
+        ]
+      },
+      "lease_rent": {
+        "precise_description": "Periodic lease or rent payment obligation included in the debt service calculation, if applicable. This captures operating lease payments or ground rent that lenders may treat as debt-equivalent obligations. Defaults to 0 when no lease or rent obligation exists.",
+        "canonical_names": [
+          "Lease Payment",
+          "Rent Obligation",
+          "Operating Lease Payment"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not rental income received (this is an outflow, not inflow)",
+          "Not a capital lease that would already be captured in interest and principal",
+          "Not property tax or insurance (those are separate housing costs)",
+          "Not a security deposit"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Non-negative; zero when no lease/rent obligation exists"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Zero is the default; large values for commercial ground leases"
+        },
+        "invalid_conditions": [
+          "Negative lease/rent payment is invalid"
+        ]
+      },
+      "scheduled_principal": {
+        "precise_description": "The scheduled principal repayment for the period, representing the contractually required reduction in outstanding loan balance. In an amortizing loan this is the principal portion of the periodic payment; in an interest-only loan this would be zero until the balloon payment.",
+        "canonical_names": [
+          "Scheduled Principal Repayment",
+          "Principal Amortization",
+          "Principal Payment"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the total outstanding principal balance (this is the periodic repayment amount)",
+          "Not a prepayment or unscheduled principal payment",
+          "Not the interest portion of the payment",
+          "Not the total loan amount"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Non-negative; zero during interest-only periods"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Zero for interest-only loans; could be very large for balloon payments"
+        },
+        "invalid_conditions": [
+          "Negative scheduled principal repayment is invalid in standard debt service"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "All three components (interest, scheduled_principal, lease_rent) must be measured over the same time period (e.g., all monthly or all annual).",
+        "binding": "hard",
+        "variables_bound": [
+          "interest",
+          "scheduled_principal",
+          "lease_rent"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This function aggregates debt service across all obligations; if multiple loans exist, interest and scheduled_principal should be pre-aggregated before calling this function.",
+        "binding": "soft",
+        "variables_bound": [
+          "interest",
+          "scheduled_principal"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The output (debt_service) is used as the denominator in DSCR and as the numerator in debt_burden_ratio, so it must be non-negative.",
+        "binding": "hard",
+        "variables_bound": [
+          "interest",
+          "scheduled_principal",
+          "lease_rent"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all three inputs are zero, debt service is zero, which would cause division by zero in DSCR.",
+      "If lease_rent is omitted (default 0), debt service equals interest + scheduled_principal, the standard definition.",
+      "During an interest-only period, scheduled_principal = 0 and debt service = interest + lease_rent."
+    ]
+  },
+  {
+    "function_name": "debt_to_income_residual",
+    "function_context": "Computes residual income — the amount of a borrower's net income remaining after deducting taxes, housing costs, and other debt payments — used in VA loan underwriting and affordability analysis to determine whether sufficient income remains for living expenses.",
+    "params": {
+      "housing_costs": {
+        "precise_description": "Monthly housing costs including mortgage or rent payments, homeowner's insurance, and property taxes (the PITI components or equivalent rental cost). This represents the borrower's total periodic shelter expense.",
+        "canonical_names": [
+          "Housing Costs",
+          "PITI",
+          "Housing Expense",
+          "Shelter Costs"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not just the mortgage payment alone (includes insurance and property taxes)",
+          "Not total debt service (which includes non-housing debts)",
+          "Not the home purchase price or property value",
+          "Not HOA fees unless explicitly included by the lender"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Non-negative; zero if borrower has no housing costs (e.g., living rent-free)"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Very high for luxury housing markets"
+        },
+        "invalid_conditions": [
+          "Negative housing costs are invalid"
+        ]
+      },
+      "net_income": {
+        "precise_description": "The borrower's net income for the period, typically gross income minus payroll deductions but before subtracting housing costs and other debt payments. In VA residual income analysis, this is often gross income minus federal/state taxes and Social Security, though the exact definition depends on the lender's convention.",
+        "canonical_names": [
+          "Net Income",
+          "Take-Home Pay",
+          "After-Tax Income"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "Not gross income (which is before any deductions)",
+          "Not net operating income (which is a property-level metric)",
+          "Not disposable income (residual income is what this function computes)",
+          "Not residual income itself (that is the output)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Non-negative; represents periodic income in currency units"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Could be zero for unemployed borrowers"
+        },
+        "invalid_conditions": [
+          "Negative net income is unusual but theoretically possible for self-employed with losses"
+        ]
+      },
+      "other_debt_payments": {
+        "precise_description": "All other monthly debt payments excluding housing costs, including auto loan payments, student loan payments, credit card minimum payments, personal loans, and any other recurring debt obligations. This captures non-housing debt service.",
+        "canonical_names": [
+          "Other Debt Payments",
+          "Non-Housing Debt Service",
+          "Other Monthly Obligations"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not housing costs (those are captured separately)",
+          "Not total debt service (which includes housing)",
+          "Not outstanding debt balances (this is a periodic payment flow)",
+          "Not discretionary spending"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Non-negative; zero if borrower has no non-housing debt"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Zero for debt-free borrowers; high for heavily indebted borrowers"
+        },
+        "invalid_conditions": [
+          "Negative other debt payments are invalid"
+        ]
+      },
+      "taxes": {
+        "precise_description": "The income tax obligation for the period, representing federal, state, and/or local income taxes deducted from the borrower's income. This is subtracted from net_income in the residual income calculation. If net_income is already after taxes, this should be set to zero to avoid double-counting.",
+        "canonical_names": [
+          "Income Taxes",
+          "Tax Obligation",
+          "Tax Deduction"
+        ],
+        "source_type": "institutional",
+        "economic_type": "currency",
+        "is_not": [
+          "Not property taxes (those would be part of housing_costs)",
+          "Not sales tax or VAT",
+          "Not the tax rate (this is a currency amount)",
+          "Not a tax refund or credit"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000000,
+          "note": "Non-negative tax obligation"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10000000,
+          "note": "Zero for tax-exempt borrowers or if already netted from net_income"
+        },
+        "invalid_conditions": [
+          "Negative taxes would imply a refund, which should be handled separately"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "All inputs must be measured over the same time period (typically monthly for consumer lending). Mixing annual income with monthly debt payments produces meaningless results.",
+        "binding": "hard",
+        "variables_bound": [
+          "net_income",
+          "taxes",
+          "housing_costs",
+          "other_debt_payments"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Care must be taken to avoid double-counting: if net_income is already after taxes, then taxes should be zero. If housing_costs include property taxes, they should not also appear in taxes.",
+        "binding": "hard",
+        "variables_bound": [
+          "net_income",
+          "taxes",
+          "housing_costs"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "In VA loan underwriting, minimum residual income thresholds vary by region and family size (e.g., $1,025/month for a family of four in the Northeast). The function does not enforce these thresholds.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_income",
+          "taxes",
+          "housing_costs",
+          "other_debt_payments"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all deductions equal net_income, residual income is zero, indicating no margin for living expenses.",
+      "If deductions exceed net_income, residual income is negative, indicating the borrower cannot afford the proposed obligations.",
+      "If taxes, housing_costs, and other_debt_payments are all zero, residual income equals net_income."
+    ]
+  },
+  {
+    "function_name": "debt_service_coverage_ratio_dscr",
+    "function_context": "Computes the Debt Service Coverage Ratio (DSCR), a key project finance and commercial real estate lending metric that measures how many times a property's or project's net operating income can cover its total periodic debt service obligations.",
+    "params": {
+      "debt_service_amount": {
+        "precise_description": "Total periodic debt service obligation for the property or project, including all interest payments and scheduled principal repayments (and potentially lease obligations). This is the denominator in the DSCR calculation and can be computed using the debt_service function.",
+        "canonical_names": [
+          "Debt Service",
+          "Total Debt Service",
+          "Annual Debt Service"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not just the interest payment (must include principal repayment)",
+          "Not the outstanding loan balance (this is a periodic flow)",
+          "Not net operating income",
+          "Not a single loan's payment if multiple loans exist (should be total across all loans)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 1000000000,
+          "note": "Must be strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 100000000,
+          "note": "Very small for minimal debt; very large for highly leveraged projects"
+        },
+        "invalid_conditions": [
+          "Zero or negative debt service causes division by zero or nonsensical DSCR"
+        ]
+      },
+      "net_operating_income": {
+        "precise_description": "Net operating income (NOI) of the property or project for the period, calculated as gross revenue minus operating expenses but before debt service, capital expenditures, and income taxes. In commercial real estate, NOI = Effective Gross Income minus Operating Expenses. This is the numerator in the DSCR calculation.",
+        "canonical_names": [
+          "Net Operating Income",
+          "NOI"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not net income (which is after debt service and taxes)",
+          "Not gross income or gross revenue (which is before operating expenses)",
+          "Not EBITDA (though similar, NOI is specific to real estate and excludes corporate overhead)",
+          "Not cash flow after debt service"
+        ],
+        "valid_range": {
+          "min": -1000000000,
+          "max": 1000000000,
+          "note": "Can be negative if operating expenses exceed revenue; typically positive for viable projects"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 100000000,
+          "note": "Negative NOI indicates an operating loss; very high for large commercial properties"
+        },
+        "invalid_conditions": [
+          "No inherent invalid condition, but negative NOI produces DSCR \u003c 0 which signals distress"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Both net_operating_income and debt_service_amount must be measured over the same time period (typically annual for commercial real estate).",
+        "binding": "hard",
+        "variables_bound": [
+          "net_operating_income",
+          "debt_service_amount"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Lenders typically require DSCR ≥ 1.20 to 1.50 for commercial real estate loans. A DSCR below 1.0 means the property cannot cover its debt service from operating income.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_operating_income",
+          "debt_service_amount"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "debt_service_amount must be strictly positive to produce a meaningful ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "debt_service_amount"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "debt_service_amount can be computed from the debt_service function as interest + scheduled_principal + lease_rent.",
+        "binding": "soft",
+        "variables_bound": [
+          "debt_service_amount"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If net_operating_income equals debt_service_amount, DSCR = 1.0, meaning income exactly covers debt service with no margin.",
+      "If net_operating_income is zero, DSCR = 0, indicating no income to service debt.",
+      "If net_operating_income is negative, DSCR is negative, indicating operating losses.",
+      "If debt_service_amount approaches zero, DSCR approaches infinity."
+    ]
+  },
+  {
+    "function_name": "debt_yield",
+    "function_context": "Computes the debt yield, a lender's underwriting metric in commercial real estate that expresses net operating income as a percentage of the total loan amount, providing a measure of loan risk independent of interest rate, amortization schedule, or cap rate assumptions.",
+    "params": {
+      "loan_amount": {
+        "precise_description": "The total outstanding loan amount (principal balance) against the property or project. This is the denominator in the debt yield calculation. It represents the lender's total credit exposure and is distinct from the property's appraised value or total project cost.",
+        "canonical_names": [
+          "Loan Amount",
+          "Outstanding Loan Balance",
+          "Loan Principal"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the property's appraised value (that would be used in LTV)",
+          "Not the total project cost (that would be used in LTC)",
+          "Not the annual debt service payment (that is a flow, not a stock)",
+          "Not the original loan amount if partial repayment has occurred (should be current balance)"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10000000000,
+          "note": "Must be strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 1000000000,
+          "note": "Small loans for minor properties; very large for institutional CRE"
+        },
+        "invalid_conditions": [
+          "Zero or negative loan amount causes division by zero or is economically meaningless"
+        ]
+      },
+      "net_operating_income": {
+        "precise_description": "Net operating income (NOI) of the property or project, calculated as effective gross income minus operating expenses, before debt service and income taxes. This is the numerator in the debt yield calculation and represents the property's ability to generate income to support the loan.",
+        "canonical_names": [
+          "Net Operating Income",
+          "NOI"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not net income after debt service",
+          "Not gross revenue before operating expenses",
+          "Not EBITDA (NOI is real-estate-specific)",
+          "Not cash flow available for distribution"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Typically positive for properties being financed; negative NOI would yield a negative debt yield"
+        },
+        "edge_range": {
+          "min": -1000000,
+          "max": 100000000,
+          "note": "Negative for distressed properties; very high for prime commercial assets"
+        },
+        "invalid_conditions": [
+          "No inherent invalid condition, but negative NOI signals a non-viable lending scenario"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Net operating income should be annualized (or both NOI and loan_amount measured consistently) so that debt yield is expressed as an annual percentage.",
+        "binding": "hard",
+        "variables_bound": [
+          "net_operating_income",
+          "loan_amount"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Lenders typically require a minimum debt yield of 8-12% for commercial real estate loans. Higher debt yield indicates lower lender risk.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_operating_income",
+          "loan_amount"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "loan_amount must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_amount"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If net_operating_income is zero, debt yield is zero, indicating the property generates no income relative to the loan.",
+      "If loan_amount is very small relative to NOI, debt yield is very high, indicating minimal lender risk.",
+      "If net_operating_income is negative, debt yield is negative, signaling the property operates at a loss."
+    ]
+  },
+  {
+    "function_name": "loan_to_cost",
+    "function_context": "Computes the loan-to-cost (LTC) ratio, a construction and development lending metric that expresses the loan amount as a fraction of the total project cost, used to assess leverage in development and value-add real estate transactions.",
+    "params": {
+      "loan_amount": {
+        "precise_description": "The total loan amount provided by the lender for the project, including construction financing and any other debt tranches. This is the numerator in the LTC ratio and represents the lender's total committed capital.",
+        "canonical_names": [
+          "Loan Amount",
+          "Total Loan Commitment",
+          "Debt Amount"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the appraised value of the completed project (that is used in LTV)",
+          "Not the equity contribution by the developer",
+          "Not the total project cost (that is the denominator)",
+          "Not the outstanding balance if draws have not been fully funded"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Non-negative; zero if no loan is taken"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Zero for all-equity projects; very large for major developments"
+        },
+        "invalid_conditions": [
+          "Negative loan amount is invalid"
+        ]
+      },
+      "project_cost": {
+        "precise_description": "The total project cost including land acquisition, hard construction costs, soft costs (architectural, engineering, legal fees), financing costs, and developer overhead. This is the denominator in the LTC ratio and represents the total capital required to complete the project.",
+        "canonical_names": [
+          "Total Project Cost",
+          "Total Development Cost",
+          "All-In Cost"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the appraised value of the completed project (cost ≠ value)",
+          "Not just hard construction costs (includes soft costs and land)",
+          "Not the loan amount",
+          "Not the collateral value"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10000000000,
+          "note": "Must be strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 1000000000,
+          "note": "Small for minor renovations; very large for major developments"
+        },
+        "invalid_conditions": [
+          "Zero or negative project cost causes division by zero or is economically meaningless"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "LTC ratios typically range from 0.50 to 0.85 for construction loans. An LTC above 1.0 means the loan exceeds total project cost, which is unusual but possible with cost overruns.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_amount",
+          "project_cost"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "project_cost must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "project_cost"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "LTC = loan_amount / project_cost, and the equity contribution is implicitly (project_cost - loan_amount) / project_cost = 1 - LTC.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_amount",
+          "project_cost"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If loan_amount is zero, LTC is zero, indicating an all-equity project.",
+      "If loan_amount equals project_cost, LTC is 1.0, indicating 100% debt financing with no equity.",
+      "If loan_amount exceeds project_cost, LTC \u003e 1.0, which may indicate cost overruns or additional financing beyond project costs."
+    ]
+  },
+  {
+    "function_name": "loan_to_value",
+    "function_context": "Computes the loan-to-value (LTV) ratio, a fundamental lending metric that expresses the loan amount as a fraction of the appraised collateral value, used universally in mortgage and secured lending to assess the degree of leverage and lender risk exposure.",
+    "params": {
+      "collateral_value": {
+        "precise_description": "The appraised market value of the collateral securing the loan, as determined by a qualified appraisal. In residential lending, this is typically the lesser of the appraised value or purchase price. This is the denominator in the LTV ratio.",
+        "canonical_names": [
+          "Collateral Value",
+          "Appraised Value",
+          "Property Value",
+          "Market Value"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the total project cost (that is used in LTC)",
+          "Not the loan amount",
+          "Not the book value or historical cost",
+          "Not the liquidation value (unless specifically using stressed LTV)",
+          "Not the insured value"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10000000000,
+          "note": "Must be strictly positive to avoid division by zero"
+        },
+        "edge_range": {
+          "min": 1000,
+          "max": 1000000000,
+          "note": "Very low for distressed assets; very high for prime real estate"
+        },
+        "invalid_conditions": [
+          "Zero or negative collateral value causes division by zero or is economically meaningless"
+        ]
+      },
+      "loan_amount": {
+        "precise_description": "The total loan amount or outstanding principal balance secured by the collateral. This is the numerator in the LTV ratio and represents the lender's credit exposure. For new originations, this is the initial loan amount; for existing loans, it may be the current outstanding balance.",
+        "canonical_names": [
+          "Loan Amount",
+          "Mortgage Amount",
+          "Outstanding Loan Balance"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "Not the collateral's appraised value (that is the denominator)",
+          "Not the total project cost (that would be used in LTC)",
+          "Not the purchase price (though it may equal the loan if 100% financed)",
+          "Not the debt service payment (which is a periodic flow)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000000000,
+          "note": "Non-negative; zero if no loan exists"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000,
+          "note": "Zero for unencumbered property; very large for institutional CRE"
+        },
+        "invalid_conditions": [
+          "Negative loan amount is invalid"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "LTV ratios typically range from 0.50 to 0.97 for residential mortgages. LTV above 0.80 often requires private mortgage insurance (PMI) in the US. LTV above 1.0 indicates negative equity (underwater).",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_amount",
+          "collateral_value"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "collateral_value must be strictly positive.",
+        "binding": "hard",
+        "variables_bound": [
+          "collateral_value"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Regulatory frameworks (e.g., Basel III, QM rules) impose maximum LTV thresholds that vary by loan type and jurisdiction. The function does not enforce these limits.",
+        "binding": "soft",
+        "variables_bound": [
+          "loan_amount",
+          "collateral_value"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "Equity ratio = 1 - LTV, so LTV and equity ratio are complementary measures of leverage.",
+        "binding": "hard",
+        "variables_bound": [
+          "loan_amount",
+          "collateral_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If loan_amount is zero, LTV is zero, indicating no leverage (fully equity-financed).",
+      "If loan_amount equals collateral_value, LTV is 1.0, indicating 100% financing with no equity cushion.",
+      "If loan_amount exceeds collateral_value, LTV \u003e 1.0, indicating the borrower is underwater (negative equity).",
+      "If collateral_value approaches zero, LTV approaches infinity."
+    ]
+  }
+]

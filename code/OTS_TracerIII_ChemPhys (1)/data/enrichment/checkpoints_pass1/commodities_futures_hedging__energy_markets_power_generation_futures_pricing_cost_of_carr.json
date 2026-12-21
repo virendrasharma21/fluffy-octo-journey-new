@@ -1,0 +1,1252 @@
+[
+  {
+    "function_name": "spark_spread",
+    "function_context": "Computes the spark spread, the theoretical gross margin of a gas-fired power plant, defined as the difference between the electricity price received per MWh and the cost of natural gas consumed per MWh (fuel price multiplied by the plant's heat rate).",
+    "params": {
+      "electricity_price": {
+        "precise_description": "The wholesale market price of electricity expressed in dollars (or local currency) per megawatt-hour (MWh). This is the revenue side of the spark spread calculation, representing what the power plant receives for each MWh of electricity generated and sold into the market.",
+        "canonical_names": [
+          "electricity price",
+          "power price",
+          "electricity spot price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the retail electricity price charged to end consumers",
+          "not the locational marginal price at a specific node unless specified",
+          "not the price per kWh (must be per MWh)",
+          "not the fuel price"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 500,
+          "note": "Typical wholesale electricity prices in $/MWh; can spike much higher during scarcity events"
+        },
+        "edge_range": {
+          "min": -100,
+          "max": 5000,
+          "note": "Negative prices occur in markets with renewable oversupply; extreme spikes during grid emergencies"
+        },
+        "invalid_conditions": [
+          "NaN or null values"
+        ]
+      },
+      "fuel_price": {
+        "precise_description": "The market price of natural gas expressed in dollars per million British thermal units ($/MMBtu). This is the input cost for the gas-fired power plant. Combined with the heat rate, it determines the fuel cost per MWh of electricity produced.",
+        "canonical_names": [
+          "natural gas price",
+          "gas price",
+          "fuel cost per MMBtu"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the price per therm or per cubic foot (must be per MMBtu)",
+          "not the delivered cost including transportation unless specified",
+          "not the electricity price",
+          "not the coal price used in dark spread calculations"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 30,
+          "note": "Typical US Henry Hub natural gas prices in $/MMBtu"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Extreme spikes possible during supply disruptions such as winter 2021 Uri event"
+        },
+        "invalid_conditions": [
+          "Negative fuel prices are not physically meaningful for natural gas"
+        ]
+      },
+      "heat_rate": {
+        "precise_description": "The heat rate of the gas-fired power plant, measuring the amount of fuel energy (in MMBtu) required to generate one megawatt-hour (MWh) of electricity. A lower heat rate indicates a more fuel-efficient plant. Typical combined-cycle gas turbines have heat rates around 6.5-7.5 MMBtu/MWh; simple-cycle peakers around 9-11 MMBtu/MWh.",
+        "canonical_names": [
+          "heat rate",
+          "plant heat rate",
+          "implied heat rate"
+        ],
+        "source_type": "contractual",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the thermal efficiency percentage (which is the inverse relationship: 3.412/heat_rate)",
+          "not the capacity factor of the plant",
+          "not the emission rate",
+          "not a dimensionless ratio"
+        ],
+        "valid_range": {
+          "min": 5,
+          "max": 15,
+          "note": "MMBtu/MWh for typical gas-fired plants; combined-cycle ~6.5-7.5, simple-cycle ~9-11"
+        },
+        "edge_range": {
+          "min": 3,
+          "max": 20,
+          "note": "Extremely efficient or extremely inefficient/old plants"
+        },
+        "invalid_conditions": [
+          "Heat rate \u003c= 0 is physically impossible",
+          "Heat rate of exactly 0 would imply infinite efficiency"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "instrument_scope",
+        "constraint": "The spark spread applies specifically to gas-fired power generation. For coal-fired plants, the analogous measure is the dark spread; for coal plants with emissions costs, the clean dark spread.",
+        "binding": "hard",
+        "variables_bound": [
+          "fuel_price",
+          "heat_rate"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Units must be consistent: electricity_price in $/MWh, fuel_price in $/MMBtu, heat_rate in MMBtu/MWh, so that heat_rate × fuel_price yields $/MWh.",
+        "binding": "hard",
+        "variables_bound": [
+          "electricity_price",
+          "fuel_price",
+          "heat_rate"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This is a gross margin measure and does not account for variable O\u0026M costs, emissions costs (CO2 allowances), start-up costs, or other operating expenses. The 'clean spark spread' subtracts emissions costs.",
+        "binding": "soft",
+        "variables_bound": [
+          "electricity_price",
+          "fuel_price",
+          "heat_rate"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If electricity_price equals heat_rate * fuel_price, the spark spread is exactly zero (breakeven).",
+      "If electricity_price is negative (renewable oversupply), the spark spread will be deeply negative.",
+      "If fuel_price is zero, the spark spread equals the electricity price (free fuel scenario).",
+      "If heat_rate is very large (inefficient plant), the spark spread becomes more negative for any positive fuel price."
+    ]
+  },
+  {
+    "function_name": "cost_of_carry_futures_price",
+    "function_context": "Computes the theoretical futures price of a commodity using the continuous-time cost-of-carry model F₀ = S₀·exp((r + u − y)·T), as described in Hull's treatment of commodity futures pricing where storage costs and convenience yields are expressed as continuous rates.",
+    "params": {
+      "S0": {
+        "precise_description": "The current spot price of the underlying commodity, expressed in currency units per unit of the commodity. This is the price at which the commodity can be purchased for immediate delivery in the spot market today. Per Hull's cost-of-carry framework, this is the starting price from which the futures price is derived.",
+        "canonical_names": [
+          "spot price",
+          "current spot price",
+          "S₀"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the futures price (which is the output of this function)",
+          "not the forward price from a previous period",
+          "not a price index level",
+          "not the strike price of an option"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 10000,
+          "note": "Commodity spot prices vary widely by commodity; crude oil ~$20-150/bbl, gold ~$500-3000/oz"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 100000,
+          "note": "Very low-priced commodities or very high-priced precious metals"
+        },
+        "invalid_conditions": [
+          "S0 \u003c= 0 is invalid as commodity prices must be positive"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to maturity of the futures contract expressed in years (annualized). This is the period over which carrying costs (financing, storage) accrue and convenience yield is earned. T = 0.25 represents a 3-month futures contract.",
+        "canonical_names": [
+          "time to maturity",
+          "time to expiration",
+          "T"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the time elapsed since contract inception",
+          "not the delivery period length",
+          "not expressed in days or months (must be in years)",
+          "not the tenor of an interest rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Most commodity futures have maturities from near-term to about 5 years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "Some long-dated commodity forwards extend beyond 5 years"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 is invalid as negative time to maturity is meaningless"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum. In the cost-of-carry model, this represents the financing cost of purchasing and holding the commodity. Per Hull, this is typically the LIBOR/SOFR-based rate matching the futures maturity. The implementation uses continuous compounding via exp(r·T).",
+        "canonical_names": [
+          "risk-free rate",
+          "risk-free interest rate",
+          "continuously compounded risk-free rate"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discretely compounded rate",
+          "not the commodity's expected return",
+          "not the convenience yield",
+          "not the storage cost rate"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.15,
+          "note": "Typical risk-free rates; negative rates possible in some regimes"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Extreme monetary policy environments"
+        },
+        "invalid_conditions": [
+          "NaN or null values"
+        ]
+      },
+      "u": {
+        "precise_description": "The storage cost rate expressed as a continuously compounded annual rate proportional to the commodity's spot price. Per Hull's framework, when storage costs are expressed as a proportion of the spot price, they enter the cost-of-carry formula additively with the risk-free rate. This includes warehousing, insurance, and physical maintenance costs.",
+        "canonical_names": [
+          "storage cost rate",
+          "storage costs as proportion of spot price",
+          "u"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "rate",
+        "is_not": [
+          "not an absolute dollar storage cost per unit per year",
+          "not the convenience yield (which offsets storage costs)",
+          "not the risk-free rate",
+          "not a one-time cost but a continuous rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Storage costs typically 0-20% of commodity value per annum"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Very bulky or perishable commodities may have high storage costs"
+        },
+        "invalid_conditions": [
+          "u \u003c 0 is economically invalid as storage costs cannot be negative"
+        ]
+      },
+      "y": {
+        "precise_description": "The convenience yield expressed as a continuously compounded annual rate. Per Hull, the convenience yield reflects the benefit of holding the physical commodity rather than the futures contract, including the ability to profit from temporary shortages. It reduces the theoretical futures price relative to the spot price. When y \u003e r + u, the market is in backwardation.",
+        "canonical_names": [
+          "convenience yield",
+          "convenience yield rate",
+          "y"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the dividend yield on an equity",
+          "not the storage cost rate",
+          "not the risk-free rate",
+          "not the basis between spot and futures directly"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Convenience yields are typically non-negative and can be substantial for commodities in tight supply"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Extreme supply shortages can produce very high implied convenience yields"
+        },
+        "invalid_conditions": [
+          "Negative convenience yield is theoretically unusual but not strictly impossible in some model calibrations"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The net cost of carry is (r + u - y). When positive, the market is in contango (F₀ \u003e S₀); when negative, the market is in backwardation (F₀ \u003c S₀).",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "u",
+          "y"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "All rates (r, u, y) must be expressed as continuously compounded annual rates for the exponential formula to be valid. Discrete rates must be converted before use.",
+        "binding": "hard",
+        "variables_bound": [
+          "r",
+          "u",
+          "y"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "This model assumes no-arbitrage pricing in a frictionless market. Transaction costs, credit risk, and market access constraints may cause observed futures prices to deviate from the theoretical price within a no-arbitrage band.",
+        "binding": "soft",
+        "variables_bound": [
+          "S0",
+          "r",
+          "u",
+          "y",
+          "T"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applies to storable commodities. Non-storable commodities (e.g., electricity) cannot be arbitraged via physical storage, so the cost-of-carry model does not strictly hold.",
+        "binding": "hard",
+        "variables_bound": [
+          "S0",
+          "u",
+          "y"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When T = 0, the futures price equals the spot price S0 (exp(0) = 1).",
+      "When r + u = y, the futures price equals the spot price regardless of T (zero net carry).",
+      "When y \u003e\u003e r + u, the futures price is below the spot price (deep backwardation).",
+      "When T is very large, small differences in (r + u - y) are amplified exponentially.",
+      "When S0 approaches 0, the futures price also approaches 0."
+    ]
+  },
+  {
+    "function_name": "realized_hedge_effectiveness",
+    "function_context": "Computes the ex-post (realized) hedge effectiveness as the proportion of the unhedged position's variance that has been eliminated by the hedge, using the variance reduction ratio HE = 1 − Var(hedged)/Var(unhedged), consistent with the FASB/IAS 39 effectiveness testing framework.",
+    "params": {
+      "hedged_returns": {
+        "precise_description": "An array of periodic returns (or P\u0026L changes) on the combined hedged position, i.e., the asset position plus the hedge instrument. Each element represents the net return of the portfolio in a given period. The variance of this array is compared to the unhedged returns to determine how much risk the hedge has eliminated.",
+        "canonical_names": [
+          "hedged position returns",
+          "hedged portfolio returns",
+          "combined position returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the returns on the hedge instrument alone",
+          "not the returns on the unhedged asset alone",
+          "not the hedge ratio",
+          "not cumulative returns (should be periodic)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Typical periodic returns; range depends on return frequency and asset volatility"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Extreme returns possible in crisis periods or with leveraged positions"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Array with fewer than 2 elements (variance undefined)",
+          "All identical values (zero variance in denominator if used as unhedged)"
+        ]
+      },
+      "unhedged_returns": {
+        "precise_description": "An array of periodic returns (or P\u0026L changes) on the unhedged position, i.e., the asset position without any hedge. This serves as the benchmark variance against which the hedged position's variance is compared. Must have the same length and correspond to the same time periods as hedged_returns.",
+        "canonical_names": [
+          "unhedged position returns",
+          "unhedged portfolio returns",
+          "asset-only returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "array",
+        "is_not": [
+          "not the returns on the hedge instrument",
+          "not the hedged position returns",
+          "not a single scalar value",
+          "not the benchmark index returns unless the asset is the benchmark"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "Typical periodic returns"
+        },
+        "edge_range": {
+          "min": -5,
+          "max": 5,
+          "note": "Extreme returns in crisis periods"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Array with zero variance (division by zero)",
+          "Array length mismatch with hedged_returns"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Var(unhedged_returns) must be strictly positive; if zero, the formula produces a division-by-zero error. A zero-variance unhedged position means there is no risk to hedge.",
+        "binding": "hard",
+        "variables_bound": [
+          "unhedged_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Under IAS 39 / FASB hedge accounting standards, a hedge is considered highly effective if the effectiveness ratio falls within 80%-125% (using the dollar offset method). This variance reduction measure is a complementary metric; values near 1.0 indicate high effectiveness.",
+        "binding": "soft",
+        "variables_bound": [
+          "hedged_returns",
+          "unhedged_returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "Both arrays must be of equal length and represent returns over the same time periods for the comparison to be meaningful.",
+        "binding": "hard",
+        "variables_bound": [
+          "hedged_returns",
+          "unhedged_returns"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The implementation uses population variance (np.var with default ddof=0), not sample variance. For small samples, this may slightly overstate effectiveness compared to using ddof=1.",
+        "binding": "soft",
+        "variables_bound": [
+          "hedged_returns",
+          "unhedged_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If Var(hedged_returns) = 0, the result is 1.0 (perfect hedge, all variance eliminated).",
+      "If Var(hedged_returns) = Var(unhedged_returns), the result is 0.0 (hedge has no effect).",
+      "If Var(hedged_returns) \u003e Var(unhedged_returns), the result is negative (hedge increased risk).",
+      "If Var(unhedged_returns) = 0, division by zero occurs (undefined).",
+      "Single-element arrays produce Var = 0 for both, resulting in 0/0 (NaN)."
+    ]
+  },
+  {
+    "function_name": "optimal_number_of_contracts",
+    "function_context": "Computes the optimal number of futures contracts for hedging as N* = h* × (Exposure Value / Futures Contract Value), rounded to the nearest integer, following Hull's formulation for minimum variance hedging with futures.",
+    "params": {
+      "exposure_value": {
+        "precise_description": "The total dollar value (or notional value) of the underlying exposure to be hedged. For example, if hedging 100,000 barrels of oil at $80/barrel, the exposure value is $8,000,000. This represents the size of the position whose risk is being mitigated by the futures hedge.",
+        "canonical_names": [
+          "exposure value",
+          "position value",
+          "value of position being hedged",
+          "Q_A × S"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "currency",
+        "is_not": [
+          "not the notional value of the futures contracts",
+          "not the margin requirement",
+          "not the number of physical units (it is the dollar value)",
+          "not the P\u0026L of the position"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Can range from small hedges to very large institutional positions"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Sovereign or very large commodity producer hedges"
+        },
+        "invalid_conditions": [
+          "Negative exposure value is invalid in this context",
+          "Zero exposure value trivially yields zero contracts"
+        ]
+      },
+      "futures_contract_value": {
+        "precise_description": "The dollar value of one futures contract, computed as the futures price multiplied by the contract size (e.g., for crude oil: $80/bbl × 1,000 bbl = $80,000 per contract). This is the notional value of a single standardized futures contract used for hedging.",
+        "canonical_names": [
+          "futures contract value",
+          "contract notional value",
+          "Q_F × F"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the margin required per contract",
+          "not the futures price alone (must include contract multiplier)",
+          "not the number of contracts",
+          "not the daily settlement amount"
+        ],
+        "valid_range": {
+          "min": 1,
+          "max": 100000000,
+          "note": "Varies by commodity and exchange; crude oil ~$80K, natural gas ~$25K, gold ~$200K"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000,
+          "note": "Very small or very large contract specifications"
+        },
+        "invalid_conditions": [
+          "futures_contract_value = 0 causes division by zero",
+          "Negative values are invalid"
+        ]
+      },
+      "hedge_ratio": {
+        "precise_description": "The optimal hedge ratio h*, typically derived as the ratio of the covariance of spot and futures price changes to the variance of futures price changes (h* = ρ × σ_S/σ_F), or equivalently the slope coefficient from regressing spot price changes on futures price changes. Per Hull, this minimizes the variance of the hedged position. A value of 1.0 means a one-for-one hedge.",
+        "canonical_names": [
+          "optimal hedge ratio",
+          "minimum variance hedge ratio",
+          "h*"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the number of contracts (which is the output)",
+          "not the hedge effectiveness measure",
+          "not the correlation coefficient alone (it is ρ × σ_S/σ_F)",
+          "not the delta of an option"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Typically between 0 and 1.5; values above 1 indicate the spot is more volatile than the futures"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 3,
+          "note": "Negative hedge ratios possible for cross-hedges with negative correlation; very high ratios for volatile basis"
+        },
+        "invalid_conditions": [
+          "NaN values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The result is rounded to the nearest integer using Python's round() function (banker's rounding), since fractional futures contracts cannot be traded on exchanges.",
+        "binding": "hard",
+        "variables_bound": [
+          "exposure_value",
+          "futures_contract_value",
+          "hedge_ratio"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Per Hull, this formula assumes the hedge ratio h* has already been optimally determined (e.g., via minimum variance regression). The formula simply translates the ratio into a discrete number of contracts.",
+        "binding": "hard",
+        "variables_bound": [
+          "hedge_ratio"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "futures_contract_value must be strictly positive to avoid division by zero.",
+        "binding": "hard",
+        "variables_bound": [
+          "futures_contract_value"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This applies to exchange-traded futures contracts with standardized sizes. For OTC forwards, the notional can be customized and this rounding step is unnecessary.",
+        "binding": "soft",
+        "variables_bound": [
+          "futures_contract_value"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If hedge_ratio = 0, the result is 0 contracts (no hedging).",
+      "If exposure_value = 0, the result is 0 contracts.",
+      "If futures_contract_value is very small relative to exposure_value × hedge_ratio, the number of contracts becomes very large.",
+      "Rounding may introduce hedging error; for small numbers of contracts, the rounding error as a percentage of the optimal is significant.",
+      "If hedge_ratio is negative (cross-hedge with negative correlation), the result is a negative number of contracts, indicating a long futures position to hedge."
+    ]
+  },
+  {
+    "function_name": "basis_convergence",
+    "function_context": "Models the expected basis (spot minus futures) at a future point in time under a linear convergence assumption, where the basis decays linearly to zero at futures maturity, returning current_basis × time_to_maturity as the expected remaining basis.",
+    "params": {
+      "futures_price": {
+        "precise_description": "The current market price of the futures contract. Used to compute the current basis as (spot_price − futures_price). In a normal contango market, futures_price \u003e spot_price, producing a negative basis under this convention.",
+        "canonical_names": [
+          "futures price",
+          "F₀",
+          "current futures price"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the spot price",
+          "not the theoretical futures price from a cost-of-carry model",
+          "not the settlement price at maturity",
+          "not the strike price of an option"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Depends on the underlying commodity"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Very low or very high priced commodities"
+        },
+        "invalid_conditions": [
+          "Negative futures prices are invalid for most commodities (though crude oil briefly traded negative in April 2020)"
+        ]
+      },
+      "spot_price": {
+        "precise_description": "The current spot (cash) price of the underlying commodity. Used to compute the current basis as (spot_price − futures_price). This is the price for immediate delivery of the physical commodity.",
+        "canonical_names": [
+          "spot price",
+          "cash price",
+          "S₀"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the futures price",
+          "not the forward price",
+          "not a price at a future date",
+          "not the strike price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Depends on the underlying commodity"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Very low or very high priced commodities"
+        },
+        "invalid_conditions": [
+          "Negative spot prices are generally invalid for physical commodities"
+        ]
+      },
+      "time_to_maturity": {
+        "precise_description": "Time remaining until the futures contract's maturity (delivery date), expressed in years. At maturity (T=0), the basis converges to zero by no-arbitrage. The linear convergence model assumes the basis decays proportionally with time remaining.",
+        "canonical_names": [
+          "time to maturity",
+          "time to expiration",
+          "T"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the time since contract inception",
+          "not the delivery period duration",
+          "not expressed in days or months (must be in years)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 2,
+          "note": "Most commodity futures mature within 2 years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Longer-dated contracts possible"
+        },
+        "invalid_conditions": [
+          "Negative time to maturity is invalid"
+        ]
+      },
+      "tolerance": {
+        "precise_description": "A small positive threshold (in years) below which the time to maturity is considered effectively zero, triggering the function to return 0.0 (full convergence). This prevents numerical issues near maturity and reflects that at or very near expiration, the basis is zero by no-arbitrage.",
+        "canonical_names": [
+          "convergence tolerance",
+          "maturity tolerance",
+          "epsilon"
+        ],
+        "source_type": "assumed",
+        "economic_type": "time",
+        "is_not": [
+          "not the basis itself",
+          "not a price tolerance",
+          "not the bid-ask spread",
+          "not a percentage threshold"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.1,
+          "note": "Typically a very small number like 1e-6 to 0.01 years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Larger tolerances would prematurely force convergence"
+        },
+        "invalid_conditions": [
+          "Negative tolerance is logically invalid"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Basis is defined here as spot_price − futures_price (not futures − spot). This is the convention commonly used in commodity markets. A positive basis means spot \u003e futures (backwardation).",
+        "binding": "hard",
+        "variables_bound": [
+          "spot_price",
+          "futures_price"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The linear convergence model assumes expected_basis(t) = current_basis × time_to_maturity. This is a simplification; actual basis convergence may be nonlinear and stochastic. The model implicitly assumes time_to_maturity is normalized such that the current observation is at T and convergence occurs at T=0.",
+        "binding": "soft",
+        "variables_bound": [
+          "spot_price",
+          "futures_price",
+          "time_to_maturity"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "At maturity, spot and futures prices must converge by no-arbitrage (physical delivery or cash settlement ensures this). The tolerance parameter operationalizes this convergence point.",
+        "binding": "hard",
+        "variables_bound": [
+          "time_to_maturity",
+          "tolerance"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When time_to_maturity \u003c= tolerance, returns 0.0 regardless of spot and futures prices (full convergence).",
+      "When time_to_maturity = 1.0, returns the full current basis (current_basis × 1.0).",
+      "When spot_price = futures_price, current_basis = 0 and the function returns 0.0 for any time_to_maturity.",
+      "For time_to_maturity \u003e 1, the returned value can exceed the current basis in magnitude (extrapolation artifact of the linear model).",
+      "The model does not bound the output; if time_to_maturity is very large, the output can be unrealistically large."
+    ]
+  },
+  {
+    "function_name": "commodity_storage_arbitrage",
+    "function_context": "Determines whether a cash-and-carry storage arbitrage opportunity exists by comparing the observed futures price to the theoretical no-arbitrage futures price computed via the cost-of-carry model F = S₀·exp((r + u − y)·T), flagging arbitrage when the observed price exceeds the theoretical price.",
+    "params": {
+      "F0": {
+        "precise_description": "The observed (market-quoted) futures price for the commodity. This is compared against the theoretical no-arbitrage price to determine if an arbitrage opportunity exists. If F0 exceeds the theoretical price, a cash-and-carry arbitrage profit is available by buying spot, storing, and selling futures.",
+        "canonical_names": [
+          "observed futures price",
+          "market futures price",
+          "F₀"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the theoretical futures price (which is computed internally)",
+          "not the spot price",
+          "not the forward price from a model",
+          "not the settlement price at maturity"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Depends on the underlying commodity"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Extreme commodity prices"
+        },
+        "invalid_conditions": [
+          "F0 \u003c= 0 is invalid for most commodities"
+        ]
+      },
+      "S0": {
+        "precise_description": "The current spot price of the underlying commodity, used as the base price in the cost-of-carry formula. This is the price at which the arbitrageur would purchase the physical commodity for storage.",
+        "canonical_names": [
+          "spot price",
+          "current spot price",
+          "S₀"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the futures price",
+          "not a historical spot price",
+          "not the delivery price",
+          "not the strike price of an option"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Depends on the underlying commodity"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Extreme commodity prices"
+        },
+        "invalid_conditions": [
+          "S0 \u003c= 0 is invalid as commodity prices must be positive"
+        ]
+      },
+      "T": {
+        "precise_description": "Time to maturity of the futures contract in years. This determines the period over which carrying costs (financing and storage) accrue and convenience yield is earned. Identical to the T parameter in cost_of_carry_futures_price.",
+        "canonical_names": [
+          "time to maturity",
+          "time to expiration",
+          "T"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the storage period if different from futures maturity",
+          "not expressed in days or months",
+          "not the time since trade inception"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 5,
+          "note": "Most commodity futures mature within 5 years"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 10,
+          "note": "Long-dated commodity forwards"
+        },
+        "invalid_conditions": [
+          "T \u003c 0 is invalid"
+        ]
+      },
+      "r": {
+        "precise_description": "The continuously compounded risk-free interest rate per annum, representing the financing cost of purchasing and holding the physical commodity. Same definition as in cost_of_carry_futures_price.",
+        "canonical_names": [
+          "risk-free rate",
+          "continuously compounded risk-free rate",
+          "r"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not a discretely compounded rate",
+          "not the storage cost rate",
+          "not the convenience yield",
+          "not the commodity's expected return"
+        ],
+        "valid_range": {
+          "min": -0.02,
+          "max": 0.15,
+          "note": "Typical risk-free rates"
+        },
+        "edge_range": {
+          "min": -0.05,
+          "max": 0.3,
+          "note": "Extreme monetary policy environments"
+        },
+        "invalid_conditions": [
+          "NaN values"
+        ]
+      },
+      "u": {
+        "precise_description": "The storage cost rate expressed as a continuously compounded annual rate proportional to the commodity's spot price. Includes warehousing, insurance, and physical maintenance costs. Same definition as in cost_of_carry_futures_price.",
+        "canonical_names": [
+          "storage cost rate",
+          "proportional storage cost",
+          "u"
+        ],
+        "source_type": "derived_from_convention",
+        "economic_type": "rate",
+        "is_not": [
+          "not an absolute dollar cost per unit",
+          "not the convenience yield",
+          "not the risk-free rate",
+          "not a one-time fee"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.2,
+          "note": "Typically 0-20% per annum"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 0.5,
+          "note": "Very bulky or perishable commodities"
+        },
+        "invalid_conditions": [
+          "u \u003c 0 is economically invalid"
+        ]
+      },
+      "y": {
+        "precise_description": "The convenience yield expressed as a continuously compounded annual rate, reflecting the benefit of holding the physical commodity. Same definition as in cost_of_carry_futures_price. A higher convenience yield lowers the theoretical futures price, making it harder for the observed price to exceed the theoretical (i.e., harder to find arbitrage).",
+        "canonical_names": [
+          "convenience yield",
+          "convenience yield rate",
+          "y"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not the dividend yield",
+          "not the storage cost",
+          "not the risk-free rate",
+          "not the basis directly"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 0.3,
+          "note": "Typically non-negative"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1,
+          "note": "Extreme supply shortages"
+        },
+        "invalid_conditions": [
+          "Negative convenience yield is theoretically unusual"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The theoretical price is computed identically to cost_of_carry_futures_price: theoretical = S0 * exp((r + u - y) * T). This function is a consumer of that calculation.",
+        "binding": "hard",
+        "variables_bound": [
+          "S0",
+          "r",
+          "u",
+          "y",
+          "T"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "The arbitrage detection only flags F0 \u003e theoretical (cash-and-carry arbitrage: buy spot, store, sell futures). It does not flag reverse cash-and-carry arbitrage (F0 \u003c theoretical), which would require short-selling the physical commodity—often infeasible for commodities.",
+        "binding": "hard",
+        "variables_bound": [
+          "F0"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Arbitrage profit is computed as F0 - theoretical. In practice, transaction costs, bid-ask spreads, and storage capacity constraints create a no-arbitrage band around the theoretical price.",
+        "binding": "soft",
+        "variables_bound": [
+          "F0",
+          "S0",
+          "r",
+          "u",
+          "y",
+          "T"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Applies only to storable commodities where physical purchase, storage, and delivery against the futures contract is feasible.",
+        "binding": "hard",
+        "variables_bound": [
+          "S0",
+          "u"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When F0 exactly equals the theoretical price, arbitrage_profit = 0 and arbitrage_exists = False (strict inequality required).",
+      "When T = 0, theoretical = S0, so arbitrage exists if and only if F0 \u003e S0.",
+      "When convenience yield y is very high, the theoretical price is low, making arbitrage more likely to be flagged.",
+      "When all rates are zero and T \u003e 0, theoretical = S0, reducing to a simple spot-futures comparison."
+    ]
+  },
+  {
+    "function_name": "tail_hedge_payoff",
+    "function_context": "Computes the net payoff of a tail hedge position implemented via a long protective put option, calculated as max(K − S_T, 0) − premium, representing the insurance-like payoff in extreme downside scenarios minus the cost of protection.",
+    "params": {
+      "K": {
+        "precise_description": "The strike price of the protective put option used as the tail hedge. This is typically set deep out-of-the-money (well below the current asset price) to provide protection only against extreme downside moves (tail events). The put pays off when S_T falls below K.",
+        "canonical_names": [
+          "strike price",
+          "exercise price",
+          "K"
+        ],
+        "source_type": "contractual",
+        "economic_type": "price",
+        "is_not": [
+          "not the current asset price",
+          "not the premium paid for the option",
+          "not the barrier level of a barrier option",
+          "not the futures price"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "Depends on the underlying asset; for tail hedges, typically 10-30% below current price"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Very high-priced underlyings"
+        },
+        "invalid_conditions": [
+          "K \u003c 0 is invalid as strike prices must be non-negative"
+        ]
+      },
+      "S_T": {
+        "precise_description": "The price of the underlying asset at expiration of the put option, or the asset price in a stress/tail scenario. This can be a scalar or an array (the implementation uses np.maximum, supporting vectorized computation). When S_T \u003c K, the put is in-the-money and provides a payoff.",
+        "canonical_names": [
+          "terminal asset price",
+          "asset price at expiration",
+          "S_T",
+          "spot price at maturity"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the current asset price (it is the price at expiration or in a stress scenario)",
+          "not the strike price",
+          "not the premium",
+          "not the futures price at expiration"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100000,
+          "note": "Asset prices at expiration; for tail scenarios, typically well below current levels"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000,
+          "note": "Can be zero in extreme default/bankruptcy scenarios"
+        },
+        "invalid_conditions": [
+          "S_T \u003c 0 is invalid for most assets"
+        ]
+      },
+      "position": {
+        "precise_description": "A string indicating the type of tail hedge position. Currently only 'long_put' is meaningfully implemented (both branches of the if/else produce the same calculation). This parameter is a placeholder for potential future extension to other tail hedge structures (e.g., put spreads, futures-based hedges).",
+        "canonical_names": [
+          "position type",
+          "hedge type",
+          "tail hedge instrument"
+        ],
+        "source_type": "assumed",
+        "economic_type": "indicator",
+        "is_not": [
+          "not a numerical position size",
+          "not the number of contracts",
+          "not a long/short equity indicator",
+          "not the delta of the position"
+        ],
+        "valid_range": {
+          "note": "String value; default is 'long_put'"
+        },
+        "edge_range": {
+          "note": "Any string is accepted but both branches compute identically"
+        },
+        "invalid_conditions": [
+          "Non-string types may cause unexpected behavior though the current implementation handles any value"
+        ]
+      },
+      "premium": {
+        "precise_description": "The premium (cost) paid upfront to purchase the protective put option, expressed in the same currency units per unit as the strike and asset prices. This is subtracted from the gross payoff to yield the net payoff. For deep OTM puts used as tail hedges, the premium is typically small relative to the strike price.",
+        "canonical_names": [
+          "option premium",
+          "put premium",
+          "hedge cost",
+          "premium paid"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the intrinsic value of the option",
+          "not the time value component alone",
+          "not the margin requirement",
+          "not the strike price"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 10000,
+          "note": "Premium is non-negative; for deep OTM puts, typically a small fraction of the strike"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50000,
+          "note": "Very expensive puts on high-priced or high-volatility underlyings"
+        },
+        "invalid_conditions": [
+          "Negative premium is invalid for a long option position (you pay to buy)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The maximum loss on a long put tail hedge is the premium paid (occurs when S_T \u003e= K). The maximum gain is K − premium (occurs when S_T = 0).",
+        "binding": "hard",
+        "variables_bound": [
+          "K",
+          "S_T",
+          "premium"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The payoff is computed per unit of the underlying. To get total portfolio-level payoff, multiply by the number of contracts and contract multiplier.",
+        "binding": "soft",
+        "variables_bound": [
+          "K",
+          "S_T",
+          "premium"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "The current implementation computes the same payoff regardless of the 'position' parameter value. Both branches execute max(K - S_T, 0) - premium, which is the long put payoff.",
+        "binding": "hard",
+        "variables_bound": [
+          "position"
+        ]
+      },
+      {
+        "type": "regime",
+        "constraint": "Tail hedges are designed for extreme downside protection. The strike K is typically set at a level corresponding to a tail event (e.g., 2-3 standard deviations below current price, or a specific VaR/CVaR threshold).",
+        "binding": "soft",
+        "variables_bound": [
+          "K",
+          "S_T"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When S_T \u003e= K, the put expires worthless and the net payoff is −premium (the cost of insurance).",
+      "When S_T = 0, the net payoff is K − premium (maximum possible payoff).",
+      "When S_T = K, the put is at-the-money and the net payoff is −premium.",
+      "When premium = 0 (free insurance), the payoff is always non-negative: max(K − S_T, 0).",
+      "When K = 0, the payoff is always −premium (the put can never be in-the-money).",
+      "S_T can be an array (numpy), in which case the function returns an array of payoffs."
+    ]
+  },
+  {
+    "function_name": "backwardation_slope",
+    "function_context": "Computes the backwardation slope of a commodity futures term structure as 1 − F_long/F_short, where a positive value indicates backwardation (near-term futures priced higher than longer-dated) and a negative value indicates contango.",
+    "params": {
+      "futures_long": {
+        "precise_description": "The price of the longer-dated (more distant maturity) futures contract in the term structure pair being compared. In a backwardated market, this price is lower than the shorter-dated contract price, producing a positive slope value.",
+        "canonical_names": [
+          "long-dated futures price",
+          "deferred futures price",
+          "far-month futures price",
+          "F_long"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the shorter-dated futures price",
+          "not the spot price",
+          "not a long position in futures (it refers to maturity, not direction)",
+          "not the theoretical futures price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Depends on the underlying commodity"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Extreme commodity prices"
+        },
+        "invalid_conditions": [
+          "futures_long \u003c= 0 is invalid for most commodities"
+        ]
+      },
+      "futures_short": {
+        "precise_description": "The price of the shorter-dated (nearer maturity) futures contract in the term structure pair being compared. This serves as the denominator and reference price. In a backwardated market, this price is higher than the longer-dated contract. Must be non-zero to avoid division by zero.",
+        "canonical_names": [
+          "short-dated futures price",
+          "nearby futures price",
+          "front-month futures price",
+          "F_short"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not the longer-dated futures price",
+          "not a short position in futures (it refers to maturity, not direction)",
+          "not the spot price (though the front-month is often used as a proxy)",
+          "not the theoretical futures price"
+        ],
+        "valid_range": {
+          "min": 0.01,
+          "max": 100000,
+          "note": "Depends on the underlying commodity"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Extreme commodity prices"
+        },
+        "invalid_conditions": [
+          "futures_short = 0 causes division by zero",
+          "futures_short \u003c 0 is invalid for most commodities"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Backwardation slope \u003e 0 indicates backwardation (F_long \u003c F_short); slope \u003c 0 indicates contango (F_long \u003e F_short); slope = 0 indicates a flat term structure.",
+        "binding": "hard",
+        "variables_bound": [
+          "futures_long",
+          "futures_short"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The slope is bounded: if both prices are positive, the slope is strictly less than 1 (since F_long/F_short \u003e 0). The slope can be arbitrarily negative if F_long \u003e\u003e F_short (steep contango).",
+        "binding": "hard",
+        "variables_bound": [
+          "futures_long",
+          "futures_short"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "This is a simple two-point slope measure. For a full term structure analysis, multiple contract maturities should be compared. The measure does not normalize by the time difference between the two contract maturities.",
+        "binding": "soft",
+        "variables_bound": [
+          "futures_long",
+          "futures_short"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "Most commonly applied to commodity futures (crude oil, natural gas, metals) where backwardation and contango are key term structure features driven by convenience yields and storage economics.",
+        "binding": "soft",
+        "variables_bound": [
+          "futures_long",
+          "futures_short"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "When futures_long = futures_short, the slope is exactly 0 (flat term structure).",
+      "When futures_long = 0, the slope is exactly 1.0 (maximum backwardation, deferred contract worthless).",
+      "When futures_short approaches 0, the ratio F_long/F_short approaches infinity, and the slope approaches negative infinity.",
+      "When both prices are equal and positive, the result is 0.",
+      "The measure is not annualized; comparing slopes across different tenor pairs requires normalization by the time gap."
+    ]
+  }
+]

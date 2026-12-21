@@ -1,0 +1,758 @@
+[
+  {
+    "function_name": "drawdown_duration",
+    "function_context": "Computes the duration of each drawdown episode by counting consecutive periods where the portfolio value remains strictly below its running peak (maximum accumulate), returning a list of integer durations for each completed or ongoing drawdown episode.",
+    "params": {
+      "values": {
+        "precise_description": "A time-ordered array or Series of portfolio values (e.g., cumulative wealth index, NAV, or price levels). These are absolute levels, not periodic returns. The running peak is computed via np.maximum.accumulate, and a drawdown period is any stretch where the current value is strictly less than the running peak.",
+        "canonical_names": [
+          "portfolio value series",
+          "cumulative wealth index",
+          "NAV series"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "price",
+        "is_not": [
+          "not periodic returns (simple or log); these are cumulative price/wealth levels",
+          "not drawdown percentages; these are raw portfolio values from which drawdowns are inferred",
+          "not excess returns over a benchmark",
+          "not cumulative return series starting at 0 (these should be absolute levels, typically starting at an initial investment value)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Portfolio values are typically positive; negative values would be economically meaningless for a wealth index"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000000000,
+          "note": "Very small values near zero could represent near-total loss scenarios"
+        },
+        "invalid_conditions": [
+          "Empty array",
+          "Array with NaN values",
+          "Array with negative values (wealth cannot be negative)",
+          "Single element (no drawdown can be measured)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "convention",
+        "constraint": "Drawdown is defined as values strictly below the running peak (values \u003c peak), so a value exactly equal to the peak is NOT considered in drawdown. This means a flat portfolio at its peak has zero drawdown duration.",
+        "binding": "hard",
+        "variables_bound": [
+          "values"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "The running peak is computed as np.maximum.accumulate, which is monotonically non-decreasing. Once a new high is set, the peak never decreases.",
+        "binding": "hard",
+        "variables_bound": [
+          "values"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "If the series ends while still in drawdown (i.e., the portfolio never recovers to its peak), the ongoing drawdown duration is still appended to the result list. This means the last duration may represent an incomplete/unrecovered drawdown.",
+        "binding": "hard",
+        "variables_bound": [
+          "values"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If the portfolio values are monotonically increasing, no drawdown occurs and the function returns an empty list.",
+      "If the portfolio is always below its first value after the first observation, a single drawdown duration equal to len(values)-1 is returned.",
+      "A single-element array returns an empty list since no drawdown can be detected.",
+      "Constant values (all equal) return an empty list since values are never strictly below the peak."
+    ]
+  },
+  {
+    "function_name": "maximum_drawdown",
+    "function_context": "Computes the maximum drawdown as the largest peak-to-trough percentage decline in the cumulative return series, expressed as a negative number (e.g., -0.20 for a 20% drawdown), by first converting periodic returns to a cumulative wealth index via np.cumprod(1 + returns).",
+    "params": {
+      "returns": {
+        "precise_description": "A time-ordered array of periodic simple (arithmetic) returns, where each element represents the fractional gain or loss for that period (e.g., 0.02 for a 2% gain, -0.03 for a 3% loss). These are compounded multiplicatively via np.cumprod(1 + returns) to form a cumulative wealth index from which the drawdown is measured.",
+        "canonical_names": [
+          "periodic simple returns",
+          "arithmetic returns",
+          "holding period returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not log/continuously compounded returns (the function uses 1+r multiplicative compounding)",
+          "not cumulative returns or a wealth index (the function constructs the wealth index internally)",
+          "not portfolio absolute values or NAV levels",
+          "not excess returns over a benchmark or risk-free rate"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Returns below -1 would imply negative wealth; upper bound accommodates extreme positive returns"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Near -1 returns represent near-total loss in a single period; very large positive returns are rare but possible"
+        },
+        "invalid_conditions": [
+          "Any return \u003c= -1.0 would make cumulative wealth zero or negative, breaking the drawdown calculation",
+          "Empty array",
+          "Array containing NaN or Inf values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The cumulative wealth index starts at (1 + returns[0]), not at 1.0. The running maximum is computed from this index. Drawdown is computed as (cumulative - running_max) / running_max, which is always \u003c= 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "Maximum drawdown is returned as a negative number (or zero if no drawdown occurs). Many practitioners report MDD as a positive number; downstream consumers like calmar_ratio, recovery_factor, and sterling_ratio must handle the sign convention appropriately.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "All returns must be strictly greater than -1.0 to ensure the cumulative product remains positive. A return of exactly -1.0 would zero out the wealth index.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are non-negative, the cumulative wealth is monotonically non-decreasing and maximum drawdown is 0.0.",
+      "A single return of -0.99 would produce a drawdown of -0.99 (99% loss).",
+      "If the first return is negative, the drawdown begins immediately since the running max starts at (1 + returns[0]) which equals the cumulative value at that point — actually the running max at index 0 equals cumulative at index 0, so drawdown at index 0 is always 0.",
+      "A single-element array always returns 0.0 since the only drawdown value is (cum[0] - cum[0])/cum[0] = 0."
+    ]
+  },
+  {
+    "function_name": "internal_rate_of_return_since_inception",
+    "function_context": "Computes the internal rate of return (IRR) since inception by constructing a cash flow vector consisting of the negative initial market value, interim cash flows, and the ending market value, then solving for the discount rate that sets the NPV of this vector to zero using numpy_financial's IRR solver.",
+    "params": {
+      "cash_flow_times": {
+        "precise_description": "An array of times (in years from inception) at which each interim cash flow occurs. Although the parameter is accepted, the implementation only uses the last element to determine T and does NOT actually use the timing information for discounting — instead, npf.irr treats all cash flows as equally spaced periods. This is a design inconsistency: the times are effectively ignored in the IRR calculation.",
+        "canonical_names": [
+          "cash flow timing",
+          "cash flow dates"
+        ],
+        "source_type": "temporal",
+        "economic_type": "time",
+        "is_not": [
+          "not the total investment horizon (that is derived from the last element)",
+          "not period indices (these are stated as years, though the IRR function treats them as period indices)",
+          "not discount factors or present value weights"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 100,
+          "note": "Years from inception; typically 0 to a few decades"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 50,
+          "note": "Very long horizons are unusual but valid"
+        },
+        "invalid_conditions": [
+          "Negative time values",
+          "Non-monotonically increasing times",
+          "Empty array combined with no cash flows"
+        ]
+      },
+      "cash_flows": {
+        "precise_description": "An array of interim cash flows occurring between inception and the end of the measurement period. Positive values represent inflows to the portfolio (contributions), and negative values represent outflows (withdrawals). These are placed between the initial outlay (-market_value_start) and the terminal value (market_value_end) in the IRR cash flow vector.",
+        "canonical_names": [
+          "interim cash flows",
+          "external cash flows",
+          "contributions and withdrawals"
+        ],
+        "source_type": "contractual",
+        "economic_type": "currency",
+        "is_not": [
+          "not the initial investment (that is market_value_start)",
+          "not the terminal portfolio value (that is market_value_end)",
+          "not returns or rates of return",
+          "not net asset values"
+        ],
+        "valid_range": {
+          "min": -1000000000000,
+          "max": 1000000000000,
+          "note": "Can be positive (contributions) or negative (withdrawals)"
+        },
+        "edge_range": {
+          "min": -10000000000,
+          "max": 10000000000,
+          "note": "Very large institutional flows"
+        },
+        "invalid_conditions": [
+          "NaN or Inf values"
+        ]
+      },
+      "market_value_end": {
+        "precise_description": "The market value of the portfolio at the end of the measurement period. This is treated as the final positive cash flow (terminal inflow) in the IRR calculation, representing the liquidation value or ending NAV of the portfolio.",
+        "canonical_names": [
+          "ending market value",
+          "terminal portfolio value",
+          "ending NAV"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the beginning market value (that is market_value_start)",
+          "not a return or rate",
+          "not the net profit (which would be market_value_end - market_value_start - net cash flows)"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Portfolio ending value; typically non-negative"
+        },
+        "edge_range": {
+          "min": 0,
+          "max": 1000000000000,
+          "note": "Zero would indicate total loss"
+        },
+        "invalid_conditions": [
+          "Negative values (portfolio value cannot be negative in standard contexts)",
+          "NaN"
+        ]
+      },
+      "market_value_start": {
+        "precise_description": "The market value of the portfolio at inception (time zero). This is entered as a negative cash flow (-market_value_start) at the beginning of the IRR cash flow vector, representing the initial investment outlay from the investor's perspective.",
+        "canonical_names": [
+          "beginning market value",
+          "initial portfolio value",
+          "inception NAV"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "currency",
+        "is_not": [
+          "not the ending market value",
+          "not a cash contribution during the period (those are in cash_flows)",
+          "not a return or rate"
+        ],
+        "valid_range": {
+          "min": 0,
+          "max": 1000000000000000,
+          "note": "Initial investment; must be positive for a meaningful IRR calculation"
+        },
+        "edge_range": {
+          "min": 0.01,
+          "max": 1000000000000,
+          "note": "Very small starting values are unusual but valid"
+        },
+        "invalid_conditions": [
+          "Zero (division by zero in IRR context or degenerate problem)",
+          "Negative values",
+          "NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "The npf.irr function assumes equally spaced cash flows and solves for r such that sum(CF_t / (1+r)^t) = 0. Despite accepting cash_flow_times, the implementation does NOT use irregular timing — all cash flows are treated as occurring at consecutive integer periods. This means the IRR is a per-period rate, not necessarily annualized.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flow_times",
+          "cash_flows",
+          "market_value_start",
+          "market_value_end"
+        ]
+      },
+      {
+        "type": "precondition",
+        "constraint": "For npf.irr to converge, the cash flow series must have at least one sign change. Since market_value_start is negated and market_value_end is positive, this is typically satisfied unless interim cash flows dominate.",
+        "binding": "hard",
+        "variables_bound": [
+          "cash_flows",
+          "market_value_start",
+          "market_value_end"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The IRR convention follows the CFA Institute's money-weighted return methodology, where the investor's perspective treats the initial investment as an outflow and the terminal value as an inflow.",
+        "binding": "hard",
+        "variables_bound": [
+          "market_value_start",
+          "market_value_end"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If cash_flows is empty, the IRR is computed from just [-market_value_start, market_value_end], yielding (market_value_end / market_value_start) - 1.",
+      "If market_value_end equals market_value_start and there are no interim cash flows, IRR is 0.",
+      "npf.irr may return NaN if it fails to converge or if multiple real roots exist.",
+      "If market_value_start is 0, the initial cash flow is 0 and the IRR problem is degenerate."
+    ]
+  },
+  {
+    "function_name": "log_return",
+    "function_context": "Computes the continuously compounded (logarithmic) return series from a price series, where each log return is ln(P_t / P_{t-1}), producing an array of length n-1 from n prices.",
+    "params": {
+      "prices": {
+        "precise_description": "A time-ordered array of asset prices (e.g., closing prices, NAV, or any positive price series). Each element P_t represents the price at time t. The function computes ln(P_t / P_{t-1}) for consecutive pairs, so prices must be strictly positive to avoid undefined logarithms. This is the raw price series, not adjusted returns.",
+        "canonical_names": [
+          "price series",
+          "asset prices",
+          "closing prices"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "price",
+        "is_not": [
+          "not simple/arithmetic returns (those are (P_t - P_{t-1}) / P_{t-1})",
+          "not cumulative returns or a wealth index starting at 1",
+          "not log prices (the function takes the log of price ratios, not differences of log prices — though mathematically equivalent)",
+          "not excess returns over a risk-free rate"
+        ],
+        "valid_range": {
+          "min": 0.0001,
+          "max": 100000000,
+          "note": "Prices must be strictly positive for the logarithm to be defined"
+        },
+        "edge_range": {
+          "min": 0.001,
+          "max": 1000000,
+          "note": "Penny stocks or very high-priced assets"
+        },
+        "invalid_conditions": [
+          "Any price \u003c= 0 (log of non-positive number is undefined)",
+          "NaN or Inf values",
+          "Array with fewer than 2 elements (cannot compute any return)",
+          "Empty array"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Log returns are additive over time: the sum of consecutive log returns equals the log return over the combined period. This is a key property distinguishing log returns from simple returns, as noted in standard quantitative finance texts.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "mathematical",
+        "constraint": "All prices must be strictly positive. If any price is zero or negative, np.log will produce -inf or NaN, which propagates through the output array.",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "The output array has length len(prices) - 1. The first return corresponds to the transition from prices[0] to prices[1].",
+        "binding": "hard",
+        "variables_bound": [
+          "prices"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If two consecutive prices are equal, the log return is exactly 0.0.",
+      "If a price drops to near zero, the log return approaches negative infinity.",
+      "If prices double (P_t = 2 * P_{t-1}), the log return is ln(2) ≈ 0.693, which differs from the simple return of 1.0 (100%).",
+      "A two-element price array returns a single-element return array."
+    ]
+  },
+  {
+    "function_name": "profit_factor",
+    "function_context": "Computes the profit factor as the ratio of the sum of all positive returns (gross profits) to the absolute value of the sum of all negative returns (gross losses), using the quantstats library implementation, where a value greater than 1 indicates a net profitable strategy.",
+    "params": {
+      "returns": {
+        "precise_description": "A time series of periodic returns (e.g., daily, monthly) representing the gain or loss of a trading strategy or portfolio in each period. Positive values represent profitable periods and negative values represent losing periods. The function separates these into gross profits (sum of positives) and gross losses (absolute sum of negatives) to compute their ratio.",
+        "canonical_names": [
+          "periodic returns",
+          "strategy returns",
+          "trading returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not absolute P\u0026L in currency terms (though the ratio would be the same if consistently denominated)",
+          "not cumulative returns or a wealth index",
+          "not excess returns over a benchmark (this measures raw strategy profitability)",
+          "not individual trade returns (these are periodic time-series returns)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 10,
+          "note": "Standard periodic returns; -1 represents total loss in a period"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 5,
+          "note": "Extreme single-period returns"
+        },
+        "invalid_conditions": [
+          "Empty series",
+          "All NaN values",
+          "Series with no negative returns (denominator is zero, profit factor is undefined/infinite)",
+          "Series with no positive returns (numerator is zero, profit factor is 0)"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Profit factor = sum(returns[returns \u003e 0]) / abs(sum(returns[returns \u003c 0])). If there are no losing periods, the denominator is zero and the result is undefined (typically inf). If there are no winning periods, the result is 0.",
+        "binding": "hard",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A profit factor of exactly 1.0 means gross profits equal gross losses (breakeven before transaction costs). Values above 1 indicate profitability; values below 1 indicate net losses.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      },
+      {
+        "type": "instrument_scope",
+        "constraint": "This metric is most commonly used in evaluating systematic trading strategies and is a standard metric in trading system development, as described in trading performance literature.",
+        "binding": "soft",
+        "variables_bound": [
+          "returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If all returns are positive, the denominator is zero and the profit factor is infinity (or NaN depending on quantstats implementation).",
+      "If all returns are negative, the numerator is zero and the profit factor is 0.",
+      "If all returns are zero, both numerator and denominator are zero, resulting in NaN.",
+      "A single positive and single negative return of equal magnitude yields a profit factor of 1.0."
+    ]
+  },
+  {
+    "function_name": "recovery_factor",
+    "function_context": "Computes the recovery factor as the ratio of net profit to the absolute value of maximum drawdown, measuring how many times the strategy's cumulative profit exceeds its worst peak-to-trough decline.",
+    "params": {
+      "maximum_drawdown": {
+        "precise_description": "The maximum drawdown experienced during the measurement period, representing the largest peak-to-trough decline. The implementation takes abs(maximum_drawdown), so this parameter can be passed as either a negative number (as returned by the maximum_drawdown function, e.g., -0.20) or a positive number (e.g., 0.20). It is the output of the maximum_drawdown function in this codebase.",
+        "canonical_names": [
+          "maximum drawdown",
+          "max drawdown",
+          "MDD"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "ratio",
+        "is_not": [
+          "not the current drawdown (which may not be the maximum)",
+          "not the average drawdown or pain index",
+          "not a drawdown duration (which is measured in time periods)",
+          "not a dollar-denominated loss (this is typically a percentage or ratio)"
+        ],
+        "valid_range": {
+          "min": -1,
+          "max": 1,
+          "note": "If negative (convention from maximum_drawdown function), ranges from -1 to 0; if positive, ranges from 0 to 1"
+        },
+        "edge_range": {
+          "min": -0.99,
+          "max": 0.99,
+          "note": "Near-total drawdowns approaching 100%"
+        },
+        "invalid_conditions": [
+          "Exactly zero (division by zero)",
+          "NaN"
+        ]
+      },
+      "net_profit": {
+        "precise_description": "The total net profit from the strategy or portfolio over the entire measurement period. This is typically the cumulative return or total P\u0026L expressed in the same units/scale as the maximum drawdown. For the ratio to be meaningful, if maximum_drawdown is expressed as a percentage, net_profit should also be a percentage (e.g., total cumulative return).",
+        "canonical_names": [
+          "net profit",
+          "total return",
+          "cumulative profit"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not a single-period return (this is the total cumulative profit over the entire period)",
+          "not gross profit (before costs); it is net of all costs",
+          "not the ending portfolio value (it is the gain, not the level)",
+          "not annualized return"
+        ],
+        "valid_range": {
+          "min": -10,
+          "max": 100,
+          "note": "Can be negative if the strategy lost money overall; expressed as a decimal ratio or absolute amount"
+        },
+        "edge_range": {
+          "min": -1,
+          "max": 50,
+          "note": "Extreme cumulative returns over long periods"
+        },
+        "invalid_conditions": [
+          "NaN"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Recovery factor = net_profit / abs(maximum_drawdown). The abs() ensures the denominator is positive regardless of the sign convention used for maximum_drawdown.",
+        "binding": "hard",
+        "variables_bound": [
+          "net_profit",
+          "maximum_drawdown"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Both net_profit and maximum_drawdown should be expressed in consistent units — either both as decimal ratios (percentages) or both in currency terms. Mixing units produces a meaningless ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "net_profit",
+          "maximum_drawdown"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A recovery factor greater than 1 means the strategy earned more than its worst drawdown. Higher values indicate better risk-adjusted performance. Negative values indicate the strategy lost money overall.",
+        "binding": "soft",
+        "variables_bound": [
+          "net_profit",
+          "maximum_drawdown"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If maximum_drawdown is 0 (no drawdown ever occurred), division by zero occurs, returning inf or raising an error.",
+      "If net_profit is 0, the recovery factor is 0 regardless of drawdown.",
+      "If net_profit is negative (overall loss), the recovery factor is negative, indicating the strategy did not recover from losses.",
+      "If maximum_drawdown is very small (near zero), the recovery factor can be extremely large, which may be misleading."
+    ]
+  },
+  {
+    "function_name": "batting_average",
+    "function_context": "Computes the batting average (hit rate) as the fraction of periods in which the portfolio's return exceeded the benchmark's return, equivalent to the proportion of positive active returns.",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "A time-ordered array of benchmark returns for each period, aligned one-to-one with portfolio_returns. Each element represents the benchmark's return for that specific period (e.g., S\u0026P 500 daily return). The active return is computed as portfolio_returns - benchmark_returns, and periods where this difference is strictly positive count as 'hits'.",
+        "canonical_names": [
+          "benchmark returns",
+          "index returns",
+          "market returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not the risk-free rate (which would be used for Sharpe ratio calculations)",
+          "not cumulative benchmark returns",
+          "not benchmark prices or index levels",
+          "not a single scalar benchmark return (this is a time series)"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily or monthly benchmark returns"
+        },
+        "edge_range": {
+          "min": -0.9,
+          "max": 1,
+          "note": "Extreme market moves"
+        },
+        "invalid_conditions": [
+          "Different length than portfolio_returns",
+          "Empty array",
+          "All NaN values"
+        ]
+      },
+      "portfolio_returns": {
+        "precise_description": "A time-ordered array of portfolio returns for each period, aligned one-to-one with benchmark_returns. Each element represents the portfolio's return for that specific period. The function counts how many periods have portfolio_returns[t] \u003e benchmark_returns[t] and divides by the total number of periods.",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "manager returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not active returns (the function computes active returns internally as portfolio - benchmark)",
+          "not cumulative portfolio returns",
+          "not portfolio NAV or price levels",
+          "not risk-adjusted returns"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily or monthly portfolio returns"
+        },
+        "edge_range": {
+          "min": -0.9,
+          "max": 2,
+          "note": "Extreme portfolio returns, e.g., leveraged strategies"
+        },
+        "invalid_conditions": [
+          "Different length than benchmark_returns",
+          "Empty array",
+          "All NaN values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Batting average = count(portfolio_returns - benchmark_returns \u003e 0) / len(active). Periods where active return is exactly zero are NOT counted as outperformance (strict inequality \u003e 0).",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Both arrays must be of equal length and time-aligned. Each index i must correspond to the same time period for both portfolio and benchmark.",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A batting average of 0.5 means the portfolio outperformed the benchmark in exactly half the periods. In practice, a batting average above 0.5 is considered evidence of manager skill, though statistical significance depends on the number of periods.",
+        "binding": "soft",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If portfolio always outperforms benchmark, batting average is 1.0.",
+      "If portfolio never outperforms benchmark, batting average is 0.0.",
+      "If portfolio returns exactly equal benchmark returns in every period, batting average is 0.0 (strict inequality).",
+      "Division by zero if both arrays are empty (len(active) = 0).",
+      "NaN values in either array propagate: NaN \u003e 0 is False, so NaN periods count as non-outperformance."
+    ]
+  },
+  {
+    "function_name": "downside_capture",
+    "function_context": "Computes the downside capture ratio as the average portfolio return during periods when the benchmark return is negative, divided by the average benchmark return during those same periods, measuring how much of the benchmark's downside the portfolio participates in.",
+    "params": {
+      "benchmark_returns": {
+        "precise_description": "A time-ordered array of benchmark returns for each period. The function identifies 'down market' periods as those where benchmark_returns \u003c 0 (strictly negative). Only these periods are used to compute the downside capture ratio. The average benchmark return in down periods forms the denominator of the ratio.",
+        "canonical_names": [
+          "benchmark returns",
+          "index returns",
+          "market returns"
+        ],
+        "source_type": "market_observable",
+        "economic_type": "rate",
+        "is_not": [
+          "not portfolio returns (those are the numerator component)",
+          "not cumulative benchmark returns or index levels",
+          "not the risk-free rate",
+          "not upside benchmark returns (only negative periods are selected)"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily or monthly benchmark returns"
+        },
+        "edge_range": {
+          "min": -0.9,
+          "max": 1,
+          "note": "Extreme market moves; only negative values matter for this function"
+        },
+        "invalid_conditions": [
+          "Different length than portfolio_returns",
+          "Empty array",
+          "All NaN values"
+        ]
+      },
+      "portfolio_returns": {
+        "precise_description": "A time-ordered array of portfolio returns for each period, aligned one-to-one with benchmark_returns. The function computes the average of portfolio_returns only during periods when the benchmark return is negative. This average forms the numerator of the downside capture ratio.",
+        "canonical_names": [
+          "portfolio returns",
+          "fund returns",
+          "manager returns"
+        ],
+        "source_type": "derived_from_model",
+        "economic_type": "rate",
+        "is_not": [
+          "not benchmark returns (those define which periods are 'down')",
+          "not active returns or alpha",
+          "not cumulative portfolio returns",
+          "not downside deviation or semi-variance"
+        ],
+        "valid_range": {
+          "min": -0.5,
+          "max": 0.5,
+          "note": "Typical daily or monthly portfolio returns"
+        },
+        "edge_range": {
+          "min": -0.9,
+          "max": 2,
+          "note": "Portfolio may have positive returns even in down markets"
+        },
+        "invalid_conditions": [
+          "Different length than benchmark_returns",
+          "Empty array",
+          "All NaN values"
+        ]
+      }
+    },
+    "implicit_constraints": [
+      {
+        "type": "mathematical",
+        "constraint": "Downside capture = mean(portfolio_returns[benchmark_returns \u003c 0]) / mean(benchmark_returns[benchmark_returns \u003c 0]). The denominator is always negative (average of negative numbers), so a positive portfolio average in down markets yields a negative capture ratio.",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "A downside capture ratio less than 1.0 is desirable, indicating the portfolio loses less than the benchmark in down markets. A ratio greater than 1.0 means the portfolio amplifies benchmark losses. A negative ratio means the portfolio gains when the benchmark loses.",
+        "binding": "soft",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "joint_parameter",
+        "constraint": "Both arrays must be of equal length and time-aligned. The down-market filter is applied based on benchmark_returns \u003c 0 (strictly negative; zero benchmark returns are excluded from down markets).",
+        "binding": "hard",
+        "variables_bound": [
+          "portfolio_returns",
+          "benchmark_returns"
+        ]
+      },
+      {
+        "type": "convention",
+        "constraint": "If there are no down-market periods (all benchmark returns \u003e= 0), the function returns NaN since the downside capture ratio is undefined.",
+        "binding": "hard",
+        "variables_bound": [
+          "benchmark_returns"
+        ]
+      }
+    ],
+    "edge_case_behavior": [
+      "If no benchmark returns are negative, the function returns NaN (no down markets to measure).",
+      "If the portfolio has zero average return in down markets, the downside capture ratio is 0.0 (perfect downside protection).",
+      "If the portfolio's average return in down markets equals the benchmark's average, the ratio is 1.0 (full participation in downside).",
+      "If the portfolio gains on average when the benchmark loses, the ratio is negative (indicating inverse/hedged behavior).",
+      "A single down-market period makes the ratio equal to portfolio_return / benchmark_return for that one period."
+    ]
+  }
+]

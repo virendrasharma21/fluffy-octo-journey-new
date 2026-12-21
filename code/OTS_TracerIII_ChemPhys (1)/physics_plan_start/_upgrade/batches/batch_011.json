@@ -1,0 +1,114 @@
+{
+ "batch_id": 11,
+ "domain": "Condensed Matter Physics",
+ "functions": [
+  {
+   "name": "anomalous_hall_conductivity_intrinsic",
+   "severity": 5,
+   "classification": "BOTH",
+   "calculus_kind": "integral",
+   "problem": "Takes sigma_xy_berry (the already-evaluated Berry-curvature Brillouin-zone integral) as input and returns it unchanged — a pure passthrough. The intrinsic anomalous Hall conductivity is DEFINED by integrating the Berry curvature of occupied bands over the BZ; the function performs neither the curl (Berry curvature from the connection) nor the integral. This is exactly the topological-CM weak spot.",
+   "proposed_math": "sigma_xy = -(e^2/hbar) * sum_{n occ} integral_BZ Omega_n(k) d^d k/(2*pi)^d, with Berry curvature Omega_n(k) = -2 Im sum_{m != n} <n|d_kx H|m><m|d_ky H|n> / (E_n-E_m)^2, or equivalently Omega = curl of the Berry connection A_n(k)=i<u_n|grad_k|u_n>. For a 2-band model H(k)=d(k).sigma, Omega = -(1/2) d_hat . (d_kx d_hat x d_ky d_hat).",
+   "proposed_signature": "def anomalous_hall_conductivity_intrinsic(H_of_k: callable, occupied: int, bz_bounds: tuple = ((-pi,pi),(-pi,pi)), n_grid: int = 200) -> float: # H_of_k(kx,ky) returns the Bloch Hamiltonian as a Hermitian numpy matrix",
+   "computation_strategy": "On a k-grid, numpy.linalg.eigh each H(kx,ky); compute Berry curvature per occupied band via the Fukui-Hatsugai-Suzuki plaquette method (or the d-vector formula for 2-band); 2D-integrate (scipy or numpy trapezoid sum) Omega over the BZ; multiply by -e^2/hbar.",
+   "proposed_check": "Two-band Qi-Wu-Zhang/Dirac model H=sin(kx)sigma_x+sin(ky)sigma_y+(M-cos kx-cos ky)sigma_z. For 0<M<2 the lower-band Chern number C = (1/2pi) integral Omega = -1, giving sigma_xy = -e^2/h. For M>2 (trivial), C=0, sigma_xy=0. Verify the integrated Berry curvature equals 2*pi*C to <1e-2.",
+   "old_source": "def anomalous_hall_conductivity_intrinsic(sigma_xy_berry):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Transport Phenomena', 'Hall Effect']\n    function: \"Anomalous Hall (intrinsic): sigma_xy = -(e^2/hbar)*sum_n integral Omega_n(k) dk/(2*pi)^d\"\n    y_as_x: ['anomalous_hall_conductivity_berry']\n    :param sigma_xy_berry: \"Berry curvature integral contribution in S/m\"\n    :return: \"Anomalous Hall conductivity in S/m\"\n    '''\n    return sigma_xy_berry"
+  },
+  {
+   "name": "bcs_gap_temperature",
+   "severity": 4,
+   "classification": "CLOSED_FORM_SHORTCUT",
+   "calculus_kind": "integral",
+   "problem": "Uses the tanh(1.74 sqrt(Tc/T - 1)) INTERPOLATION formula. The true Delta(T) is the root of the BCS self-consistent gap equation, an implicit integral over the Fermi surface; carrying that integral and root-finding at each T is the real (hard) computation that strong models botch.",
+   "proposed_math": "1 = N(0) V_pair integral_0^{hbar omega_D} dxi tanh( sqrt(xi^2 + Delta(T)^2)/(2 k_B T) ) / sqrt(xi^2 + Delta(T)^2). Solve this for Delta(T) at each T. Tc set by Delta->0: 1 = N(0)V integral tanh(xi/2kTc)/xi dxi.",
+   "proposed_signature": "def bcs_gap_temperature(T, Tc, hbar_omega_D, N0V): returns Delta(T) (J) by solving the gap equation; N0V the dimensionless coupling, hbar_omega_D the Debye cutoff (J).",
+   "computation_strategy": "scipy.integrate.quad for the gap integral as a function of Delta; scipy.optimize.brentq to find Delta(T) satisfying the self-consistency at each T; determine Delta(0) and verify 2 Delta(0)/(k_B Tc) -> 3.528.",
+   "proposed_check": "Weak coupling: Delta(0)/k_B Tc -> 1.764 (so 2Delta(0)=3.528 kTc). Delta(T)->0 as T->Tc with mean-field exponent Delta ~ 1.74 kTc sqrt(1-T/Tc) near Tc; at T=0 returns Delta(0)=1.764 k_B Tc.",
+   "old_source": "def bcs_gap_temperature(T, Tc, Delta_0):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Superconductivity', 'BCS Theory']\n    function: \"BCS gap temperature dependence (approximate): Delta(T) = Delta(0) * tanh(1.74 * sqrt(Tc/T - 1))\"\n    y_as_x: []\n    :param T: \"Temperature in kelvin (must be < Tc)\"\n    :param Tc: \"Critical temperature in kelvin\"\n    :param Delta_0: \"Gap at zero temperature in joules\"\n    :return: \"Energy gap Delta(T) in joules\"\n    '''\n    if T >= Tc:\n        return 0.0\n    return Delta_0 * np.tanh(1.74 * np.sqrt(Tc / T - 1))"
+  },
+  {
+   "name": "effective_mass_from_curvature",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "derivative",
+   "problem": "Accepts the band curvature d2E/dk2 as a scalar INPUT and only divides hbar^2 by it. The entire physics (the second derivative of a dispersion relation) is dodged. For a real band such as tight-binding E(k)=eps0-2t cos(ka) the curvature varies across the BZ (positive near zone center, negative at the boundary -> holes), and computing it from E(k) is exactly the calculus the model should do.",
+   "proposed_math": "m*(k) = hbar^2 / (d^2 E/dk^2). For an anisotropic band the effective-mass TENSOR is (1/m*)_{ij} = (1/hbar^2) d^2 E/dk_i dk_j; m* is the inverse of the Hessian of E(k).",
+   "proposed_signature": "def effective_mass_from_curvature(E_of_k, k0, dk=1e-3*K_SCALE): where E_of_k is a Python callable k->E (J) and k0 the wavevector (1/m) at which to evaluate; optionally accept a tuple k0 and return the 3x3 inverse-Hessian mass tensor.",
+   "computation_strategy": "Numerically differentiate: d2E/dk2 ~= (E(k0+dk) - 2 E(k0) + E(k0-dk))/dk^2 (numpy / scipy.misc.derivative or finite difference), or sympy.diff(E_expr,k,2).subs then evalf for symbolic E. For the tensor, build the Hessian via numpy and invert with numpy.linalg.inv, multiply by hbar^2.",
+   "proposed_check": "Tight-binding E(k)=eps0-2t cos(ka): d2E/dk2 = 2 t a^2 cos(ka). At k=0 -> m* = hbar^2/(2 t a^2) (band minimum, positive). At k=pi/a -> m* = -hbar^2/(2 t a^2) (negative, hole-like). Free electron E=hbar^2 k^2/2m -> recovers m for all k.",
+   "old_source": "def effective_mass_from_curvature(d2E_dk2):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Electronic Band Theory']\n    function: \"Effective mass from band curvature: m* = hbar^2 / (d^2E/dk^2)\"\n    y_as_x: ['intrinsic_carrier_concentration', 'density_of_states_3d']\n    :param d2E_dk2: \"Second derivative of E(k) with respect to k, in J m^2\"\n    :return: \"Effective mass in kg\"\n    '''\n    return hbar**2 / d2E_dk2"
+  },
+  {
+   "name": "madelung_energy",
+   "severity": 4,
+   "classification": "GENERALIZE",
+   "calculus_kind": "series_residue",
+   "problem": "Accepts the Madelung constant alpha as a supplied number. alpha is itself a conditionally-convergent lattice sum over all ion sites (sum_j (+/-)/|r_j|, in units of r0) - a notoriously subtle computation requiring Ewald summation to converge. Supplying alpha=1.7476 for NaCl hides the entire interesting calculation.",
+   "proposed_math": "alpha = sum_{j != 0} (z_j/|z|) * r0/r_j (conditionally convergent; sign alternates with sublattice). Computed by Ewald splitting: alpha = sum_{R} erfc(eta r)/r (real space) + (4pi/V) sum_{G != 0} exp(-G^2/4eta^2)/G^2 e^{iG.r} - self term. Then E = -alpha e^2 z+ z- /(4 pi eps0 r0).",
+   "proposed_signature": "def madelung_energy(basis_charges, basis_positions, lattice_vectors, r0, eta=None, n_real=8, n_recip=8): basis_charges/positions define the unit cell; lattice_vectors a 3x3 array; returns energy per ion pair (J) and the computed alpha.",
+   "computation_strategy": "Implement Ewald sum: numpy triple loops over real-space lattice translations (erfc term) and reciprocal-space G vectors (Gaussian term), subtract self-energy; scipy.special.erfc for the complementary error function. Cross-check the converged alpha against the literature value.",
+   "proposed_check": "NaCl structure (FCC, alternating +/- charges, a) -> alpha converges to 1.74756. CsCl -> 1.76267; ZnS (zincblende) -> 1.63806. With z+=z-=1, r0 = a/2 for NaCl, recovers the standard lattice energy.",
+   "old_source": "def madelung_energy(madelung_constant, z_cation, z_anion, r0):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Crystal Structure', 'Ionic Crystals']\n    function: \"Madelung energy per ion pair: E = -alpha * e^2 * z+ * z- / (4*pi*epsilon_0 * r0)\"\n    y_as_x: ['born_lande_lattice_energy']\n    :param madelung_constant: \"Madelung constant alpha (e.g., 1.7476 for NaCl)\"\n    :param z_cation: \"Charge number of cation\"\n    :param z_anion: \"Charge number of anion (positive value)\"\n    :param r0: \"Nearest-neighbour distance in metres\"\n    :return: \"Madelung energy per ion pair in joules (negative = attractive)\"\n    '''\n    return -madelung_constant * e_charge**2 * z_cation * z_anion / (4 * np.pi * epsilon_0 * r0)"
+  },
+  {
+   "name": "kronig_penney_condition",
+   "severity": 4,
+   "classification": "GENERALIZE",
+   "calculus_kind": "none",
+   "problem": "Returns only cos(ka) -- the trivial left-hand side -- and entirely ignores P_param. It computes nothing of the actual Kronig-Penney physics. The interesting object is the band structure E(k): solve f(alpha a)=P sin(alpha a)/(alpha a)+cos(alpha a)=cos(ka) for the allowed energies, where alpha=sqrt(2mE)/hbar.",
+   "proposed_math": "Kronig-Penney transcendental relation: P*sin(alpha a)/(alpha a) + cos(alpha a) = cos(ka), with alpha = sqrt(2 m E)/hbar. Allowed bands are E where |RHS|<=1. The dispersion E_n(k) is obtained by solving this for E at each k; band edges are where the LHS equals +/-1.",
+   "proposed_signature": "def kronig_penney_condition(P_param, ka, a=1.0, m=m_e, band=0):  # returns the band energy E_band(ka) in joules by solving the transcendental relation",
+   "computation_strategy": "Define g(E)=P*sin(alpha*a)/(alpha*a)+cos(alpha*a)-cos(ka) with alpha=sqrt(2*m*E)/hbar; bracket successive roots in alpha*a (band index 'band') and solve with scipy.optimize.brentq. Return E for the requested band. Allowed-band test: evaluate whether the K-P RHS lies in [-1,1].",
+   "proposed_check": "P=2*pi (moderate), a=5e-10, ka=0: lowest band energy E_0 solves the relation with alpha*a near the first allowed root (~1.9 rad) -> E_0 on the order of 1e-19 J (few eV). Free-electron limit P->0: relation reduces to cos(alpha a)=cos(ka) -> E=hbar^2 k^2/(2m) exactly. P->infinity: alpha a -> n*pi (infinite square well levels).",
+   "old_source": "def kronig_penney_condition(P_param, ka):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Electronic Band Theory', 'Kronig-Penney Model']\n    function: \"Kronig-Penney transcendental equation: cos(ka) = P*sin(alpha*a)/(alpha*a) + cos(alpha*a). Returns RHS for given ka.\"\n    y_as_x: ['nearly_free_electron_gap']\n    :param P_param: \"Kronig-Penney parameter P = m*V0*b*a/hbar^2 (dimensionless)\"\n    :param ka: \"Bloch phase ka (dimensionless, 0 to pi)\"\n    :return: \"RHS of Kronig-Penney condition (must equal cos(ka) for allowed bands)\"\n    '''\n    return np.cos(ka)"
+  },
+  {
+   "name": "gl_free_energy_density",
+   "severity": 4,
+   "classification": "GENERALIZE",
+   "calculus_kind": "tensor_derivative",
+   "problem": "Drops the gradient (kinetic) term (1/(2 m_s))|(-i hbar grad - 2 e A) psi|^2 that the docstring promises -- it only returns the condensation + field terms and ignores lambda_L, xi_gl. The gradient term is precisely the derivative-of-the-order-parameter physics (it sets the coherence length and gives the GL differential equations); omitting it makes the function a trivial algebraic sum.",
+   "proposed_math": "f[psi,A] = alpha|psi|^2 + (beta/2)|psi|^4 + (1/(2 m_s))|(-i hbar grad - 2 e A)psi|^2 + B^2/(2 mu_0). For a spatially varying order parameter psi(r) and vector potential A(r), the kinetic term requires grad psi. The total GL free energy is F = integral f d^3r; minimizing (delta F/delta psi*=0) yields the GL equation alpha psi + beta|psi|^2 psi + (1/(2 m_s))(-i hbar grad - 2 e A)^2 psi = 0.",
+   "proposed_signature": "def gl_free_energy_density(psi_callable, A_callable, r_grid, alpha_gl, beta_gl, B_applied, m_s=2*m_e, h=1e-9):  # psi_callable,A_callable: r->complex/vector; returns local free-energy density (and optionally integrated F) in J/m^3",
+   "computation_strategy": "Evaluate psi on r_grid, compute grad psi with numpy.gradient (complex), form |(-i hbar*grad - 2 e A)psi|^2 = sum|(-i hbar d psi/dx_j - 2 e A_j psi)|^2; add alpha|psi|^2+0.5 beta|psi|^4+B^2/(2 mu_0). For total energy integrate with numpy.trapz over the grid. Symbolic: sympy with Derivative for the EL equation.",
+   "proposed_check": "Uniform psi=psi_0=sqrt(-alpha/beta), A=0, B=0 (bulk SC, alpha<0): grad psi=0 so f reduces to alpha psi_0^2+0.5 beta psi_0^4 = -alpha^2/(2 beta) (condensation energy density), matching the algebraic limit. A domain-wall profile psi(x)=psi_0 tanh(x/(sqrt(2) xi)) must give a nonzero gradient contribution that integrates to the GL surface energy ~ (4 sqrt(2)/3) (Hc^2/(2 mu_0)) xi.",
+   "old_source": "def gl_free_energy_density(alpha_gl, beta_gl, psi, B_applied, lambda_L, xi_gl):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Superconductivity', 'Ginzburg-Landau Theory']\n    function: \"Ginzburg-Landau free energy density: f = alpha*|psi|^2 + (beta/2)*|psi|^4 + (1/(2*m_s))|(-ihbar*grad - 2eA)psi|^2 + B^2/(2*mu_0)\"\n    y_as_x: []\n    :param alpha_gl: \"GL alpha parameter (negative below Tc)\"\n    :param beta_gl: \"GL beta parameter (positive)\"\n    :param psi: \"Order parameter magnitude\"\n    :param B_applied: \"Magnetic field in tesla\"\n    :param lambda_L: \"Penetration depth in metres\"\n    :param xi_gl: \"GL coherence length in metres\"\n    :return: \"Free energy density in J/m^3\"\n    '''\n    f_condensation = alpha_gl * psi**2 + 0.5 * beta_gl * psi**4\n    f_field = B_applied**2 / (2 * mu_0)\n    return f_condensation + f_field"
+  },
+  {
+   "name": "anomalous_hall_conductivity_berry",
+   "severity": 4,
+   "classification": "COMPUTE",
+   "calculus_kind": "tensor_derivative",
+   "problem": "Accepts berry_curvature_integral as an INPUT and ignores n_occ_bands. The whole physics is computing the Berry curvature Omega_n(k) from the Bloch eigenstates (a derivative/curl in k-space) and INTEGRATING it over the Brillouin zone; this function does neither.",
+   "proposed_math": "sigma_xy = (e^2/hbar) sum_{n occ} integral_BZ (d^2k/(2 pi)^2) Omega_n^z(k), with Omega_n^z(k) = -2 Im sum_{m != n} <u_n|d H/dk_x|u_m><u_m|d H/dk_y|u_n>/(E_n-E_m)^2 (equivalently Omega = grad_k x A_n, A_n=i<u_n|grad_k|u_n>). For a Chern insulator the integral quantizes: (1/2 pi) integral Omega d^2k = C (integer), giving sigma_xy = C e^2/h.",
+   "proposed_signature": "def anomalous_hall_conductivity_berry(H_k_callable, n_occ, nkx=200, nky=200):  # H_k_callable: (kx,ky)->Bloch Hamiltonian matrix; integrates Berry curvature over the BZ, returns sigma_xy in e^2/h (2D) or S/m",
+   "computation_strategy": "On an nkx x nky k-mesh, at each k diagonalize H(k) (numpy.linalg.eigh), build Omega_n via the Fukui-Hatsugai-Suzuki link-variable plaquette method (gauge-invariant) or the Kubo sum-over-states with numpy.einsum; sum occupied bands and integrate with numpy.sum*dk^2/(2 pi)^2. Multiply by e^2/hbar.",
+   "proposed_check": "Two-band Qi-Wu-Zhang model H(k)=sin kx sigma_x + sin ky sigma_y + (M - cos kx - cos ky) sigma_z: for 0<M<2 the lower band has Chern number C=-1 -> (1/2 pi)*integral Omega = -1 and sigma_xy = -e^2/h exactly; for M>2 (trivial) C=0 -> sigma_xy=0. The BZ integral must reproduce these quantized integers.",
+   "old_source": "def anomalous_hall_conductivity_berry(n_occ_bands, berry_curvature_integral):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Topological Matter', 'Berry Phase']\n    function: \"Anomalous Hall conductivity from Berry curvature: sigma_xy = (e^2/hbar)*sum_n integral Omega_n(k) dk/(2*pi)^2\"\n    y_as_x: []\n    :param n_occ_bands: \"Number of occupied bands (context)\"\n    :param berry_curvature_integral: \"Integral of Berry curvature over BZ in 1/m^2\"\n    :return: \"Hall conductivity in S/m\"\n    '''\n    return (e_charge**2 / hbar) * berry_curvature_integral / (2 * np.pi)**2"
+  },
+  {
+   "name": "bcs_energy_gap_zero_T",
+   "severity": 3,
+   "classification": "GENERALIZE",
+   "calculus_kind": "integral",
+   "problem": "Hardcodes the universal constant 1.764 (= 1/2 of 2Delta/kTc=3.528). That number is the OUTPUT of solving the BCS gap integral equation at T=0 in the weak-coupling limit; returning the literal deletes the computation and is wrong for strong-coupling or finite-cutoff cases.",
+   "proposed_math": "Delta(0) = 2 hbar omega_D exp(-1/(N(0)V)) (weak coupling, from integral_0^{hbar omega_D} dxi/sqrt(xi^2+Delta^2) = 1/(N0V) -> arcsinh(hbar omega_D/Delta)=1/N0V). Universal ratio 2Delta(0)/(k_B Tc)=3.528 is the cross-check.",
+   "proposed_signature": "def bcs_energy_gap_zero_T(hbar_omega_D, N0V): solve the T=0 gap integral; return Delta(0) (J). Optionally compute Tc and return the ratio.",
+   "computation_strategy": "Either closed form Delta(0)=2 hbar omega_D exp(-1/N0V) (still a real exponential of the coupling, not a magic constant) or scipy.optimize.brentq on the T=0 gap integral evaluated by scipy.integrate.quad. Cross-check 2Delta(0)/kTc=3.528.",
+   "proposed_check": "With N0V=0.3, hbar_omega_D = k_B*300K: Delta(0)=2 hbar omega_D exp(-1/0.3); compute Tc from the Tc gap equation, verify 2 Delta(0)/(k_B Tc) ~= 3.53. Recovers Delta(0)=1.764 k_B Tc when both solved consistently.",
+   "old_source": "def bcs_energy_gap_zero_T(k_B_Tc):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Superconductivity', 'BCS Theory']\n    function: \"BCS energy gap at T=0: Delta(0) = 1.764 * k_B * T_c\"\n    y_as_x: ['bcs_gap_temperature']\n    :param k_B_Tc: \"Product k_B * T_c in joules (or provide T_c and multiply by k_B)\"\n    :return: \"Energy gap Delta(0) in joules\"\n    '''\n    return 1.764 * k_B_Tc"
+  },
+  {
+   "name": "chern_number_hall_conductance",
+   "severity": 3,
+   "classification": "COMPUTE",
+   "calculus_kind": "integral",
+   "problem": "Takes the Chern number n as an integer INPUT and multiplies by e^2/h. The hard, weak-spot (topological condensed matter) computation is obtaining the Chern number itself by integrating the Berry curvature of the Bloch Hamiltonian over the Brillouin zone; supplying the integer removes the entire topological calculation.",
+   "proposed_math": "C = (1/2 pi) integral_BZ F_{xy}(k) d^2k, F_{xy}=partial_{kx} A_y - partial_{ky} A_x, A=i<u(k)|grad_k|u(k)> the Berry connection of the occupied band. sigma_xy = C e^2/h.",
+   "proposed_signature": "def chern_number_hall_conductance(H_of_k, k_grid, band=0): H_of_k a callable (kx,ky)->Bloch Hamiltonian matrix; k_grid a discretization of the BZ; returns (C, sigma_xy).",
+   "computation_strategy": "Fukui-Hatsugai-Suzuki lattice method: numpy.linalg.eigh at each k to get the occupied eigenvector, compute U(1) link variables between neighboring plaquette corners, accumulate the gauge-invariant Berry flux, divide by 2 pi (integer). Multiply by e^2/h.",
+   "proposed_check": "Two-band Qi-Wu-Zhang/Haldane model H=d(k).sigma with d wrapping the sphere once -> C=1 -> sigma_xy=e^2/h (recovers current result for n=1). Trivial mass term (no wrapping) -> C=0. Sign of mass flips C between +1 and -1.",
+   "old_source": "def chern_number_hall_conductance(n_chern):\n    '''\n    domain: ['Condensed Matter Physics']\n    subdomain: ['Topological Matter', 'Quantum Hall Effect']\n    function: \"Hall conductance from Chern number: sigma_xy = n * e^2/h (TKNN formula)\"\n    y_as_x: []\n    :param n_chern: \"Chern number (integer topological invariant)\"\n    :return: \"Hall conductance in S (siemens)\"\n    '''\n    return n_chern * e_charge**2 / h"
+  }
+ ]
+}
